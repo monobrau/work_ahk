@@ -195,20 +195,8 @@ You can customize any module by editing the files in the `lib/` directory:
 |----------|----------|
 | `::hi` | Inserts time-appropriate greeting |
 | `::bye` | Inserts sign-off (with weekend wish on Fridays) |
-| `::ty` | "Thank you," with your name |
 
 ### Ticket Automation
-
-#### Interactive Ticket Generator
-
-**Usage:** Type `::tick` to open the ticket generator GUI.
-
-**Features:**
-- Select ticket type (SOC Alert, Vulnerability Scan, RMM Alert, etc.)
-- Choose result type (False Positive, True Positive, Authorized, Resolved)
-- Add optional notes
-- Generates professional, randomized response
-- Automatically copies to clipboard
 
 #### Quick SOC Responses
 

@@ -70,49 +70,6 @@
 }
 
 ; =============================================================================
-; TEAMS INTEGRATION (IMPROVED WITH WINDOW DETECTION)
-; =============================================================================
-
-:*::mirror::{
-    ; Check if Teams is running
-    if !WinExist("ahk_exe Teams.exe") && !WinExist("ahk_exe ms-teams.exe") {
-        MsgBox("Microsoft Teams is not running. Please open Teams first.", "Teams Not Found", "Icon!")
-        return
-    }
-
-    try {
-        ; Activate Teams window
-        if WinExist("ahk_exe Teams.exe") {
-            WinActivate("ahk_exe Teams.exe")
-        } else if WinExist("ahk_exe ms-teams.exe") {
-            WinActivate("ahk_exe ms-teams.exe")
-        }
-
-        Sleep(SLEEP_MEDIUM)
-
-        ; Use Teams native GIF search
-        ShowToolTip("Opening Teams GIF search...")
-        Send("^+g")
-        Sleep(SLEEP_LONG)
-
-        ; Type "mirror" to search
-        Send("mirror")
-        Sleep(SLEEP_MEDIUM)
-
-        ; Select first result
-        Send("{Enter}")
-
-        ShowToolTip("Mirror GIF selected from Teams search!")
-
-    } catch Error as err {
-        MsgBox("Error: " . err.Message, "Teams GIF Error", "Icon!")
-        ; Fallback to typing "mirror" manually
-        Send("mirror")
-        ShowToolTip("Fallback: typed 'mirror'")
-    }
-}
-
-; =============================================================================
 ; HOTKEYS - QUICK ACCESS
 ; =============================================================================
 
