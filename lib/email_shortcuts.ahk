@@ -41,7 +41,34 @@
 ; =============================================================================
 
 :*::hi::{
-    SendText(GetTimeGreeting() . ",`n`n")
+    ; Time-independent greetings
+    generalGreetings := [
+        "Hello",
+        "Hi",
+        "Hi there",
+        "Greetings",
+        "Hey"
+    ]
+
+    ; Time-specific greetings (using GetTimeGreeting)
+    timeGreetings := [
+        GetTimeGreeting()
+    ]
+
+    ; Combine both types - 60% time-specific, 40% general
+    if (Random(1, 10) <= 6) {
+        greeting := timeGreetings[1]
+    } else {
+        greeting := generalGreetings[Random(1, generalGreetings.Length)]
+    }
+
+    ; Randomize punctuation - sometimes comma, sometimes none
+    punctuation := ["", ",", "!"][Random(1, 3)]
+
+    ; Randomize spacing - usually double line break, sometimes single
+    spacing := (Random(1, 10) <= 8) ? "`n`n" : "`n"
+
+    SendText(greeting . punctuation . spacing)
 }
 
 :*::bye::{
