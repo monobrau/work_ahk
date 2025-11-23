@@ -40,10 +40,6 @@
 ; COMMON EMAIL RESPONSES
 ; =============================================================================
 
-:*::ty::{
-    SendText("Thank you,`n" . Config.GetUserName())
-}
-
 :*::hi::{
     SendText(GetTimeGreeting() . ",`n`n")
 }
@@ -64,35 +60,6 @@
 ; =============================================================================
 ; PREDEFINED MESSAGE TEMPLATES
 ; =============================================================================
-
-:*::whrip::{
-    intros := [
-        "Attention Gemini Team Member,",
-        "Hello Gemini Team,",
-        "Hi Gemini Team Member,"
-    ]
-
-    requests := [
-        "Please log into the firewall and review the SSL-VPN logs. Find the source IP address for this activity, then verify the appropriate RR-Blocking group is included in the negated allow list for SSL-VPN. After that, request the IP address be blocked by R-TIF.",
-        "Could you please check the firewall SSL-VPN logs, locate the source IP for this activity, confirm the RR-Blocking group is properly configured in the negated allow list, and then submit a request to R-TIF for IP blocking?",
-        "Please access the firewall to review SSL-VPN logs, identify the source IP address for this activity, verify the RR-Blocking group configuration in the negated allow list, and coordinate with R-TIF for IP blocking."
-    ]
-
-    signoffs := [
-        "Thank you,`n" . Config.GetFirstName(),
-        "Thanks,`n" . Config.GetFirstName(),
-        "Appreciate your help,`n" . Config.GetFirstName()
-    ]
-
-    intro := intros[Random(1, intros.Length)]
-    request := requests[Random(1, requests.Length)]
-    signoff := signoffs[Random(1, signoffs.Length)]
-
-    teamsUrl := Config.GetURL("teams_channel_url")
-    message := intro . "`n`n" . request . "`n`n" . teamsUrl . "`n`n" . signoff
-
-    SendText(message)
-}
 
 :*::mobilegeo::{
     explanations := [
@@ -125,50 +92,6 @@
 
     response := responses[Random(1, responses.Length)]
     SendText(response)
-}
-
-:*::condacc::{
-    intros := [
-        "Can you please confirm this was legitimate and authorized activity?",
-        "I need to verify if this sign-in attempt was authorized.",
-        "Could you help me confirm whether this was a legitimate login attempt?"
-    ]
-
-    conclusions := [
-        "If you want this user to be able to sign in from this location I could change your conditional access policy.",
-        "I can adjust the conditional access policy if this location should be allowed.",
-        "Let me know if you'd like me to modify the policy to allow this location."
-    ]
-
-    intro := intros[Random(1, intros.Length)]
-    conclusion := conclusions[Random(1, conclusions.Length)]
-
-    oldClip := A_Clipboard
-    SendText(intro . "`n`nThis user tried to sign in from the country: `n")
-    Sleep(SLEEP_SHORT)
-    Send("^v")
-    SendText("`n`nYour conditional access policy blocked this user from signing in from this location.`n`n" . conclusion . "`n`nHowever if this is not legitimate I would recommend changing this users password immediately.`n`nThank you,`n" . Config.GetUserName())
-    A_Clipboard := oldClip
-}
-
-; =============================================================================
-; OUTLOOK INTEGRATION
-; =============================================================================
-
-:*::outlooksoc::{
-    try {
-        outlook := ComObject("Outlook.Application")
-        mail := outlook.CreateItem(0)
-        mail.Subject := "SOC Alert - Investigation Required"
-        mail.To := Config.GetEmail("soc")
-        mail.Body := "SOC Team,`n`n" . GetTimeGreeting() . "`n`n" . GetRandomPhrase("review") . " " . GetRandomPhrase("investigation") . "`n`nPlease review and respond accordingly.`n`n" . Config.GetUserName()
-        mail.Display()
-
-        ShowToolTip("SOC email created in Outlook!")
-
-    } catch Error as err {
-        MsgBox("Error creating Outlook email: " . err.Message, "Outlook Error", "Icon!")
-    }
 }
 
 ; =============================================================================

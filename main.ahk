@@ -167,11 +167,9 @@ ViewReadme() {
     ─────────────────────────────────────────────────────────────
     ::hi ................ Time-based greeting
     ::bye ............... Sign-off with weekend wish (Fridays)
-    ::ty ................ Thank you signature
 
     TICKET AUTOMATION:
     ─────────────────────────────────────────────────────────────
-    ::tick .............. Open ticket generator GUI
     ::sched ............. Open scheduling form
     ::scan .............. Disk scan results formatter
     ::sa ................ SOC authorized activity response
