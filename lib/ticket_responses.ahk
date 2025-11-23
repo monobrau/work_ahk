@@ -56,14 +56,17 @@
 ; =============================================================================
 
 :*::sa::{
+    Send("{Backspace 3}")  ; Remove the colon and trigger text (":sa")
     SendSOCResponse("authorized")
 }
 
 :*::st::{
+    Send("{Backspace 3}")  ; Remove the colon and trigger text (":st")
     SendSOCResponse("true_positive")
 }
 
 :*::sf::{
+    Send("{Backspace 3}")  ; Remove the colon and trigger text (":sf")
     SendSOCResponse("false_positive")
 }
 
