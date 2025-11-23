@@ -2,9 +2,6 @@
 # Work Shortcuts .gitignore
 # =============================================================================
 
-# Configuration file with sensitive information
-config.ini
-
 # AutoHotkey compiled executables
 *.exe
 
