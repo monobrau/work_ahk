@@ -100,13 +100,13 @@ GetRandomPhrase(type) {
             "I've been reviewing the RMM alert that triggered for potential disk problems."
         ],
         "investigation", [
-            "After digging into this further,",
-            "Upon closer examination,",
-            "Following my investigation,",
-            "After looking into the details,",
-            "Based on my analysis,",
-            "Having investigated this thoroughly,",
-            "After reviewing the available evidence,"
+            "After digging into this further, I found the following.",
+            "Upon closer examination, I've determined the nature of this activity.",
+            "Following my investigation, I can provide this assessment.",
+            "After looking into the details, here are my findings.",
+            "Based on my analysis, I've reached a conclusion.",
+            "Having investigated this thoroughly, I can now report.",
+            "After reviewing the available evidence, I have these results."
         ],
         "conclusion", [
             "Everything appears to be functioning normally.",
