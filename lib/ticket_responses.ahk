@@ -80,14 +80,16 @@ SendSOCResponse(messageType) {
     action := GetRandomPhrase(messageType)
     signoff := GetRandomPhrase("signoff")
 
-    ; More natural message construction
-    message := Format("{1} SOC Team,`n`n{2} {3}", greeting, review, investigation)
+    ; Construct message: greeting, review + investigation, action
+    message := Format("{1} SOC Team,`n`n{2} {3}`n`n{4}", greeting, review, investigation, action)
 
+    ; Add user notes after generated text with blank line
     if (additionalNotes.Result == "OK" && Trim(additionalNotes.Value) != "") {
         message .= "`n`n" . additionalNotes.Value
     }
 
-    message .= Format("`n`n{1}`n`n{2}`n`n{3}", action, signoff, Config.GetUserName())
+    ; Add signoff
+    message .= Format("`n`n{1}`n`n{2}", signoff, Config.GetUserName())
 
     A_Clipboard := message
     Send("^v")

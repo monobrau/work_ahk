@@ -87,9 +87,7 @@ GetRandomPhrase(type) {
             "I've carefully reviewed the Barracuda XDR ticket.",
             "I've analyzed the Barracuda XDR ticket and corresponding actions.",
             "I have examined the Barracuda XDR ticket and related events.",
-            "After reviewing the Barracuda XDR alert, I can see what happened.",
             "I've taken a look at this Barracuda XDR ticket and the related activity.",
-            "Following my investigation of the Barracuda XDR ticket,",
             "I've gone through the details of this Barracuda XDR alert."
         ],
         "review_rmm", [
@@ -102,7 +100,7 @@ GetRandomPhrase(type) {
             "I've been reviewing the RMM alert that triggered for potential disk problems."
         ],
         "investigation", [
-            "After digging into this further, I found that",
+            "After digging into this further,",
             "Upon closer examination,",
             "Following my investigation,",
             "After looking into the details,",
@@ -151,19 +149,19 @@ GetRandomPhrase(type) {
             "I can verify this as legitimate, authorized activity."
         ],
         "true_positive", [
-            "this represents a legitimate security concern that required remediation. Appropriate steps have been taken to address the issue. Please mark this as a true positive.",
-            "this was indeed a valid security alert. I have implemented the necessary remediation measures. Kindly categorize this as a true positive.",
-            "this constitutes a genuine security threat that has been properly addressed. Please flag this as a true positive.",
-            "this was a legitimate security incident. All necessary corrective actions have been completed. This should be marked as a true positive.",
-            "this represents an actual security risk that required intervention. The threat has been successfully mitigated. Please categorize this as a true positive."
+            "This represents a legitimate security concern that required remediation. Appropriate steps have been taken to address the issue. Please mark this as a true positive.",
+            "This was indeed a valid security alert. I have implemented the necessary remediation measures. Kindly categorize this as a true positive.",
+            "This constitutes a genuine security threat that has been properly addressed. Please flag this as a true positive.",
+            "This was a legitimate security incident. All necessary corrective actions have been completed. This should be marked as a true positive.",
+            "This represents an actual security risk that required intervention. The threat has been successfully mitigated. Please categorize this as a true positive."
         ],
         "false_positive", [
-            "this appears to be benign activity that triggered an incorrect alert. After thorough investigation, I can confirm this is a false positive.",
-            "this represents normal, legitimate activity that was incorrectly flagged. Based on my analysis, this is a false positive.",
-            "this is standard user behavior that was misidentified as suspicious. I can confirm this is a false positive.",
-            "this appears to be routine activity that generated an erroneous alert. After investigation, this is clearly a false positive.",
-            "this represents legitimate user activity that was incorrectly detected as malicious. This is a false positive.",
-            "this is normal business activity that was mistakenly flagged as suspicious. I can verify this is a false positive."
+            "This appears to be benign activity that triggered an incorrect alert. After thorough investigation, I can confirm this is a false positive.",
+            "This represents normal, legitimate activity that was incorrectly flagged. Based on my analysis, this is a false positive.",
+            "This is standard user behavior that was misidentified as suspicious. I can confirm this is a false positive.",
+            "This appears to be routine activity that generated an erroneous alert. After investigation, this is clearly a false positive.",
+            "This represents legitimate user activity that was incorrectly detected as malicious. This is a false positive.",
+            "This is normal business activity that was mistakenly flagged as suspicious. I can verify this is a false positive."
         ],
         "disk_intro", [
             "I ran the standard disk diagnostic tools to check system health.",
