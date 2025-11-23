@@ -59,8 +59,8 @@
         greeting := generalGreetings[Random(1, generalGreetings.Length)]
     }
 
-    ; Randomize punctuation - mostly comma, occasionally none
-    punctuation := ["", ",", ",", ","][Random(1, 4)]
+    ; Always include comma for professional formatting
+    punctuation := ","
 
     ; Randomize spacing - usually double line break, sometimes single
     spacing := (Random(1, 10) <= 8) ? "`n`n" : "`n"
