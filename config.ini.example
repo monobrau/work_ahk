@@ -1,0 +1,46 @@
+; =============================================================================
+; Work Shortcuts Configuration File
+; =============================================================================
+; Copy this file to config.ini and fill in your actual values
+; config.ini will be ignored by git to protect your sensitive information
+; =============================================================================
+
+[Emails]
+soc=soc@barracuda.com
+personal_riverrun=your_email@river-run.com
+personal_gmail=your_email@gmail.com
+personal_knospe=your_email@knospe.org
+support=support@river-run.com
+licensing=licensing@river-run.com
+cscc=coworker1@example.com;coworker2@example.com;coworker3@example.com;coworker4@example.com,your_email@river-run.com;
+
+[Paths]
+; OneDrive paths - adjust for your system
+general_folder=H:\OneDrive - River Run Computers, Inc\General
+ahk_folder=H:\OneDrive - River Run Computers, Inc\Documents\AutoHotkey
+
+[URLs]
+soc_dashboard=https://dashboard.skoutsecure.com
+soc_ticket_base=https://dashboard.skoutsecure.com/react-view-ticket/
+connectwise_base=https://api-na.myconnectwise.net/v4_6_release/services/system_io/router/openrecord.rails?locale=en_US&recordType=ServiceFv&companyName=riverrun&recid=
+abuseipdb_base=https://www.abuseipdb.com/check/
+nvd_cve_base=https://nvd.nist.gov/vuln/detail/
+teams_channel_url=https://teams.microsoft.com/l/entity/YOUR_TEAMS_URL_HERE
+
+[User]
+full_name=Your Full Name
+first_name=Your First Name
+
+[API]
+; Optional: Add API keys here if you plan to use external services
+; cursor_api_key=your_api_key_here
+; Timeouts in milliseconds
+http_timeout=5000
+
+[Settings]
+; Offline threshold in days
+offline_threshold=21
+; Tooltip display duration in milliseconds
+tooltip_short=2000
+tooltip_medium=3000
+tooltip_long=5000
