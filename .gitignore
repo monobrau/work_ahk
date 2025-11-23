@@ -1,0 +1,57 @@
+# =============================================================================
+# Work Shortcuts .gitignore
+# =============================================================================
+
+# Configuration file with sensitive information
+config.ini
+
+# AutoHotkey compiled executables
+*.exe
+
+# Windows thumbnail cache
+Thumbs.db
+ehthumbs.db
+
+# Folder config file
+Desktop.ini
+
+# Recycle Bin used on file shares
+$RECYCLE.BIN/
+
+# Windows shortcuts
+*.lnk
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+# Log files
+*.log
+
+# IDE/Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Backup files
+*.backup
+*_backup.*
+
+# Test files (if you create any)
+test/
+tests/
+*.test.ahk
+
+# Personal notes
+notes.txt
+TODO.txt
+NOTES.md
