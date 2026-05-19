@@ -119,6 +119,18 @@
 }
 
 ; =============================================================================
+; IMAGE PASTE HOTSTRINGS
+; =============================================================================
+
+:*::gribble::{
+    PasteImageFromUrl("https://www.famousashtray.com/stuff/khan.jpg", "gribble_khan.jpg", "Gribble Error")
+}
+
+:*::cloud::{
+    PasteImageFromUrl("https://www.famousashtray.com/stuff/cloud.png", "cloud.png", "Cloud Error")
+}
+
+; =============================================================================
 ; PHISHING EDUCATION
 ; =============================================================================
 
