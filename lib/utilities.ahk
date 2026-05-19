@@ -293,6 +293,26 @@ CheckWindowActive(windowTitle) {
     return WinActive(windowTitle)
 }
 
+/**
+ * PasteImageFromUrl - Downloads/caches an image and pastes it via clipboard
+ * @param url String - Image URL
+ * @param cacheFileName String - Filename in A_Temp for cache
+ * @param errorTitle String - TrayTip title on failure
+ */
+PasteImageFromUrl(url, cacheFileName, errorTitle := "Image Error") {
+    tempPath := A_Temp "\" cacheFileName
+    try {
+        if !FileExist(tempPath) || (FileGetTime(tempPath, "M") < DateAdd(A_Now, -7, "days")) {
+            Download(url, tempPath)
+        }
+        psScript := "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Drawing.Image]::FromFile('" . tempPath . "'); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()"
+        RunWait('powershell.exe -NoProfile -Command "' . psScript . '"', , "Hide")
+        Send("^v")
+    } catch Error as err {
+        TrayTip(errorTitle, err.Message, "Icon!")
+    }
+}
+
 ; =============================================================================
 ; Validation Functions
 ; =============================================================================

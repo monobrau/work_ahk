@@ -25,6 +25,40 @@
 :*::s1::SentinelOne
 :*::xdr::Barracuda XDR
 
+; Gribble - paste Khan image from URL
+:*::gribble::
+{
+    url := "https://example.com/stuff/khan.jpg"
+    tempPath := A_Temp "\gribble_khan.jpg"
+    try {
+        if !FileExist(tempPath) || (FileGetTime(tempPath, "M") < DateAdd(A_Now, -7, "days")) {
+            Download(url, tempPath)
+        }
+        psScript := "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Drawing.Image]::FromFile('" . tempPath . "'); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()"
+        RunWait('powershell.exe -NoProfile -Command "' . psScript . '"', , "Hide")
+        Send("^v")
+    } catch Error as err {
+        TrayTip("Gribble Error", err.Message, "Icon!")
+    }
+}
+
+; Cloud - paste Cloud Team image from URL
+:*::cloud::
+{
+    url := "https://example.com/stuff/cloud.png"
+    tempPath := A_Temp "\cloud.png"
+    try {
+        if !FileExist(tempPath) || (FileGetTime(tempPath, "M") < DateAdd(A_Now, -7, "days")) {
+            Download(url, tempPath)
+        }
+        psScript := "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Drawing.Image]::FromFile('" . tempPath . "'); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()"
+        RunWait('powershell.exe -NoProfile -Command "' . psScript . '"', , "Hide")
+        Send("^v")
+    } catch Error as err {
+        TrayTip("Cloud Error", err.Message, "Icon!")
+    }
+}
+
 ; Mirror GIF hotstring - Uses Teams native GIF search for better animation support
 :*::mirror::
 {
