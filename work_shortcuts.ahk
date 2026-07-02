@@ -238,6 +238,7 @@
 
 :*::pwlist::
 {
+    Send("{Backspace 7}")  ; Remove the colon and trigger text (":pwlist")
     reviews := [
         "I've reviewed the Huntress alert regarding potential unsecured credentials on this endpoint.",
         "I've looked into the Huntress EDR notification about files that may contain passwords on this system.",
@@ -269,7 +270,7 @@
     note := notes[Random(1, notes.Length)]
     signoff := GetRandomPhrase("signoff")
 
-    message := Format("{1},`n`n{2} {3}`n`n{4}`n`n{5}`n`n{6}`n`nChris Knospe",
+    message := Format("{1},`n`n{2}`n`n{3}`n`n{4}`n`n{5}`n`n{6}`n`nChris Knospe",
         greeting, review, finding, recommendation, note, signoff)
 
     SendText(message)
