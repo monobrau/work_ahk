@@ -51,6 +51,44 @@
     SendText(response)
 }
 
+:*::pwlist::{
+    reviews := [
+        "I've reviewed the Huntress alert regarding potential unsecured credentials on this endpoint.",
+        "I've looked into the Huntress EDR notification about files that may contain passwords on this system.",
+        "I've reviewed the Huntress incident report for unsecured credential files detected on this host."
+    ]
+
+    findings := [
+        "Huntress identified one or more files on this endpoint (or a network location accessed from it) that appear to store passwords in plain text. This is a security best-practice concern rather than confirmation of active compromise.",
+        "The alert indicates that password-related content may be stored in local or shared files (for example, documents on a file server). Storing credentials this way makes them easy for users to find, but also easy for an attacker to exploit if they gain access to the machine or share.",
+        "Huntress flagged files that likely contain credentials based on naming and access patterns. They did not extract or verify the contents, but the risk is that exposed password files can be used for follow-on attacks or lateral movement."
+    ]
+
+    recommendations := [
+        "We recommend working with the affected user(s) to move any needed credentials into an approved password manager and remove plain-text password files from workstations and shared drives. Before deleting anything, make sure required passwords are captured in a secure, encrypted location.",
+        "Please ask the user(s) involved to stop storing passwords in documents or spreadsheets and migrate to your organization's approved password management solution. Any legacy password files should be removed once the data is safely transferred.",
+        "The remediation here is to eliminate insecure password storage: relocate credentials to a password manager, delete or archive the local files securely, and confirm nothing sensitive remains on open shares."
+    ]
+
+    notes := [
+        "This is a low-severity advisory, but it is worth addressing promptly since unsecured credential files are commonly targeted during post-compromise activity.",
+        "Huntress will not be able to verify that these files have been removed, so please confirm cleanup with your team once complete.",
+        "If helpful, consider brief user awareness on why password managers are safer than shared documents or desktop files."
+    ]
+
+    greeting := GetTimeGreeting()
+    review := reviews[Random(1, reviews.Length)]
+    finding := findings[Random(1, findings.Length)]
+    recommendation := recommendations[Random(1, recommendations.Length)]
+    note := notes[Random(1, notes.Length)]
+    signoff := GetRandomPhrase("signoff")
+
+    message := Format("{1},`n`n{2} {3}`n`n{4}`n`n{5}`n`n{6}`n`n{7}",
+        greeting, review, finding, recommendation, note, signoff, Config.GetUserName())
+
+    SendText(message)
+}
+
 ; =============================================================================
 ; INTELLIGENT SOC RESPONSES
 ; =============================================================================

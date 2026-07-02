@@ -175,6 +175,7 @@ ViewReadme() {
     ::sa ................ SOC authorized activity response
     ::st ................ SOC true positive response
     ::sf ................ SOC false positive response
+    ::pwlist ............ Huntress unsecured password file response
 
     SYSTEM COMMANDS:
     ─────────────────────────────────────────────────────────────
