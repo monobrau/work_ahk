@@ -36,6 +36,8 @@ first_name=Your First Name
 ; cursor_api_key=your_api_key_here
 ; Timeouts in milliseconds
 http_timeout=5000
+; Claude live-call timeout in seconds (Linux daemon; key lives in OS keyring)
+ai_timeout=8
 
 [Settings]
 ; Offline threshold in days

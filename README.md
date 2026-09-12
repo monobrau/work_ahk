@@ -2,14 +2,17 @@
 
 > **Version:** 2.0.0
 > **Author:** 
-> **Last Updated:** 2025-11-23
-> **Requirements:** AutoHotkey v2.0+
+> **Last Updated:** 2026-09-11
+> **Requirements:** AutoHotkey v2.0+ (Windows) or Python 3 (Linux)
+
+Windows and Linux share this repo so both sides can move together. Shared personal settings live in `config.ini` (copy from `config.ini.example`; gitignored).
 
 ## 📋 Table of Contents
 
 - [Overview](#overview)
 - [Features](#features)
 - [Installation](#installation)
+- [Linux](#linux)
 - [Configuration](#configuration)
 - [Usage Guide](#usage-guide)
   - [Keyboard Shortcuts](#keyboard-shortcuts)
@@ -110,6 +113,20 @@ The script uses a modular architecture for easy maintenance and customization.
 5. **Optional: Auto-start on login**:
    - Create a shortcut to `main.ahk`
    - Place in: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`
+
+## Linux
+
+The Fedora / KDE / Wayland port lives in [`linux/`](linux/) (evdev daemon, uinput inject, local web GUI).
+
+```bash
+cd linux
+chmod +x bin/*.sh
+./bin/smoke-test-env.sh
+./bin/install-systemd-user.sh    # daemon + GUI user services
+# GUI: http://127.0.0.1:8765/
+```
+
+Triggers still include the leading colon (`:ckr`, `:sa`). Details, AI key setup, and conflicts: [`linux/README.md`](linux/README.md).
 
 ---
 
