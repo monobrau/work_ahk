@@ -43,10 +43,19 @@ $RECYCLE.BIN/
 *.backup
 *_backup.*
 
-# Test files (if you create any)
-test/
-tests/
+# AutoHotkey test scripts
 *.test.ahk
+
+# Personal config (emails, paths, URLs) — keep the example committed
+config.ini
+
+# Python (Linux daemon / GUI)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
 
 # Personal notes
 notes.txt

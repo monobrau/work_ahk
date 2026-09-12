@@ -1,0 +1,360 @@
+{
+  "hotstrings": [
+    {
+      "id": "email_soc",
+      "trigger": ":soc",
+      "enabled": true,
+      "type": "static",
+      "description": "SOC email address",
+      "template": "{{config.Emails.soc}}"
+    },
+    {
+      "id": "email_ckr",
+      "trigger": ":ckr",
+      "enabled": true,
+      "type": "static",
+      "description": "Personal River Run email",
+      "template": "{{config.Emails.personal_riverrun}}"
+    },
+    {
+      "id": "email_ckg",
+      "trigger": ":ckg",
+      "enabled": true,
+      "type": "static",
+      "description": "Personal Gmail",
+      "template": "{{config.Emails.personal_gmail}}"
+    },
+    {
+      "id": "email_ckk",
+      "trigger": ":ckk",
+      "enabled": true,
+      "type": "static",
+      "description": "Personal Knospe.org email",
+      "template": "{{config.Emails.personal_knospe}}"
+    },
+    {
+      "id": "email_sup",
+      "trigger": ":sup",
+      "enabled": true,
+      "type": "static",
+      "description": "Support email",
+      "template": "{{config.Emails.support}}"
+    },
+    {
+      "id": "email_lic",
+      "trigger": ":lic",
+      "enabled": true,
+      "type": "static",
+      "description": "Licensing email",
+      "template": "{{config.Emails.licensing}}"
+    },
+    {
+      "id": "email_cscc",
+      "trigger": ":cscc",
+      "enabled": true,
+      "type": "static",
+      "description": "CSCC distribution list",
+      "template": "{{config.Emails.cscc}}"
+    },
+    {
+      "id": "hi",
+      "trigger": ":hi",
+      "enabled": true,
+      "type": "template",
+      "description": "Time-aware greeting",
+      "template": "{{greeting}},\n\n",
+      "notes": "AHK also randomly used Hello/Greetings ~30% of the time; simplified to time greeting."
+    },
+    {
+      "id": "bye",
+      "trigger": ":bye",
+      "enabled": true,
+      "type": "template",
+      "description": "Sign-off with Friday weekend wish",
+      "template": "{{weekend_wish}}{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "mobilegeo",
+      "trigger": ":mobilegeo",
+      "enabled": true,
+      "type": "template",
+      "description": "Mobile geo-IP explanation",
+      "template": "{{random:mobilegeo}}"
+    },
+    {
+      "id": "sw",
+      "trigger": ":sw",
+      "enabled": true,
+      "type": "template",
+      "description": "Whitelist authorized workstation IP",
+      "template": "{{random:sw_intro}}"
+    },
+    {
+      "id": "sg",
+      "trigger": ":sg",
+      "enabled": true,
+      "type": "template",
+      "description": "Geo-IP false positive whitelist request",
+      "template": "{{random:sg_response}}"
+    },
+    {
+      "id": "phish",
+      "trigger": ":phish",
+      "enabled": true,
+      "type": "template",
+      "description": "Phishing education template",
+      "template": "{{random:phish_intro}}\n\n- Suspicious Sender Address\nTactic: Attackers spoof legitimate emails, using slight variations\n\n- Fake Links (Hover Before Clicking!)\nTactic: The email contains a malicious link disguised as a legitimate one\n\n- Urgent or Threatening Language\nTactic: Phishing emails create urgency to trick you into acting quickly\n\n- Unexpected Attachments\nTactic: Phishing emails may include malicious attachments containing malware\n\n- Impersonation of Trusted Brands (Brand Spoofing)\nTactic: Attackers mimic official emails from banks, government agencies, or tech companies\n\nSafety Tips:\n- Check the sender's email address for typos\n- Hover over links before clicking\n- Look for urgent or threatening language—be skeptical\n- Avoid opening unexpected attachments\n- Enable two-factor authentication (2FA) for added security"
+    },
+    {
+      "id": "gribble",
+      "trigger": ":gribble",
+      "enabled": true,
+      "type": "image",
+      "description": "Paste Gribble/Khan image",
+      "image_url": "https://www.famousashtray.com/stuff/khan.jpg",
+      "cache_name": "gribble_khan.jpg"
+    },
+    {
+      "id": "cloud",
+      "trigger": ":cloud",
+      "enabled": true,
+      "type": "image",
+      "description": "Paste cloud image",
+      "image_url": "https://www.famousashtray.com/stuff/cloud.png",
+      "cache_name": "cloud.png"
+    },
+    {
+      "id": "sfc",
+      "trigger": ":sfc",
+      "enabled": true,
+      "type": "static",
+      "description": "System File Checker command",
+      "template": "sfc /scannow"
+    },
+    {
+      "id": "dism",
+      "trigger": ":dism",
+      "enabled": true,
+      "type": "static",
+      "description": "DISM repair command",
+      "template": "DISM /Online /Cleanup-Image /RestoreHealth"
+    },
+    {
+      "id": "chkscan",
+      "trigger": ":chkscan",
+      "enabled": true,
+      "type": "static",
+      "description": "Complete disk check sequence",
+      "template": "chkdsk c:\nDISM /Online /Cleanup-Image /RestoreHealth\nsfc /scannow"
+    },
+    {
+      "id": "psone",
+      "trigger": ":psone",
+      "enabled": true,
+      "type": "static",
+      "description": "PowerShell bypass execution policy",
+      "template": "powershell.exe -noprofile -executionpolicy bypass"
+    },
+    {
+      "id": "s1",
+      "trigger": ":s1",
+      "enabled": true,
+      "type": "static",
+      "description": "SentinelOne product name",
+      "template": "SentinelOne"
+    },
+    {
+      "id": "xdr",
+      "trigger": ":xdr",
+      "enabled": true,
+      "type": "static",
+      "description": "Barracuda XDR product name",
+      "template": "Barracuda XDR"
+    },
+    {
+      "id": "date",
+      "trigger": ":date",
+      "enabled": true,
+      "type": "template",
+      "description": "Current date/time",
+      "template": "{{date}}"
+    },
+    {
+      "id": "at_date",
+      "trigger": "@date",
+      "enabled": true,
+      "type": "template",
+      "description": "ISO date (exception: @ prefix, no leading colon)",
+      "template": "{{iso_date}}"
+    },
+    {
+      "id": "ip",
+      "trigger": ":ip",
+      "enabled": true,
+      "type": "action",
+      "description": "Fetch and type public IP",
+      "action": "fetch_ip"
+    },
+    {
+      "id": "ntpconfig",
+      "trigger": "ntpconfig",
+      "enabled": true,
+      "type": "static",
+      "description": "NTP server configuration script (exception: no leading colon)",
+      "template": "# Stop W32Time Service\nStop-Service w32time\n\n# Configure NTP Peers (using pool.ntp.org)\nw32tm /config /syncfromflags:manual /manualpeerlist:\"0.pool.ntp.org,0x8 1.pool.ntp.org,0x8 2.pool.ntp.org,0x8 3.pool.ntp.org,0x8\" /reliable:yes /update\n\n# Enable the NTP Server component\nSet-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders\\NtpServer\" -Name Enabled -Value 1\n\n# Start W32Time Service\nStart-Service w32time\n\nWrite-Host \"NTP Server configuration applied. Allow a moment for the service to sync.\"\nWrite-Host \"Run optional check commands manually if needed.\""
+    },
+    {
+      "id": "soffline",
+      "trigger": ":soffline",
+      "enabled": true,
+      "type": "ai",
+      "description": "Offline workstation Barracuda XDR response",
+      "ai": {
+        "enabled": false,
+        "system": "You write concise, professional IT support ticket notes for an MSP. Match the tone of experienced Tier-2/3 engineers. Do not invent facts beyond the notes provided.",
+        "user": "Write a short ticket update about a workstation offline for over {{offline_threshold}} days that triggered a Barracuda XDR logging degradation alert. Technician notes (optional): {{input.notes}}\n\nInclude a greeting, brief review, conclusion that it's offline (not malicious), that logging thresholds were adjusted, and a sign-off as {{user_name}}."
+      },
+      "fallback_template": "{{greeting}},\n\n{{random:review}} After checking in ScreenConnect and RMM, {{random:soffline_conclusion}}\n\n{{random:soffline_action}} {{random:soffline_followup}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "prompt": {
+        "fields": [
+          {
+            "id": "notes",
+            "label": "Additional Notes (optional)",
+            "type": "text",
+            "optional": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "sec",
+      "trigger": ":sec",
+      "enabled": true,
+      "type": "ai",
+      "description": "Security firm IP whitelist response",
+      "ai": {
+        "enabled": false,
+        "system": "You write concise, professional IT/SOC ticket notes. Do not invent facts.",
+        "user": "Write 1-2 sentences confirming Barracuda XDR traffic from a known internet security firm is non-malicious and will be whitelisted. Extra notes: {{input.notes}}"
+      },
+      "fallback_template": "{{random:sec_response}}\n\n",
+      "prompt": {
+        "fields": [
+          {
+            "id": "notes",
+            "label": "Additional Notes (optional)",
+            "type": "text",
+            "optional": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "pwlist",
+      "trigger": ":pwlist",
+      "enabled": true,
+      "type": "ai",
+      "description": "Huntress unsecured password file response",
+      "ai": {
+        "enabled": false,
+        "system": "You write concise, professional MSP security ticket notes about Huntress EDR alerts for unsecured credential files. Recommend password manager migration. Do not invent compromise.",
+        "user": "Draft a ticket response for a Huntress alert about possible plain-text password files. Extra notes: {{input.notes}}\n\nSign as {{user_name}}. Use a time-appropriate greeting."
+      },
+      "fallback_template": "{{greeting}},\n\n{{random:pwlist_review}}\n\n{{random:pwlist_finding}}\n\n{{random:pwlist_recommendation}}\n\n{{random:pwlist_note}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "sa",
+      "trigger": ":sa",
+      "enabled": true,
+      "type": "ai",
+      "description": "SOC authorized activity response",
+      "ai": {
+        "enabled": false,
+        "system": "You write professional replies to a SOC team confirming authorized activity. Be concise. Do not invent details beyond notes.",
+        "user": "Draft a SOC reply confirming authorized activity.\nGreeting style: address 'SOC Team'.\nTechnician notes: {{input.notes}}\nSign as {{user_name}}."
+      },
+      "fallback_template": "{{greeting}} SOC Team,\n\n{{random:review}} {{random:investigation}}\n\n{{random:authorized}}\n\n{{input.notes}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "prompt": {
+        "fields": [
+          {
+            "id": "notes",
+            "label": "Additional Notes (optional)",
+            "type": "text",
+            "optional": true,
+            "multiline": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "st",
+      "trigger": ":st",
+      "enabled": true,
+      "type": "ai",
+      "description": "SOC true positive response",
+      "ai": {
+        "enabled": false,
+        "system": "You write professional replies to a SOC team marking true positives. Be concise. Do not invent details beyond notes.",
+        "user": "Draft a SOC reply for a true positive.\nAddress 'SOC Team'.\nTechnician notes: {{input.notes}}\nSign as {{user_name}}."
+      },
+      "fallback_template": "{{greeting}} SOC Team,\n\n{{random:review}} {{random:investigation}}\n\n{{random:true_positive}}\n\n{{input.notes}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "prompt": {
+        "fields": [
+          {
+            "id": "notes",
+            "label": "Additional Notes (optional)",
+            "type": "text",
+            "optional": true,
+            "multiline": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "sf",
+      "trigger": ":sf",
+      "enabled": true,
+      "type": "ai",
+      "description": "SOC false positive response",
+      "ai": {
+        "enabled": false,
+        "system": "You write professional replies to a SOC team marking false positives. Be concise. Do not invent details beyond notes.",
+        "user": "Draft a SOC reply for a false positive.\nAddress 'SOC Team'.\nTechnician notes: {{input.notes}}\nSign as {{user_name}}."
+      },
+      "fallback_template": "{{greeting}} SOC Team,\n\n{{random:review}} {{random:investigation}}\n\n{{random:false_positive}}\n\n{{input.notes}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "prompt": {
+        "fields": [
+          {
+            "id": "notes",
+            "label": "Additional Notes (optional)",
+            "type": "text",
+            "optional": true,
+            "multiline": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "scan",
+      "trigger": ":scan",
+      "enabled": true,
+      "type": "prompt",
+      "description": "Disk scan results formatter",
+      "prompt": {
+        "form": "scan"
+      },
+      "template": "{{greeting}},\n\n{{random:review_rmm}}\n\n{{random:disk_intro}}\n\nchkdsk c:\nscreenshot\n{{input.chkdsk_status}}\n\nsfc /scannow\nscreenshot\n{{input.sfc_status}}\n\nDISM /Online /Cleanup-Image /RestoreHealth\nscreenshot\n{{input.dism_status}}\n\n{{random:task_completion}}\n{{weekend_wish}}\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "sched",
+      "trigger": ":sched",
+      "enabled": true,
+      "type": "prompt",
+      "description": "Scheduling request form",
+      "prompt": {
+        "form": "schedule"
+      },
+      "template": "Scheduling\n\nUrgency of this request (update ticket priority):\n{{input.urgency}}\n\nHow many hours to schedule (note if unknown):\n{{input.hours}}\n\nRemote or onsite (note if unknown):\n{{input.remote_onsite}}\n\nRecommended level of engineer (or specific skill set needed):\n{{input.engineer}}\n\nNote specific participants needed if appropriate:\n{{input.participants}}\n\nShould scheduling confirm with client or have you already confirmed? (YES/NO):\n{{input.confirm}}\n\nDowntime involved? YES/NO. If YES, how much, and when? (note if unknown):\n{{input.downtime}}\n\nTo-Do:\n{{input.todo}}"
+    }
+  ]
+}
