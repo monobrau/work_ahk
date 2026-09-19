@@ -4,12 +4,9 @@
 ; EMAIL ADDRESSES & SHORTCUTS
 ; =============================================================================
 :*::soc::soc@example.com
-:*::ckr::your_email@example.com
-:*::ckg::your_email@example.com
-:*::alt::your_email@example.com
+; Personal / team addresses live in config.ini (not committed).
 :*::sup::support@example.com
 :*::lic::licensing@example.com
-:*::cscc::coworker1@example.com;coworker2@example.com;coworker3@example.com;coworker4@example.com,your_email@example.com;
 
 ; =============================================================================
 ; COMMANDS & SHORTCUTS
