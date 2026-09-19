@@ -23,6 +23,7 @@
 ;   - email_shortcuts.ahk: Email addresses and responses
 ;   - ticket_responses.ahk: Ticket automation and generators
 ;   - system_tools.ahk: System commands and hotkeys
+;   - subnet_calc.ahk: CIDR / IP+mask calculator (Ctrl+Alt+S)
 ;
 ; =============================================================================
 
@@ -54,6 +55,7 @@ try {
     #Include lib/email_shortcuts.ahk
     #Include lib/ticket_responses.ahk
     #Include lib/system_tools.ahk
+    #Include lib/subnet_calc.ahk
 
     ; Startup complete
     TrayTip("Work Shortcuts Ready!", "All modules loaded successfully", 1)
@@ -150,6 +152,7 @@ ViewReadme() {
     Ctrl+Shift+I ........ IP address lookup (AbuseIPDB)
     Ctrl+Shift+` ........ CVE vulnerability search
     Ctrl+Alt+E .......... Connect to Exchange Online (PowerShell)
+    Ctrl+Alt+S .......... Subnet calculator (CIDR or IP + mask)
     Ctrl+Alt+Shift+G .... Open General folder
     Ctrl+Alt+Shift+A .... Open AutoHotkey folder
 

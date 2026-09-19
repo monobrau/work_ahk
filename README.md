@@ -171,6 +171,7 @@ You can customize any module by editing the files in the `lib/` directory:
 | `Ctrl+Shift+I` | IP Lookup | Searches IP on AbuseIPDB |
 | `Ctrl+Shift+`` ` | CVE Search | Searches CVE on NVD database |
 | `Ctrl+Alt+E` | Exchange Online | Launches PowerShell with Exchange connection |
+| `Ctrl+Alt+S` | Subnet calculator | CIDR or IP + mask; uses clipboard when it looks valid |
 | `Ctrl+Alt+Shift+G` | Open General Folder | Opens configured general folder |
 | `Ctrl+Alt+Shift+A` | Open AHK Folder | Opens AutoHotkey scripts folder |
 | `Ctrl+Shift+?` | Show Help | Displays keyboard shortcut reference |
@@ -266,7 +267,8 @@ work_ahk/
     ├── utilities.ahk           # Helper functions
     ├── email_shortcuts.ahk     # Email automation
     ├── ticket_responses.ahk    # Ticket automation
-    └── system_tools.ahk        # System commands & hotkeys
+    ├── system_tools.ahk        # System commands & hotkeys
+    └── subnet_calc.ahk         # CIDR / IP+mask calculator (Ctrl+Alt+S)
 ```
 
 ### Module Descriptions
