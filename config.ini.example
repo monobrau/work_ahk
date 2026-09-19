@@ -12,12 +12,12 @@ personal_gmail=your_email@gmail.com
 personal_knospe=your_email@knospe.org
 support=support@river-run.com
 licensing=licensing@river-run.com
-cscc=coworker1@example.com;coworker2@example.com;coworker3@example.com;coworker4@example.com,your_email@river-run.com;
+cscc=lead@example.com;teammate@example.com,your_email@example.com;
 
 [Paths]
 ; OneDrive paths - adjust for your system
-general_folder=H:\OneDrive - River Run Computers, Inc\General
-ahk_folder=H:\OneDrive - River Run Computers, Inc\Documents\AutoHotkey
+general_folder=H:\OneDrive - Your Company\General
+ahk_folder=H:\OneDrive - Your Company\Documents\AutoHotkey
 
 [URLs]
 soc_dashboard=https://dashboard.skoutsecure.com

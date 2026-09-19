@@ -52,3 +52,6 @@ tests/
 notes.txt
 TODO.txt
 NOTES.md
+
+# Live personal config (emails, OneDrive paths). Use config.ini.example.
+config.ini
