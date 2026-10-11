@@ -94,6 +94,13 @@ def main(argv: list[str] | None = None) -> int:
         if keeper_ui.start():
             evdev_handler.keeper_ui = keeper_ui
             cleanup.append(keeper_ui.stop)
+            try:
+                from .keeper_setup import needs_setup
+
+                if needs_setup(config):
+                    keeper_ui.show_setup()
+            except Exception as exc:  # the setup window is a convenience; never block startup
+                log.warning("Keeper setup check failed: %s", exc)
     except Exception as exc:
         log.warning("evdev/uinput unavailable: %s", exc)
 

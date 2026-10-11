@@ -326,8 +326,8 @@ def open_in_browser(url: str) -> None:
 
 
 def notify(title: str, body: str) -> None:
-    if sys.platform == "win32":
-        # The daemon reads this line while the sign-in runs and shows it from its tray icon.
+    if sys.platform == "win32" or os.environ.get("WORKSHORTCUTS_NOTICE_STDERR"):
+        # The caller reads this line while the sign-in runs and shows it itself.
         print(f"{NOTICE_PREFIX}{title}\t{body}", file=sys.stderr, flush=True)
         return
     subprocess.Popen(

@@ -123,6 +123,9 @@ class KeeperUI:
     def show_panel(self) -> None:
         self._send({"cmd": "panel"})
 
+    def show_setup(self) -> None:
+        self._send({"cmd": "setup"})
+
     def clear_panel(self) -> None:
         """Blank the panel and hide it. The service has already dropped the record."""
         self.panel_open = False
