@@ -1,0 +1,180 @@
+"""Daemon side of the Qt Keeper Fill window (``keeperqt``).
+
+The Qt process is a child of the daemon. They talk with one JSON object per line over
+the child's stdin and stdout, so vault data stays off the session bus. Nothing here
+logs record values.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+from .keeperfill import VaultRecord
+from .keepervault import KeeperError
+from .paths import LINUX_ROOT
+
+log = logging.getLogger(__name__)
+
+_MAX_HITS = 200
+_FILL_KINDS = {"username", "password", "totp", "macro"}
+
+
+def record_view(record: VaultRecord) -> dict[str, Any]:
+    return {
+        "uid": record.uid,
+        "title": record.title,
+        "login": record.login,
+        "password": record.password,
+        "url": record.url,
+        "notes": record.notes,
+        "has_totp": bool(record.totp),
+    }
+
+
+class KeeperUI:
+    def __init__(self, service: Any, handler: Any, display: str | None, xauthority: str | None) -> None:
+        self._service = service
+        self._handler = handler
+        self._display = display
+        self._xauthority = xauthority
+        self._proc: subprocess.Popen[str] | None = None
+        self._write_lock = threading.Lock()
+        self.panel_open = False
+
+    @property
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def start(self) -> bool:
+        try:
+            import PySide6  # noqa: F401
+        except ImportError:
+            log.info("PySide6 is not installed; Keeper Fill will use the Tk panel")
+            return False
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(LINUX_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        # KWin honors stay-on-top and no-focus hints for X11 windows, not for Wayland ones.
+        env["QT_QPA_PLATFORM"] = "xcb"
+        if self._display:
+            env["DISPLAY"] = self._display
+        if self._xauthority:
+            env["XAUTHORITY"] = self._xauthority
+        try:
+            self._proc = subprocess.Popen(
+                [sys.executable, "-m", "workshortcuts.keeperqt"],
+                cwd=str(LINUX_ROOT),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+        except OSError:
+            log.exception("Could not start the Keeper Fill window")
+            return False
+        from .kwinwatch import tracker
+
+        tracker.add_own_pid(self._proc.pid)
+        self._service.on_forget = self.clear_panel
+        threading.Thread(target=self._serve, name="keeper-ui", daemon=True).start()
+        log.info("Keeper Fill window started (tray icon and panel)")
+        return True
+
+    def stop(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+    def show_search(self) -> None:
+        self._send({"cmd": "search"})
+
+    def show_record(self, record: VaultRecord) -> None:
+        self._send({"cmd": "record", "record": record_view(record)})
+
+    def show_panel(self) -> None:
+        self._send({"cmd": "panel"})
+
+    def clear_panel(self) -> None:
+        """Blank the panel and hide it. The service has already dropped the record."""
+        self.panel_open = False
+        self._send({"cmd": "clear"})
+
+    def handle(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Answer one request from the window. Returns the reply without its id."""
+        op = request.get("op")
+        try:
+            if op == "search":
+                term = str(request.get("term") or "")[:200]
+                hits = self._service.ui_search(term)
+                return {
+                    "ok": True,
+                    "hits": [[hit.uid, hit.title, hit.folder] for hit in hits[:_MAX_HITS]],
+                    "truncated": len(hits) > _MAX_HITS,
+                }
+            if op == "open":
+                return {"ok": True, "record": record_view(self._service.ui_open(str(request.get("uid") or "")))}
+            if op == "history":
+                return {"ok": True, "revisions": self._service.ui_history()}
+            if op == "revision":
+                index = request.get("index")
+                if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+                    return {"ok": False, "error": "Unknown revision"}
+                return {"ok": True, "record": record_view(self._service.ui_use_revision(index))}
+            if op == "totp":
+                code = self._service.ui_totp()
+                return {"ok": bool(code), "code": code, "remaining": 30 - int(time.time()) % 30}
+            if op == "fill":
+                which = str(request.get("which") or "")
+                if which not in _FILL_KINDS:
+                    return {"ok": False, "error": "Unknown fill"}
+                self._service.ui_fill(self._handler, which)
+                return {"ok": True}
+            if op == "panel":
+                self.panel_open = bool(request.get("visible"))
+                return {"ok": True}
+        except KeeperError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:
+            log.exception("Keeper Fill window request failed (%s)", op)
+            return {"ok": False, "error": "Request failed. See the daemon log."}
+        return {"ok": False, "error": "Unknown request"}
+
+    def _serve(self) -> None:
+        proc = self._proc
+        assert proc is not None and proc.stdout is not None
+        for line in proc.stdout:
+            try:
+                request = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(request, dict) and "id" in request:
+                threading.Thread(target=self._answer, args=(request,), daemon=True).start()
+        self.panel_open = False
+        log.warning("Keeper Fill window exited; falling back to the Tk panel")
+
+    def _answer(self, request: dict[str, Any]) -> None:
+        reply = self.handle(request)
+        reply["id"] = request["id"]
+        self._send(reply)
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            return
+        with self._write_lock:
+            try:
+                proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+                proc.stdin.flush()
+            except (BrokenPipeError, ValueError, OSError):
+                pass

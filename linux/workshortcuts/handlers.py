@@ -19,6 +19,7 @@ from .config import Config
 from .dialogs import DialogBridge
 from .network import SessionKind, fetch_public_ip, open_path_with_fallback, open_url
 from .rulestore import RuleStore
+from .keeperservice import KeeperService
 from .template import TemplateEngine
 
 log = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class RuleHandler:
         dialogs: DialogBridge,
         templates: TemplateEngine,
         session: SessionKind = "auto",
+        keeper: KeeperService | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -61,6 +63,9 @@ class RuleHandler:
         self.dialogs = dialogs
         self.templates = templates
         self.session = session
+        self.keeper = keeper
+        self.modifier_tracker: object | None = None
+        self.keeper_ui: object | None = None
         self._cache_dir = Path(tempfile.gettempdir()) / "workshortcuts"
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -295,6 +300,37 @@ class RuleHandler:
             self.config.get_path("ahk_folder"), fallbacks, session=self.session
         ):
             self.dialogs.message("Folder Not Found", "Could not find scripts folder.", "warning")
+
+    def _require_keeper(self) -> KeeperService | None:
+        if self.keeper is None:
+            self.dialogs.message("Keeper", "Keeper fill is not available.", "warning")
+            return None
+        return self.keeper
+
+    def _hk_keeper_fill_macro(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.fill_macro(self)
+
+    def _hk_keeper_search(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.search_and_fill(self)
+
+    def _hk_keeper_fill_username(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.fill_field(self, "username")
+
+    def _hk_keeper_fill_password(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.fill_field(self, "password")
+
+    def _hk_keeper_fill_totp(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.fill_field(self, "totp")
 
     def _hk_show_help(self) -> None:
         lines = ["WORK SHORTCUTS — SHORTCUT REFERENCE", ""]
