@@ -9,7 +9,6 @@
 :*::ckk::chris@knospe.org
 :*::sup::support@river-run.com
 :*::lic::licensing@river-run.com
-:*::cscc::coworker1@example.com;coworker2@example.com;coworker3@example.com;coworker4@example.com,cknospe@river-run.com;
 
 ; =============================================================================
 ; COMMANDS & SHORTCUTS

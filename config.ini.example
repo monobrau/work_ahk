@@ -12,7 +12,6 @@ personal_gmail=your_email@gmail.com
 personal_knospe=your_email@knospe.org
 support=support@river-run.com
 licensing=licensing@river-run.com
-cscc=coworker1@example.com;coworker2@example.com;coworker3@example.com;coworker4@example.com,your_email@river-run.com;
 
 [Paths]
 ; OneDrive paths - adjust for your system

@@ -161,7 +161,6 @@ ViewReadme() {
     ::ckk ............... Personal Knospe.org email
     ::sup ............... Support email
     ::lic ............... Licensing email
-    ::cscc .............. CSCC distribution list
 
     QUICK RESPONSES:
     ─────────────────────────────────────────────────────────────
