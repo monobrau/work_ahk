@@ -1,0 +1,716 @@
+"""Hotkey actions for Keeper Fill on Linux."""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import replace
+from typing import Any, Callable
+
+from .keeperfill import (
+    FillerEntry,
+    SearchDoc,
+    Step,
+    VaultRecord,
+    match_fillers,
+    matches_all_terms,
+)
+from .config import keeper_email
+from .keeperworker import KeeperWorker, run_login
+from .keepervault import KeeperError, KeeperVault, SearchHit
+from .kwinwatch import tracker
+from .windowtitle import active_window, activate_x_window, active_x_window, is_screenconnect_client
+
+log = logging.getLogger(__name__)
+
+
+_CHUNK = 6  # characters typed between focus checks
+_LOGIN_ALERT_QUIET_S = 300  # after an alert is dismissed, wait this long before offering again
+
+
+class _FocusGuard:
+    """Notices the focus moving to a different window while a sequence is being typed."""
+
+    def __init__(self, read: Callable[[], object]) -> None:
+        self._read = read
+        self._baseline = read() or None
+
+    def rebase(self) -> None:
+        self._baseline = self._read() or None
+
+    def moved(self) -> bool:
+        return bool(self._baseline) and (self._read() or None) != self._baseline
+
+
+class KeeperService:
+    def __init__(self, config: Any) -> None:
+        self._config = config
+        self._busy = threading.Lock()
+        self._index_lock = threading.Lock()
+        self._index: list[FillerEntry] | None = None
+        self._search_docs: list[SearchDoc] | None = None
+        self._index_at = 0.0
+        self._index_error_until = 0.0
+        self._refreshing = False
+        self._active: VaultRecord | None = None
+        self._target_xid = 0
+        # Commander's saved login wins; this email is only used when it has none.
+        self._login_user = keeper_email(config)
+        self._worker = KeeperWorker(user=self._login_user)
+        self._worker.on_login_required = self._on_login_required
+        self._login_lock = threading.Lock()
+        self._login_busy = False
+        self._login_quiet_until = 0.0
+        self._touched = time.monotonic()
+        self._idle_thread: threading.Thread | None = None
+        self.on_forget: Callable[[], None] | None = None  # the window clears itself through this
+
+    def stop(self) -> None:
+        self._worker.stop()
+
+    def _touch(self) -> None:
+        """Record use of the open record, and start the idle watcher the first time."""
+        self._touched = time.monotonic()
+        if self._idle_thread is None:
+            self._idle_thread = threading.Thread(target=self._watch_idle, name="keeper-idle", daemon=True)
+            self._idle_thread.start()
+
+    def _idle_limit_s(self) -> float:
+        return max(0, self._config.get_int("Keeper", "panel_idle_minutes", 5)) * 60.0
+
+    def expire_if_idle(self, now: float | None = None) -> bool:
+        """Drop the open record, and clear the window, once it has gone unused for too long."""
+        limit = self._idle_limit_s()
+        if self._active is None or not limit:
+            return False
+        if (time.monotonic() if now is None else now) - self._touched < limit:
+            return False
+        self._active = None
+        log.info("Keeper record cleared after %d minutes idle", int(limit // 60))
+        callback = self.on_forget
+        if callback is not None:
+            callback()
+        return True
+
+    def _watch_idle(self) -> None:
+        while True:
+            time.sleep(10)
+            try:
+                self.expire_if_idle()
+            except Exception:
+                log.exception("Keeper idle check failed")
+
+    def _on_login_required(self) -> None:
+        """Keeper has no session. Offer a one-click sign-in, not more than once in a while."""
+        now = time.monotonic()
+        with self._login_lock:
+            if self._login_busy or now < self._login_quiet_until:
+                return
+            self._login_busy = True
+            self._login_quiet_until = now + _LOGIN_ALERT_QUIET_S
+        threading.Thread(target=self._offer_login, name="keeper-login", daemon=True).start()
+
+    def _offer_login(self) -> None:
+        try:
+            log.info("Keeper is logged out; offering a one-click sign-in")
+            clicked = _notify_action(
+                "Keeper is logged out",
+                'Click to sign in. Your browser will open; finish signing in, then click "Copy login token".',
+            )
+            if not clicked:
+                log.info("Keeper sign-in alert closed without a click")
+                return
+            self._sign_in()
+        except Exception:
+            log.exception("Keeper sign-in offer failed")
+        finally:
+            with self._login_lock:
+                self._login_busy = False
+
+    def ui_login(self) -> None:
+        """Sign in now, from a menu item, without waiting for an alert to be clicked."""
+        with self._login_lock:
+            if self._login_busy:
+                return
+            self._login_busy = True
+            self._login_quiet_until = time.monotonic() + _LOGIN_ALERT_QUIET_S
+
+        def run() -> None:
+            try:
+                self._sign_in()
+            except Exception:
+                log.exception("Keeper sign-in failed")
+            finally:
+                with self._login_lock:
+                    self._login_busy = False
+
+        threading.Thread(target=run, name="keeper-login", daemon=True).start()
+
+    def _sign_in(self) -> None:
+        log.info("Keeper sign-in started")
+        self._config.reload()  # the setup window may have just saved the Keeper email
+        self._login_user = keeper_email(self._config)
+        ok, message = run_login(self._login_user, on_notice=_notify)
+        if not ok:
+            log.warning("Keeper sign-in failed: %s", message)
+            _notify("Keeper", message or "Sign-in did not finish.")
+            return
+        log.info("Keeper sign-in succeeded")
+        with self._login_lock:
+            self._login_quiet_until = 0.0
+        with self._index_lock:
+            self._index_error_until = 0.0
+        _notify("Keeper", "Signed in.")
+        self.refresh_index()
+
+    def refresh_index(self) -> None:
+        """Load Native App Filler titles in the background. Does not block hotkeys."""
+        ttl = float(self._config.get_int("Keeper", "index_ttl", 300))
+        with self._index_lock:
+            now = time.monotonic()
+            if self._refreshing:
+                return
+            if self._index is not None and now - self._index_at < ttl:
+                return
+            if now < self._index_error_until:
+                return
+            self._refreshing = True
+        threading.Thread(target=self._refresh_worker, name="keeper-index", daemon=True).start()
+
+    def _refresh_worker(self) -> None:
+        try:
+            try:
+                entries, docs = self._vault().index_catalog()
+            except KeeperError as exc:
+                log.warning("Keeper filler index unavailable: %s", exc)
+                with self._index_lock:
+                    self._index_error_until = time.monotonic() + 30
+                return
+            except Exception:
+                log.exception("Keeper filler index failed")
+                with self._index_lock:
+                    self._index_error_until = time.monotonic() + 30
+                return
+            with self._index_lock:
+                self._index = entries
+                self._search_docs = docs
+                self._index_at = time.monotonic()
+            log.info("Keeper index has %d filler entries and %d records", len(entries), len(docs))
+        finally:
+            self._refreshing = False
+
+    def _fillers(self) -> list[FillerEntry]:
+        self.refresh_index()
+        # A stale index is fine to use while the refresh runs; only wait when there is none yet.
+        deadline = time.monotonic() + 1.5
+        while self._refreshing and self._index is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with self._index_lock:
+            return list(self._index or [])
+
+    def fill_macro(self, handler: Any) -> None:
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            self._remember_target(handler)
+            if self._panel_open(handler) and self._active is not None:
+                return  # the panel is already showing this record
+            entries = self._fillers()
+            window = self._window(handler)
+            matched = match_fillers(window, entries)
+            if not matched:
+                self._search_and_show(handler)
+                return
+            entry = matched[0] if len(matched) == 1 else self._pick_entry(handler, matched)
+            if entry is None:
+                return
+            record = self._load(handler, entry.uid)
+            if record is None:
+                return
+            self._show_panel(handler, record)
+        finally:
+            self._busy.release()
+
+    def search_and_fill(self, handler: Any) -> None:
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            self._remember_target(handler)
+            self._search_and_show(handler)
+        finally:
+            self._busy.release()
+
+    def fill_field(self, handler: Any, which: str) -> None:
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            self._remember_target(handler)
+            record = self._active
+            if record is None:
+                self._search_and_show(handler)
+                return
+            self._touch()
+            if which == "username":
+                value = record.login
+                label = "username"
+            elif which == "password":
+                value = record.password
+                label = "password"
+            elif which == "totp":
+                try:
+                    value = record.current_totp()
+                except Exception:
+                    log.warning("Could not generate a TOTP code for %s", record.title)
+                    handler.dialogs.message("Keeper", "Could not generate a two-factor code.", "warning")
+                    return
+                label = "two-factor code"
+            else:
+                return
+            if not value:
+                handler.dialogs.message("Keeper", f"{record.title} has no {label}.", "warning")
+                return
+            self._wait_clear(handler)
+            time.sleep(0.2)
+            if self._emit_steps(handler, [Step("text", value)]):
+                _notify("Keeper", f"Filled {label} for {record.title}")
+        except KeeperError as exc:
+            handler.dialogs.message("Keeper", str(exc), "error")
+        except Exception:
+            log.exception("Keeper field fill failed")
+            handler.dialogs.message("Keeper", "Fill failed. See the daemon log.", "error")
+        finally:
+            self._busy.release()
+
+    def _ui(self, handler: Any) -> Any:
+        """The Qt window for this session, when it is running."""
+        ui = getattr(handler, "keeper_ui", None)
+        return ui if ui is not None and ui.running else None
+
+    def _panel_open(self, handler: Any) -> bool:
+        ui = self._ui(handler)
+        return ui.panel_open if ui is not None else handler.dialogs.keeper_panel_is_open()
+
+    def ui_search(self, term: str) -> list[SearchHit]:
+        return self._search(term)
+
+    def ui_open(self, uid: str) -> VaultRecord:
+        record = self._vault().get_record(uid)
+        self._active = record
+        self._touch()
+        return record
+
+    def ui_history(self) -> list[dict]:
+        record = self._active
+        if record is None:
+            raise KeeperError("Open a record first")
+        return self._vault().history(record.uid)
+
+    def ui_use_revision(self, index: int) -> VaultRecord:
+        """Fill from an older credential set. Title, notes and macros stay from the open record."""
+        current = self._active
+        if current is None:
+            raise KeeperError("Open a record first")
+        older = self._vault().get_revision(current.uid, index)
+        self._active = replace(current, login=older.login, password=older.password, totp=older.totp)
+        self._touch()
+        return self._active
+
+    def ui_totp(self) -> str:
+        record = self._active
+        if record is None:
+            return ""
+        try:
+            return record.current_totp()
+        except Exception:
+            return ""
+
+    def ui_touch(self) -> None:
+        """The window is being used (an edit is open), so the idle clock restarts."""
+        self._touch()
+
+    def ui_totp_secret(self, uid: str) -> str:
+        """The two-factor secret of the open record, for editing. Only for the record that is open."""
+        record = self._active
+        if record is None or record.uid != uid:
+            raise KeeperError("Open the record again before editing it")
+        self._touch()
+        return record.totp
+
+    def ui_save(self, uid: str, changes: dict) -> VaultRecord:
+        """Save edits to the open record and return it as Keeper now has it."""
+        record = self._active
+        if record is None or record.uid != uid:
+            raise KeeperError("Open the record again before editing it")
+        self._vault().update_record(uid, changes)
+        log.info("Keeper record edited (%s)", ", ".join(sorted(changes)))
+        return self._reload(uid)
+
+    def ui_add(self, changes: dict) -> VaultRecord:
+        uid = self._vault().add_record(changes)
+        log.info("Keeper record added")
+        return self._reload(uid)
+
+    def _reload(self, uid: str) -> VaultRecord:
+        record = self._vault().get_record(uid)
+        self._active = record
+        self._touch()
+        with self._index_lock:
+            self._index_at = 0.0  # titles and logins changed, so search has to look again
+        self.refresh_index()
+        return record
+
+    def ui_fill(self, handler: Any, which: str) -> None:
+        self._touch()
+        self._fill_from_panel(handler, which)
+
+    def _search_and_show(self, handler: Any) -> None:
+        ui = self._ui(handler)
+        if ui is not None:
+            ui.show_search()
+            return
+        record = self._prompt_record(handler)
+        if record is None:
+            return
+        self._show_panel(handler, record)
+
+    def _show_panel(self, handler: Any, record: VaultRecord) -> None:
+        self._active = record
+        self._touch()
+        self._remember_target(handler)
+        ui = self._ui(handler)
+        if ui is not None:
+            ui.show_record(record)
+            log.info("Keeper Fill panel open for %s", record.title)
+            return
+
+        def on_fill(which: str) -> None:
+            threading.Thread(
+                target=self._fill_from_panel,
+                args=(handler, which),
+                name="keeper-fill",
+                daemon=True,
+            ).start()
+
+        handler.dialogs.show_keeper_panel(
+            title=record.title,
+            login=record.login,
+            password=record.password,
+            notes=record.notes,
+            totp=record.current_totp,
+            on_fill=on_fill,
+        )
+        log.info("Keeper Fill panel open for %s", record.title)
+
+    def _fill_from_panel(self, handler: Any, which: str) -> None:
+        self.fill_field(handler, which)
+
+    def _prompt_record(self, handler: Any) -> VaultRecord | None:
+        _notify("Keeper", "Search is open on the screen where the mouse is.")
+        term = handler.dialogs.input_box("Keeper", "Search vault:")
+        if term is None:
+            return None
+        term = term.strip()
+        if not term:
+            return None
+        try:
+            hits = self._search(term)
+        except KeeperError as exc:
+            handler.dialogs.message("Keeper", str(exc), "error")
+            return None
+        if not hits:
+            handler.dialogs.message(
+                "Keeper",
+                f"No record contains every word in {term}.",
+                "warning",
+            )
+            return None
+        hit = hits[0] if len(hits) == 1 else self._pick_hit(handler, hits)
+        if hit is None:
+            return None
+        return self._load(handler, hit.uid)
+
+    def _load(self, handler: Any, uid: str) -> VaultRecord | None:
+        try:
+            record = self._vault().get_record(uid)
+        except KeeperError as exc:
+            handler.dialogs.message("Keeper", str(exc), "error")
+            return None
+        self._active = record
+        self._touch()
+        return record
+
+    def _emit_steps(self, handler: Any, steps: list[Step]) -> bool:
+        """Type keystrokes. ScreenConnect's Java client only forwards real keys, not a paste.
+
+        Returns False, after telling the user, when nothing (or only part) was typed on purpose.
+        """
+        self._retarget(handler)
+        if tracker.running and getattr(handler, "session", "") != "x11" and tracker.current_is_ours():
+            _notify("Keeper", "Nothing was typed: could not return focus to the app behind the panel.")
+            return False
+        guard = self._focus_guard(handler)
+        typer, owned, previous_delay = self._open_typer(handler)
+        try:
+            refused = self._untypeable(typer, steps)
+            if refused:
+                log.warning("Refused to type: %d character(s) cannot be typed on this keyboard path", refused)
+                _notify(
+                    "Keeper",
+                    f"Nothing was typed: {refused} character(s) in this value cannot be typed here. "
+                    "Use the panel's Show button and type it yourself.",
+                )
+                return False
+            release = getattr(typer, "release_modifiers", None)
+            if callable(release):
+                release()
+            gap = self._field_gap_s()
+            for step in steps:
+                if guard.moved():
+                    return self._focus_lost()
+                if step.kind == "delay":
+                    time.sleep(step.seconds)
+                    guard.rebase()  # a pause is where a macro waits for its next window to appear
+                elif step.kind == "key":
+                    typer.tap_named(step.text)
+                    if step.text in ("tab", "enter"):
+                        time.sleep(gap)
+                else:
+                    for start in range(0, len(step.text), _CHUNK):
+                        if guard.moved():
+                            return self._focus_lost()
+                        typer.type_secret(step.text[start : start + _CHUNK])
+            return True
+        finally:
+            self._close_typer(typer, owned, previous_delay)
+
+    def _focus_guard(self, handler: Any) -> _FocusGuard:
+        if not self._config.get_int("Keeper", "focus_guard", 1):
+            return _FocusGuard(lambda: None)
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            return _FocusGuard(windows.foreground)
+        if tracker.running and getattr(handler, "session", "") != "x11":
+            return _FocusGuard(tracker.current_id)
+        display = self._x_display(handler)
+        return _FocusGuard(lambda: active_x_window(display))
+
+    @staticmethod
+    def _untypeable(typer: Any, steps: list[Step]) -> int:
+        count = getattr(typer, "unsupported", None)
+        if not callable(count):
+            return 0
+        return sum(count(step.text) for step in steps if step.kind == "text")
+
+    @staticmethod
+    def _focus_lost() -> bool:
+        log.warning("Stopped typing: the focused window changed")
+        _notify("Keeper", "Typing stopped because another window got focus. Part of it may have been typed.")
+        return False
+
+    def _open_typer(self, handler: Any) -> tuple[Any, Any, float | None]:
+        delay = self._key_delay_s()
+        window = self._window(handler)
+        if getattr(handler, "windows", None) is None and is_screenconnect_client(window) and getattr(handler, "session", "") != "x11":
+            try:
+                from .x11inject import X11Injector, find_local_display
+
+                display_name = find_local_display()
+                if display_name:
+                    alt = X11Injector(handler.dialogs)
+                    alt.delay_s = delay
+                    saved_auth = os.environ.get("XAUTHORITY")
+                    alt.open(display_name)
+                    if saved_auth is None:
+                        os.environ.pop("XAUTHORITY", None)
+                    else:
+                        os.environ["XAUTHORITY"] = saved_auth
+                    log.info("Typing into ScreenConnect as keystrokes on %s", display_name)
+                    return alt, alt, None
+            except Exception:
+                log.exception("ScreenConnect keystroke path failed; using the session keyboard")
+        previous = getattr(handler.injector, "delay_s", None)
+        if previous is not None:
+            handler.injector.delay_s = delay
+        return handler.injector, None, previous
+
+    def _close_typer(self, typer: Any, owned: Any, previous_delay: float | None) -> None:
+        if owned is not None:
+            try:
+                owned.close()
+            except Exception:
+                log.debug("Could not close ScreenConnect typer", exc_info=True)
+            return
+        if previous_delay is not None:
+            typer.delay_s = previous_delay
+
+    def _key_delay_s(self) -> float:
+        return max(0, self._config.get_int("Keeper", "key_delay_ms", 35)) / 1000.0
+
+    def _field_gap_s(self) -> float:
+        return max(0, self._config.get_int("Keeper", "field_gap_ms", 250)) / 1000.0
+
+    def _search(self, term: str) -> list[SearchHit]:
+        self._fillers()
+        with self._index_lock:
+            docs = None if self._search_docs is None else list(self._search_docs)
+        if docs is None:
+            return self._vault().search(term)
+        hits = [
+            SearchHit(uid=doc.uid, title=doc.title or doc.uid, folder=doc.folder)
+            for doc in docs
+            if matches_all_terms(doc.text, term)
+        ]
+        # Grouped by client folder (the top of the path), then sub folder, then title; no folder last.
+        hits.sort(key=lambda hit: (not hit.folder, hit.folder.casefold(), hit.title.casefold()))
+        return hits
+
+    def _vault(self) -> KeeperVault:
+        return KeeperVault(self._config.get("Keeper", "cli", "keeper"), worker=self._worker)
+
+    def _x_display(self, handler: Any) -> str | None:
+        if getattr(handler, "session", "") == "x11":
+            return getattr(handler.injector, "_display_name", None)
+        from .x11inject import find_local_display
+
+        return find_local_display()
+
+    def _remember_target(self, handler: Any) -> None:
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            active = windows.foreground()
+            if active and not windows.is_ours(active):
+                self._target_xid = active
+            return
+        if tracker.running and getattr(handler, "session", "") != "x11":
+            return  # the KWin tracker already knows the app behind the panel
+        display = self._x_display(handler)
+        active = active_x_window(display)
+        if active and active not in handler.dialogs.keeper_panel_window_ids():
+            self._target_xid = active
+
+    def _retarget(self, handler: Any) -> None:
+        """Type into the app behind the fill panel when the panel is focused."""
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            active = windows.foreground()
+            if active and not windows.is_ours(active):
+                self._target_xid = active
+            elif self._target_xid:
+                windows.activate(self._target_xid)
+                time.sleep(0.2)
+            return
+        if tracker.running and getattr(handler, "session", "") != "x11":
+            if tracker.current_is_ours():
+                tracker.activate_target()
+                time.sleep(0.15)
+            return
+        display = self._x_display(handler)
+        active = active_x_window(display)
+        panels = handler.dialogs.keeper_panel_window_ids()
+        if active and active not in panels:
+            self._target_xid = active
+            return
+        if self._target_xid and self._target_xid not in panels:
+            activate_x_window(display, self._target_xid)
+            time.sleep(0.2)
+
+    def _window(self, handler: Any) -> Any:
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            active = windows.foreground()
+            return windows.info(active if active and not windows.is_ours(active) else self._target_xid or None)
+        display_name = getattr(handler.injector, "_display_name", None)
+        return active_window(getattr(handler, "session", "wayland"), display_name)
+
+    def _wait_clear(self, handler: Any) -> None:
+        tracker = getattr(handler, "modifier_tracker", None)
+        deadline = time.monotonic() + 1.5
+        while tracker is not None and tracker.modifiers_down() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        release = getattr(handler.injector, "release_modifiers", None)
+        if callable(release):
+            try:
+                release()
+            except Exception:
+                log.debug("Could not release modifier keys", exc_info=True)
+
+    def _pick_entry(self, handler: Any, entries: list[FillerEntry]) -> FillerEntry | None:
+        options = [(str(index), _entry_label(entry)) for index, entry in enumerate(entries)]
+        chosen = handler.dialogs.choose("Keeper", "More than one record matches this window:", options)
+        if chosen is None:
+            return None
+        try:
+            return entries[int(chosen)]
+        except (ValueError, IndexError):
+            return None
+
+    def _pick_hit(self, handler: Any, hits: list[SearchHit]) -> SearchHit | None:
+        options = [
+            (str(index), f"{hit.folder}  ›  {hit.title or hit.uid}" if hit.folder else hit.title or hit.uid)
+            for index, hit in enumerate(hits)
+        ]
+        chosen = handler.dialogs.choose("Keeper", "Select a record:", options)
+        if chosen is None:
+            return None
+        try:
+            return hits[int(chosen)]
+        except (ValueError, IndexError):
+            return None
+
+
+def _entry_label(entry: FillerEntry) -> str:
+    label = entry.record_title or entry.uid
+    if entry.application_title:
+        label = f"{label} — {entry.application_title}"
+    if entry.content_filter:
+        label = f"{label} — screen text not checked"
+    return label
+
+
+class NotifyHooks:
+    """Where another platform plugs in its own notifications (Windows uses the tray icon)."""
+
+    notify: Callable[[str, str], None] | None = None
+    notify_action: Callable[[str, str], bool] | None = None
+
+
+def _notify_action(title: str, body: str) -> bool:
+    """Show a notification that can be clicked. Waits for it to close; True if it was clicked."""
+    if NotifyHooks.notify_action is not None:
+        return NotifyHooks.notify_action(title, body)
+    if not shutil.which("notify-send"):
+        return False
+    try:
+        done = subprocess.run(
+            [
+                "notify-send",
+                "--app-name=Work Shortcuts",
+                "--expire-time=0",
+                "--action=default=Sign in",
+                "--action=login=Sign in",
+                title,
+                body,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    return done.stdout.strip() in ("default", "login")
+
+
+def _notify(title: str, body: str) -> None:
+    if NotifyHooks.notify is not None:
+        NotifyHooks.notify(title, body)
+        return
+    if shutil.which("notify-send"):
+        subprocess.Popen(
+            ["notify-send", "--app-name=Work Shortcuts", title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )

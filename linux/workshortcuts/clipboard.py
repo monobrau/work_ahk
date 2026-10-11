@@ -1,0 +1,37 @@
+"""Wayland clipboard helpers via wl-copy / wl-paste."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+
+def copy_text(text: str) -> None:
+    if not shutil.which("wl-copy"):
+        raise RuntimeError("wl-copy not found; install wl-clipboard")
+    subprocess.run(
+        ["wl-copy", "--type", "text/plain"],
+        input=text.encode(),
+        check=True,
+        timeout=5,
+    )
+
+
+def copy_image_file(path: Path) -> None:
+    if not shutil.which("wl-copy"):
+        raise RuntimeError("wl-copy not found; install wl-clipboard")
+    mime = "image/png"
+    suffix = path.suffix.lower()
+    if suffix in {".jpg", ".jpeg"}:
+        mime = "image/jpeg"
+    elif suffix == ".gif":
+        mime = "image/gif"
+    elif suffix == ".webp":
+        mime = "image/webp"
+    data = path.read_bytes()
+    subprocess.run(["wl-copy", "--type", mime], input=data, check=True)
+    log.info("Copied image %s to clipboard (%s)", path, mime)

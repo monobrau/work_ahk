@@ -1,0 +1,3 @@
+keepercommander>=17.2
+keepersdk>=1.2
+PySide6>=6.6

@@ -56,6 +56,7 @@ try {
     #Include lib/ticket_responses.ahk
     #Include lib/system_tools.ahk
     #Include lib/subnet_calc.ahk
+    #Include lib/keeper_fill.ahk
 
     ; Startup complete
     TrayTip("Work Shortcuts Ready!", "All modules loaded successfully", 1)
@@ -77,6 +78,7 @@ A_TrayMenu.Add()
 A_TrayMenu.Add("Open Config File", (*) => EditConfig())
 A_TrayMenu.Add("Open Script Folder", (*) => Run(A_ScriptDir))
 A_TrayMenu.Add("View README", (*) => ViewReadme())
+A_TrayMenu.Add("Keeper Fill Setup", (*) => KeeperSetup.Show())
 A_TrayMenu.Add()
 A_TrayMenu.Add("Reload Script", (*) => Reload())
 A_TrayMenu.Add("Exit", (*) => ExitApp())

@@ -1,0 +1,199 @@
+import os
+import string
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from PySide6.QtWidgets import QApplication
+
+    from workshortcuts import keeperqt
+except ImportError:  # the Qt window is optional; without PySide6 there is nothing to test
+    keeperqt = None
+
+UID = "Abcdefghijklmnopqr1234"
+SECRET = "JBSWY3DPEHPK3PXP"
+RECORD = {"uid": UID, "title": "Zoom", "login": "ada", "password": "pw", "notes": "n", "has_totp": True}
+
+
+class _Bridge:
+    def __init__(self):
+        self.sent = []
+
+    def request(self, op, callback=None, **args):
+        self.sent.append((op, args, callback))
+
+    def ops(self, *names):
+        return [(op, args) for op, args, _cb in self.sent if op in names]
+
+    def answer(self, op, reply):
+        callback = next(cb for name, _args, cb in reversed(self.sent) if name == op)
+        callback(reply)
+
+
+class _MemorySettings:
+    def __init__(self, *_args):
+        pass
+
+    def value(self, *_args):
+        return None
+
+    def setValue(self, *_args):
+        pass
+
+
+def _panel(record=RECORD):
+    QApplication.instance() or QApplication([])
+    bridge = _Bridge()
+    with mock.patch.object(keeperqt, "QSettings", _MemorySettings):
+        panel = keeperqt.PanelWindow(bridge)
+    panel.set_record(record)
+    return panel, bridge
+
+
+def _editing(panel, bridge):
+    panel.begin_edit()
+    bridge.answer("edit", {"ok": True, "totp": SECRET})
+    assert panel.editing
+
+
+def _confirm(answer):
+    return mock.patch.object(keeperqt.QMessageBox, "question", return_value=answer)
+
+
+def test_edit_fetches_the_secret_then_makes_the_fields_editable():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.begin_edit()
+    assert bridge.ops("edit") == [("edit", {"uid": UID})] and not panel.editing
+    bridge.answer("edit", {"ok": True, "totp": SECRET})
+    assert panel.editing
+    assert not panel._login.isReadOnly() and not panel._notes.isReadOnly()
+    assert panel._token.text() == SECRET and panel._title_edit.text() == "Zoom"
+    assert not panel._title_edit.isHidden() and not panel._edit_bar.isHidden()
+    assert not panel._fill_buttons[0].isEnabled()
+    panel.hide()
+
+
+def test_only_changed_fields_are_sent_after_the_user_confirms():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    _editing(panel, bridge)
+    panel._login.setText("bob")
+    with _confirm(keeperqt.QMessageBox.Save):
+        panel._save_edit()
+    assert bridge.ops("save") == [("save", {"uid": UID, "changes": {"login": "bob"}})]
+    bridge.answer("save", {"ok": True, "record": {**RECORD, "login": "bob"}})
+    assert not panel.editing and panel._login.text() == "bob" and panel._login.isReadOnly()
+    assert "Saved" in panel._countdown.text()
+    panel.hide()
+
+
+def test_nothing_is_sent_when_the_confirmation_is_declined_or_nothing_changed():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    _editing(panel, bridge)
+    panel._save_edit()
+    assert bridge.ops("save") == [] and "Nothing was changed" in panel._countdown.text()
+    panel._password.setText("new")
+    with _confirm(keeperqt.QMessageBox.Cancel):
+        panel._save_edit()
+    assert bridge.ops("save") == [] and panel.editing
+    panel.hide()
+
+
+def test_a_save_keeper_refuses_keeps_the_edit_open_with_the_reason():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    _editing(panel, bridge)
+    panel._notes.setPlainText("changed")
+    with _confirm(keeperqt.QMessageBox.Save):
+        panel._save_edit()
+    bridge.answer("save", {"ok": False, "error": "Keeper did not accept the change (No permission)."})
+    assert panel.editing and panel._edit_bar.isEnabled()
+    assert "No permission" in panel._countdown.text()
+    panel.hide()
+
+
+def test_cancel_discards_changes_after_confirming():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    _editing(panel, bridge)
+    panel._login.setText("bob")
+    with _confirm(keeperqt.QMessageBox.Cancel):
+        panel._cancel_edit()
+    assert panel.editing
+    with _confirm(keeperqt.QMessageBox.Discard):
+        panel._cancel_edit()
+    assert not panel.editing and panel._login.text() == "ada"
+    assert bridge.ops("save", "new") == []
+    panel.hide()
+
+
+def test_new_record_needs_a_title_and_is_sent_as_a_new_record():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.begin_new()
+    assert panel.editing and panel._title_edit.text() == ""
+    panel._login.setText("ada")
+    panel._save_edit()
+    assert bridge.ops("new") == [] and "needs a title" in panel._countdown.text()
+    panel._title_edit.setText("Fresh")
+    with _confirm(keeperqt.QMessageBox.Save):
+        panel._save_edit()
+    assert bridge.ops("new") == [("new", {"changes": {"title": "Fresh", "login": "ada"}})]
+    bridge.answer("new", {"ok": True, "record": {**RECORD, "title": "Fresh"}})
+    assert not panel.editing and panel._title.text() == "Fresh"
+    panel.hide()
+
+
+def test_cancelling_a_new_record_closes_the_panel_without_adding_anything():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.begin_new()
+    with _confirm(keeperqt.QMessageBox.Discard):
+        panel._title_edit.setText("x")
+        panel._cancel_edit()
+    assert not panel.editing and not panel.has_record
+    assert bridge.ops("new") == []
+
+
+def test_unsaved_edits_do_not_survive_the_idle_clear():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    _editing(panel, bridge)
+    panel._password.setText("typed but not saved")
+    panel.clear_record()
+    assert not panel.editing and panel._password.text() == "" and not panel.has_record
+
+
+def test_older_versions_cannot_be_edited():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.set_record(RECORD, revision="set 2025-01-01")
+    assert not panel._edit_button.isEnabled()
+    panel.begin_edit()
+    assert bridge.ops("edit") == [] and not panel.editing
+    panel.set_record(RECORD)
+    assert panel._edit_button.isEnabled()
+
+
+def test_generated_passwords_are_long_random_and_shown():
+    if keeperqt is None:
+        return
+    panel, _bridge = _panel()
+    panel._generate_password()
+    first = panel._password.text()
+    panel._generate_password()
+    allowed = set(string.ascii_letters + string.digits + "!@#$%^&*-_")
+    assert len(first) == 20 and set(first) <= allowed and first != panel._password.text()
+    assert panel._show_button.isChecked()
