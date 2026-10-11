@@ -44,7 +44,7 @@ _INTRO = (
 _SIGN_IN_STEPS = (
     "<b>What will happen when you sign in</b><br>"
     "1. Your browser opens. Sign in with your company login, then click <b>Copy login token</b>.<br>"
-    "2. Approve the push on your phone.<br>"
+    "2. Approve the <b>newest</b> push on your phone. Ignore older ones from earlier attempts.<br>"
     "3. On a new computer, Keeper also asks you to approve the device. The instructions will appear here."
 )
 _READY = "<b>Keeper Fill is ready.</b> Press Ctrl+Alt+Shift+K to search your vault, from any window."
@@ -328,6 +328,7 @@ class SetupWindow(QWidget):
         self._busy = ""
         self.refresh()
         if not ok:
+            self._append_log(f"{'Sign-in' if step == 'signin' else 'Install'} did not finish: {message}")
             self._chain = False
             if step == "signin":
                 self._set_guide(

@@ -369,6 +369,32 @@ def test_save_session_replaces_only_the_session_values_in_commanders_config():
         assert stat.S_IMODE(os.stat(commander).st_mode) == 0o600
 
 
+def _saved_storage(commander_major):
+    with tempfile.TemporaryDirectory() as folder:
+        sdk = os.path.join(folder, "sdk.json")
+        commander = os.path.join(folder, "commander.json")
+        with open(sdk, "w") as fp:
+            json.dump({
+                "last_login": "me@example.com", "last_server": "keepersecurity.com",
+                "users": [{"user": "me@example.com", "server": "keepersecurity.com", "last_device": {"device_token": "DEV"}}],
+                "devices": [{"device_token": "DEV", "private_key": "KEY",
+                             "server_info": [{"server": "keepersecurity.com", "clone_code": "NEWCLONE"}]}],
+            }, fp)
+        with open(commander, "w") as fp:
+            json.dump({"config_storage": "os-keychain://abc"}, fp)
+        with mock.patch("workshortcuts.keeper_login._commander_major", return_value=commander_major):
+            assert save_session(sdk, commander) is True
+        return json.load(open(commander)).get("config_storage")
+
+
+def test_commander_17_is_not_given_a_config_storage_it_refuses():
+    assert _saved_storage(17) is None
+
+
+def test_commander_18_is_told_to_use_the_config_file():
+    assert _saved_storage(18) == "file"
+
+
 def test_sdk_config_starts_from_commanders_file_session_and_is_kept_after_that():
     with tempfile.TemporaryDirectory() as folder:
         commander = os.path.join(folder, "config.json")

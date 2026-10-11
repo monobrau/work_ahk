@@ -490,6 +490,16 @@ def stay_logged_in(auth) -> None:
             print(f"Could not {what} ({_reason(exc)})", file=sys.stderr, flush=True)
 
 
+def _commander_major() -> int:
+    """Major version of the installed Keeper Commander, 0 when it is not installed."""
+    from importlib import metadata
+
+    try:
+        return int(metadata.version("keepercommander").split(".")[0])
+    except (metadata.PackageNotFoundError, ValueError):
+        return 0
+
+
 def save_session(sdk_config_path: str, config_path: str) -> bool:
     """Copy the new session from the SDK's config copy into Commander's flat config file.
 
@@ -512,7 +522,10 @@ def save_session(sdk_config_path: str, config_path: str) -> bool:
     # Commander ignores these keys when config_storage points at the OS keychain,
     # and that keychain session is what goes stale after a network change.
     current.pop("encrypted_data", None)
-    current["config_storage"] = "file"
+    if _commander_major() >= 18:
+        current["config_storage"] = "file"
+    else:
+        current.pop("config_storage", None)  # 17.x only accepts a storage URL here and refuses "file"
     current.update({
         "server": server,
         "user": user,

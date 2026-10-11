@@ -109,9 +109,12 @@ def describe(line: str) -> str | None:
     if lowered.startswith("submitting the keeper login token"):
         return "Login token received. Keeper is checking it."
     if lowered.startswith("keeper rejected the login token"):
-        return 'Keeper did not accept that token. Click "Copy login token" on the Keeper page again.'
+        return (
+            "Keeper did not accept that token. A token copied earlier has expired, which is normal. "
+            'Click "Copy login token" on the Keeper page again.'
+        )
     if lowered.startswith("keeper offers these two-factor methods"):
-        return "Signed in with your company login. Now approve the push on your phone."
+        return "Signed in with your company login. Now approve the newest push on your phone."
     if lowered.startswith("could not send a") and "push" in lowered:
         return "The push could not be sent, so you may be asked for a code instead."
     return None
