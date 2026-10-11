@@ -1,0 +1,447 @@
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+from unittest import mock
+
+from keepersdk.authentication.login_auth import (
+    LoginStepConnected,
+    LoginStepDeviceApproval,
+    LoginStepError,
+    LoginStepPassword,
+    LoginStepSsoDataKey,
+    LoginStepSsoToken,
+    LoginStepTwoFactor,
+    TwoFactorChannel,
+    TwoFactorPushAction,
+)
+
+from workshortcuts import keeperservice
+from workshortcuts.keeper_login import SignIn, fix_push_shutdown, looks_like_sso_token, save_session
+from workshortcuts.keeperservice import KeeperService
+from workshortcuts.keeperworker import KeeperWorker
+from workshortcuts.keepervault import KeeperError, KeeperLoginRequired
+
+TOKEN = "AbCdEfGh0123456789_-" * 4  # 80 base64url characters
+URL = "https://keepersecurity.com/api/rest/sso/saml/login/1?payload=x"
+
+
+def _fake(base, **attrs):
+    """A step of a real SDK type without having to implement all of its methods."""
+    cls = type("Fake" + base.__name__, (base,), attrs)
+    cls.__abstractmethods__ = frozenset()
+    return cls
+
+
+_Connected = _fake(LoginStepConnected, take_keeper_auth=lambda self: None)
+_Approval = _fake(LoginStepDeviceApproval)
+_DataKey = _fake(LoginStepSsoDataKey)
+_Password = _fake(LoginStepPassword)
+
+
+class _Login:
+    def __init__(self, step=None):
+        self.login_step = step
+
+
+class _Sso(_fake(LoginStepSsoToken, sso_login_url=URL)):
+    def __init__(self, login, then, reject_first=0):
+        self.login = login
+        self.then = then
+        self.reject = reject_first
+        self.tokens = []
+
+    def set_sso_token(self, token):
+        self.tokens.append(token)
+        if len(self.tokens) <= self.reject:
+            raise RuntimeError("bad token")
+        self.login.login_step = self.then
+
+
+class _Channel:
+    def __init__(self, channel_type, uid, name=""):
+        self.channel_type = channel_type
+        self.channel_uid = uid
+        self.channel_name = name
+
+
+class _TwoFactor(_fake(LoginStepTwoFactor)):
+    def __init__(self, login, channels, then, wrong_codes=0, approves_push=True):
+        self.login = login
+        self._channels = channels
+        self.then = then
+        self._wrong = wrong_codes
+        self._approves = approves_push
+        self.sent = []
+        self.pushes = []
+        self.push_error = None
+
+    def get_channels(self):
+        return self._channels
+
+    def send_push(self, uid, action):
+        if self.push_error:
+            raise self.push_error
+        self.pushes.append((uid, action))
+        if self._approves:  # Keeper tells the sign-in over the websocket
+            self.login.login_step = self.then
+
+    def send_code(self, uid, code):
+        self.sent.append((uid, code))
+        if len(self.sent) <= self._wrong:
+            raise RuntimeError("invalid code")
+        self.login.login_step = self.then
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+
+def _flow(login, clipboard=("",), codes=(), timeout_s=10, push_wait_s=10):
+    reads = list(clipboard)
+    asked = list(codes)
+    opened = []
+    notices = []
+    clock = _Clock()
+
+    def read():
+        return reads.pop(0) if len(reads) > 1 else reads[0]
+
+    flow = SignIn(
+        login, opened.append, read, lambda: asked.pop(0) if asked else "",
+        lambda title, body: notices.append(title),
+        timeout_s=timeout_s, push_wait_s=push_wait_s, poll_s=1, sleep=clock.sleep, now=clock.now,
+    )
+    flow.opened = opened
+    flow.notices = notices
+    return flow
+
+
+def test_token_shape():
+    assert looks_like_sso_token(TOKEN)
+    assert looks_like_sso_token(f"  {TOKEN}\n")
+    assert not looks_like_sso_token("hunter2")
+    assert not looks_like_sso_token("a long sentence with spaces " * 5)
+    assert not looks_like_sso_token("")
+
+
+def test_opens_the_link_then_hands_over_the_token_once_it_is_copied():
+    login = _Login()
+    step = login.login_step = _Sso(login, _Connected())
+    flow = _flow(login, clipboard=["old text", "old text", TOKEN])
+    assert flow.run() is True
+    assert flow.opened == [URL]
+    assert step.tokens == [TOKEN] and flow.blocked is None
+
+
+def test_clipboard_that_was_already_there_is_not_taken():
+    login = _Login()
+    step = login.login_step = _Sso(login, _Connected())
+    flow = _flow(login, clipboard=[TOKEN], timeout_s=3)
+    assert flow.run() is False
+    assert step.tokens == []
+    assert "Copy login token" in flow.blocked
+
+
+def test_other_clipboard_text_is_ignored_until_a_token_appears():
+    login = _Login()
+    step = login.login_step = _Sso(login, _Connected())
+    flow = _flow(login, clipboard=["", "my-password-123", "another thing", TOKEN])
+    assert flow.run() is True
+    assert step.tokens == [TOKEN]
+
+
+def test_token_keeper_rejects_is_not_retried_until_the_clipboard_changes():
+    login = _Login()
+    step = login.login_step = _Sso(login, _Connected(), reject_first=1)
+    other = "ZyXwVu9876543210-_" * 4
+    flow = _flow(login, clipboard=["", TOKEN, TOKEN, TOKEN, other])
+    assert flow.run() is True
+    assert step.tokens == [TOKEN, other]
+
+
+def test_steps_that_need_typing_stop_the_sign_in_and_say_what_is_needed():
+    for step, text in (
+        (_Approval(), "device approval"),
+        (_Password(), "master password"),
+        (_DataKey(), "device approval"),
+    ):
+        flow = _flow(_Login(step))
+        assert flow.run() is False
+        assert text in flow.blocked and "keeper login" in flow.blocked
+
+
+def test_keeper_errors_are_reported():
+    flow = _flow(_Login(LoginStepError("throttled", "Try again in 2 minute")))
+    assert flow.run() is False
+    assert "throttled" in flow.blocked and "2 minute" in flow.blocked
+
+
+def _two_factor(channels, **kwargs):
+    login = _Login()
+    step = login.login_step = _TwoFactor(login, channels, _Connected(), **kwargs)
+    return login, step
+
+
+def test_two_factor_code_goes_to_the_authenticator_channel():
+    login, step = _two_factor([_Channel(TwoFactorChannel.Backup, b"b"), _Channel(TwoFactorChannel.Authenticator, b"a")])
+    flow = _flow(login, codes=["123 456"])
+    assert flow.run() is True
+    assert step.sent == [(b"a", "123456")] and flow.blocked is None
+
+
+def test_wrong_code_is_asked_for_again_and_then_gives_up():
+    login, step = _two_factor([_Channel(TwoFactorChannel.Authenticator, b"a")], wrong_codes=99)
+    flow = _flow(login, codes=["111111", "222222", "333333", "444444"])
+    assert flow.run() is False
+    assert len(step.sent) == 3
+    assert "did not accept" in flow.blocked
+    assert "RuntimeError" in flow.blocked and "invalid code" in flow.blocked
+    assert not any(code in flow.blocked for code in ("111111", "222222", "333333"))
+
+
+def test_closing_the_code_dialog_cancels_the_sign_in():
+    login, step = _two_factor([_Channel(TwoFactorChannel.Authenticator, b"a")])
+    flow = _flow(login, codes=[""])
+    assert flow.run() is False
+    assert step.sent == [] and "No two-factor code" in flow.blocked
+
+
+def test_sms_or_security_key_only_stops_with_a_message():
+    login, step = _two_factor([_Channel(TwoFactorChannel.TextMessage, b"s"), _Channel(TwoFactorChannel.SecurityKey, b"k")])
+    flow = _flow(login, codes=["123456"])
+    assert flow.run() is False
+    assert step.sent == [] and "keeper login" in flow.blocked
+
+
+def test_duo_push_is_sent_and_the_approval_completes_the_sign_in_without_typing():
+    login, step = _two_factor([_Channel(TwoFactorChannel.Authenticator, b"t"), _Channel(TwoFactorChannel.DuoSecurity, b"d")])
+    flow = _flow(login, codes=["123456"])
+    assert flow.run() is True
+    assert step.pushes == [(b"d", TwoFactorPushAction.DuoPush)]
+    assert step.sent == [] and flow.notices  # nothing asked of Keeper, the user was told to approve
+
+
+def test_keeper_push_is_preferred_over_duo():
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d"), _Channel(TwoFactorChannel.KeeperDNA, b"k")])
+    assert _flow(login).run() is True
+    assert step.pushes == [(b"k", TwoFactorPushAction.KeeperDna)]
+
+
+def test_push_that_is_never_approved_times_out_after_one_push():
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d")], approves_push=False)
+    flow = _flow(login, timeout_s=100, push_wait_s=20)
+    assert flow.run() is False
+    assert len(step.pushes) == 1 and step.sent == []  # no second push, nothing for Keeper to throttle
+    assert "push approval" in flow.blocked
+
+
+def test_failed_push_falls_back_to_an_authenticator_code():
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d"), _Channel(TwoFactorChannel.Authenticator, b"t")])
+    step.push_error = RuntimeError("push unavailable")
+    flow = _flow(login, codes=["654 321"])
+    assert flow.run() is True
+    assert step.pushes == [] and step.sent == [(b"t", "654321")]
+
+
+def test_failed_push_with_no_code_entered_stops_with_a_message():
+    login, step = _two_factor([_Channel(TwoFactorChannel.KeeperDNA, b"k")])
+    step.push_error = RuntimeError("push unavailable")
+    flow = _flow(login)
+    assert flow.run() is False
+    assert step.sent == [] and "No two-factor code" in flow.blocked
+
+
+def test_push_shutdown_does_not_wait_on_the_thread_that_runs_it():
+    import asyncio
+
+    from keepersdk import background
+    from keepersdk.authentication import notifications
+
+    class _Pushes(notifications.BasePushNotifications):
+        def on_messaged_received(self, message):
+            pass
+
+        async def on_connected(self):
+            pass
+
+        def get_connection_parameters(self):
+            return None
+
+    fix_push_shutdown()
+    background.init()
+    pushes = _Pushes()
+    done = threading.Event()
+
+    async def finish_the_sign_in_from_the_websocket_thread():
+        pushes.shutdown()  # the SDK used to wait here for work only this thread can do
+        done.set()
+
+    asyncio.run_coroutine_threadsafe(finish_the_sign_in_from_the_websocket_thread(), background.get_loop())
+    assert done.wait(3)
+    assert pushes.is_completed
+
+
+def test_save_session_replaces_only_the_session_values_in_commanders_config():
+    with tempfile.TemporaryDirectory() as folder:
+        sdk = os.path.join(folder, "sdk.json")
+        commander = os.path.join(folder, "commander.json")
+        with open(sdk, "w") as fp:
+            json.dump({
+                "last_login": "me@example.com", "last_server": "keepersecurity.com",
+                "users": [{"user": "me@example.com", "server": "keepersecurity.com", "last_device": {"device_token": "DEV"}}],
+                "servers": [{"server": "keepersecurity.com", "server_key_id": 7}],
+                "devices": [{"device_token": "DEV", "private_key": "KEY",
+                             "server_info": [{"server": "keepersecurity.com", "clone_code": "NEWCLONE"}]}],
+            }, fp)
+        with open(commander, "w") as fp:
+            json.dump({"server": "keepersecurity.com", "user": "me@example.com", "device_token": "DEV",
+                       "private_key": "KEY", "clone_code": "OLDCLONE", "keep_me": 1}, fp)
+        assert save_session(sdk, commander) is True
+        saved = json.load(open(commander))
+        assert saved["clone_code"] == "NEWCLONE" and saved["keep_me"] == 1
+        assert saved["device_token"] == "DEV" and saved["user"] == "me@example.com"
+        assert stat.S_IMODE(os.stat(commander).st_mode) == 0o600
+
+
+def test_save_session_leaves_the_config_alone_when_there_is_no_session():
+    with tempfile.TemporaryDirectory() as folder:
+        sdk = os.path.join(folder, "sdk.json")
+        commander = os.path.join(folder, "commander.json")
+        with open(sdk, "w") as fp:
+            json.dump({}, fp)
+        with open(commander, "w") as fp:
+            json.dump({"clone_code": "OLDCLONE"}, fp)
+        assert save_session(sdk, commander) is False
+        assert json.load(open(commander)) == {"clone_code": "OLDCLONE"}
+
+
+_LOGGED_OUT = r"""
+import json
+print(json.dumps({"ready": False, "login_required": True,
+                  "error": "Keeper is not logged in. Run `keeper login` in a terminal, then try again."}), flush=True)
+"""
+
+_OTHER_FAILURE = r"""
+import json
+print(json.dumps({"ready": False, "error": "Keeper sync failed (OSError)."}), flush=True)
+"""
+
+
+def test_worker_reports_logged_out_to_the_daemon():
+    seen = []
+    worker = KeeperWorker([sys.executable, "-c", _LOGGED_OUT])
+    worker.on_login_required = lambda: seen.append(1)
+    try:
+        worker.request("get", uid="Abcdefghijklmnopqr1234")
+        assert False, "expected KeeperLoginRequired"
+    except KeeperLoginRequired:
+        pass
+    finally:
+        worker.stop()
+    assert seen == [1]
+
+
+def test_other_startup_failures_do_not_raise_the_login_alert():
+    seen = []
+    worker = KeeperWorker([sys.executable, "-c", _OTHER_FAILURE])
+    worker.on_login_required = lambda: seen.append(1)
+    try:
+        worker.request("get", uid="Abcdefghijklmnopqr1234")
+        assert False, "expected KeeperError"
+    except KeeperLoginRequired:
+        assert False, "should not be a login error"
+    except KeeperError:
+        pass
+    finally:
+        worker.stop()
+    assert seen == []
+
+
+class _Config:
+    def get(self, section, key, default=""):
+        return {"personal_riverrun": "me@example.com"}.get(key, default) if section == "Emails" else default
+
+    def get_int(self, section, key, default=0):
+        return default
+
+
+def _service_with_alert(clicked, login_result=(True, "")):
+    """A service whose alert and login are fakes; runs the offer inline."""
+    service = KeeperService(_Config())
+    calls = {"alerts": 0, "logins": []}
+
+    def alert(_title, _body):
+        calls["alerts"] += 1
+        return clicked
+
+    def login(user):
+        calls["logins"].append(user)
+        return login_result
+
+    patches = [
+        mock.patch.object(keeperservice, "_notify_action", alert),
+        mock.patch.object(keeperservice, "run_login", login),
+        mock.patch.object(keeperservice, "_notify", lambda *_: None),
+        mock.patch.object(service, "refresh_index", lambda: calls.setdefault("refreshed", True)),
+        mock.patch.object(threading.Thread, "start", lambda t: t.run()),
+    ]
+    return service, calls, patches
+
+
+def _run(patches, fn):
+    for p in patches:
+        p.start()
+    try:
+        fn()
+    finally:
+        for p in patches:
+            p.stop()
+
+
+def test_main_email_is_the_default_login_and_reaches_the_worker():
+    service = KeeperService(_Config())
+    assert service._login_user == "me@example.com"
+    assert service._worker._user == "me@example.com"
+
+
+def test_click_signs_in_then_reloads_the_index():
+    service, calls, patches = _service_with_alert(clicked=True)
+    service._index_error_until = 10**9
+    _run(patches, service._on_login_required)
+    assert calls["alerts"] == 1
+    assert calls["logins"] == ["me@example.com"]
+    assert calls.get("refreshed") is True
+    assert service._index_error_until == 0.0
+    assert service._login_busy is False and service._login_quiet_until == 0.0
+
+
+def test_dismissed_alert_does_not_sign_in_and_is_not_repeated_right_away():
+    service, calls, patches = _service_with_alert(clicked=False)
+
+    def twice():
+        service._on_login_required()
+        service._on_login_required()
+
+    _run(patches, twice)
+    assert calls["alerts"] == 1
+    assert calls["logins"] == []
+    assert service._login_busy is False
+
+
+def test_failed_sign_in_reports_and_allows_a_later_alert():
+    service, calls, patches = _service_with_alert(clicked=True, login_result=(False, "Timed out"))
+    _run(patches, service._on_login_required)
+    assert calls["logins"] == ["me@example.com"]
+    assert "refreshed" not in calls
+    assert service._login_busy is False
+    assert service._login_quiet_until > 0  # quiet period still applies

@@ -16,6 +16,7 @@ import sys
 from typing import Any
 
 from .keeper_index import (
+    LoginRequired,
     SessionError,
     credential_runs,
     folder_paths_by_record,
@@ -102,7 +103,7 @@ def main() -> int:
 
         params = open_session()
     except SessionError as exc:
-        send({"ready": False, "error": str(exc)})
+        send({"ready": False, "error": str(exc), "login_required": isinstance(exc, LoginRequired)})
         return 2
     send({"ready": True})
     for line in sys.stdin:
