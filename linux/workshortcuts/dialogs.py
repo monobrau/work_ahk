@@ -680,14 +680,9 @@ class DialogBridge:
         win.grid_rowconfigure(5, weight=1)
         win._keeper_notes = notes  # type: ignore[attr-defined]
 
-        tk.Button(
-            win,
-            text="Fill login and password",
-            command=lambda: on_fill("macro"),
-        ).grid(row=6, column=0, sticky="ew", padx=12, pady=(6, 2))
         tk.Label(
             win,
-            text="Ctrl+Alt+Shift+  L login    P password    T token    M both",
+            text="Ctrl+Alt+Shift+  L login    P password    T token",
             bg="#1f1f1f",
             fg="#9a9a9a",
             font=("sans-serif", 8),

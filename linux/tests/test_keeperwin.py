@@ -1,0 +1,189 @@
+import os
+import tempfile
+import threading
+from multiprocessing import AuthenticationError
+from unittest import mock
+
+from workshortcuts import keeperservice
+from workshortcuts.keeperservice import KeeperService, NotifyHooks
+from workshortcuts.keeperui import KeeperUI
+from workshortcuts.keeper_win import CommandServer, load_key, make_dispatch, send_command
+from workshortcuts.keeperfill import WindowInfo
+
+
+class _Config:
+    def get(self, section, key, default=""):
+        return default
+
+    def get_int(self, section, key, default=0):
+        return default
+
+
+def _server(dispatch, key=b"k" * 32):
+    path = os.path.join(tempfile.mkdtemp(), "keeper.sock")
+    server = CommandServer(path, key, dispatch, family="AF_UNIX")
+    server.start()
+    return server, path
+
+
+def test_a_command_reaches_the_daemon_and_is_answered():
+    seen = []
+    server, path = _server(lambda command: seen.append(command) or "ok")
+    try:
+        assert send_command("password", path, b"k" * 32, "AF_UNIX") == "ok"
+    finally:
+        server.close()
+    assert seen == ["password"]
+
+
+def test_a_sender_without_the_key_is_refused_and_nothing_runs():
+    seen = []
+    server, path = _server(lambda command: seen.append(command) or "ok")
+    try:
+        try:
+            send_command("password", path, b"x" * 32, "AF_UNIX")
+        except AuthenticationError:
+            pass
+        else:
+            raise AssertionError("expected the wrong key to be refused")
+        assert send_command("totp", path, b"k" * 32, "AF_UNIX") == "ok"  # the daemon carries on
+    finally:
+        server.close()
+    assert seen == ["totp"]
+
+
+def test_dispatch_runs_the_matching_action_and_rejects_anything_else():
+    keeper = mock.Mock()
+    handler = object()
+    done = threading.Event()
+    keeper.fill_field.side_effect = lambda h, which: done.set()
+    dispatch = make_dispatch(keeper, handler)
+    assert dispatch("password") == "ok"
+    assert done.wait(2)
+    keeper.fill_field.assert_called_once_with(handler, "password")
+    assert dispatch("rm -rf") == "error: unknown command"
+    keeper.fill_field.assert_called_once()
+
+
+def test_every_hotkey_command_is_wired():
+    keeper = mock.Mock()
+    dispatch = make_dispatch(keeper, object())
+    for command in ("search", "open", "username", "password", "totp"):
+        assert dispatch(command) == "ok"
+
+
+def test_the_key_is_made_once_and_then_reused():
+    path = os.path.join(tempfile.mkdtemp(), "keeper.key")
+    first = load_key(__import__("pathlib").Path(path))
+    assert len(first) == 32
+    assert load_key(__import__("pathlib").Path(path)) == first
+
+
+class _Windows:
+    def __init__(self):
+        self.now = 0
+        self.ours = set()
+        self.activated = []
+        self.infos = {}
+
+    def foreground(self):
+        return self.now
+
+    def is_ours(self, hwnd):
+        return hwnd in self.ours
+
+    def activate(self, hwnd):
+        self.activated.append(hwnd)
+
+    def info(self, hwnd=None):
+        return self.infos.get(hwnd or self.now, WindowInfo())
+
+
+class _Handler:
+    session = "windows"
+
+    def __init__(self):
+        self.windows = _Windows()
+
+
+def test_the_app_behind_the_panel_is_the_fill_target_and_focus_returns_to_it():
+    service = KeeperService(_Config())
+    handler = _Handler()
+    handler.windows.now = 10  # the user's app
+    service._remember_target(handler)
+    assert service._target_xid == 10
+    handler.windows.ours = {20}
+    handler.windows.now = 20  # the panel took focus
+    service._retarget(handler)
+    assert handler.windows.activated == [10]
+    handler.windows.now = 10
+    service._retarget(handler)
+    assert handler.windows.activated == [10]  # focus was already on the app
+
+
+def test_window_matching_uses_the_app_not_our_panel():
+    service = KeeperService(_Config())
+    handler = _Handler()
+    handler.windows.infos = {10: WindowInfo(caption="Zoom"), 20: WindowInfo(caption="Keeper Fill")}
+    handler.windows.ours = {20}
+    service._target_xid = 10
+    handler.windows.now = 20
+    assert service._window(handler).caption == "Zoom"
+    handler.windows.now = 10
+    assert service._window(handler).caption == "Zoom"
+
+
+def test_notifications_can_be_taken_over_by_another_platform():
+    shown = []
+    NotifyHooks.notify = lambda title, body: shown.append((title, body))
+    NotifyHooks.notify_action = lambda title, body: True
+    try:
+        keeperservice._notify("Keeper", "Signed in.")
+        assert keeperservice._notify_action("Keeper is logged out", "Click") is True
+    finally:
+        NotifyHooks.notify = None
+        NotifyHooks.notify_action = None
+    assert shown == [("Keeper", "Signed in.")]
+
+
+class _Service:
+    def __init__(self):
+        self.logins = 0
+
+    def ui_login(self):
+        self.logins += 1
+
+
+def _ui():
+    service = _Service()
+    ui = KeeperUI(service, object(), None, None)
+    ui._send = mock.Mock()
+    return ui, service
+
+
+def test_a_clicked_tray_message_answers_the_notice_that_is_waiting():
+    ui, _ = _ui()
+    result = []
+    waiter = threading.Thread(target=lambda: result.append(ui.notify("Keeper", "Click me", wait_s=3)))
+    waiter.start()
+    while not ui._send.called:
+        pass
+    token = ui._send.call_args.args[0]["token"]
+    assert ui.handle({"op": "clicked", "token": token}) == {"ok": True}
+    waiter.join(3)
+    assert result == [True]
+
+
+def test_an_old_notice_click_does_not_answer_a_newer_one():
+    ui, _ = _ui()
+    ui.notify("Keeper", "first")
+    first = ui._send.call_args.args[0]["token"]
+    assert ui.notify("Keeper", "second", wait_s=0.05) is False
+    ui.handle({"op": "clicked", "token": first})
+    assert ui.notify("Keeper", "third", wait_s=0.05) is False
+
+
+def test_the_tray_menu_can_start_a_sign_in():
+    ui, service = _ui()
+    assert ui.handle({"op": "login"}) == {"ok": True}
+    assert service.logins == 1
