@@ -23,10 +23,10 @@ from typing import Callable
 from .config import Config, keeper_email
 
 PACKAGES = {"keepercommander": "keepercommander", "keepersdk": "keepersdk", "PySide6": "PySide6"}
-# What gets installed. Commander is held below 18: the worker and editing code were built and
-# tested on 17.x, and 18.x was seen failing to reuse a saved session and to return records.
+# What gets installed. Commander 17.x and 18.x both work (index, records, history, sign-in and
+# session reuse were run on 17.2.16 and 18.1.8); it is held below 19 until that is tested.
 PIP_SPECS = {
-    "keepercommander": "keepercommander>=17.2,<18",
+    "keepercommander": "keepercommander>=17.2,<19",
     "keepersdk": "keepersdk>=1.2,<2",
     "PySide6": "PySide6",
 }

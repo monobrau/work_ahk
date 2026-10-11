@@ -23,8 +23,8 @@ def _config(text="[Keeper]\n"):
     return Config(path)
 
 
-def test_installs_are_pinned_below_commander_18():
-    assert "<18" in keeper_setup.PIP_SPECS["keepercommander"]
+def test_installs_are_pinned_below_an_untested_commander_major():
+    assert "<19" in keeper_setup.PIP_SPECS["keepercommander"]
     assert set(keeper_setup.PIP_SPECS) == set(keeper_setup.PACKAGES.values())
 
 
