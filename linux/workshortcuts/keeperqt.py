@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import secrets
 import string
+import subprocess
 import sys
 import threading
 import time
@@ -679,6 +681,7 @@ class KeeperApp:
         self.panel = PanelWindow(self.bridge)
         self.search = SearchWindow(self.bridge, self.show_record, self.new_record)
         self._notice_token: Any = None
+        self._setup_proc: subprocess.Popen | None = None
         self.tray = self._make_tray()
 
     def _make_tray(self) -> QSystemTrayIcon | None:
@@ -691,6 +694,7 @@ class KeeperApp:
         menu.addAction("New record…", self.new_record)
         menu.addAction("Show fill panel", self.show_panel)
         menu.addAction("Sign in to Keeper", lambda: self.bridge.request("login"))
+        menu.addAction("Keeper setup…", self.open_setup)
         menu.addSeparator()
         menu.addAction("Work Shortcuts settings", lambda: QDesktopServices.openUrl(QUrl(SETTINGS_URL)))
         menu.addAction("Hide tray icon", self.app.quit)
@@ -739,9 +743,31 @@ class KeeperApp:
             return
         self.panel.begin_new()
 
+    def open_setup(self) -> None:
+        """The first-run setup window, in its own process: it installs packages and signs in, which
+        this process must not do. One at a time."""
+        if self._setup_proc is not None and self._setup_proc.poll() is None:
+            return
+        from .paths import LINUX_ROOT
+
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(LINUX_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        try:
+            self._setup_proc = subprocess.Popen(
+                [sys.executable, "-m", "workshortcuts.keeper_setup", "window"],
+                cwd=str(LINUX_ROOT),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError:
+            self._show_notice("Keeper setup", "Could not open the setup window.", None)
+
     def _command(self, payload: dict[str, Any]) -> None:
         cmd = payload.get("cmd")
-        if cmd == "search":
+        if cmd == "setup":
+            self.open_setup()
+        elif cmd == "search":
             self.show_search()
         elif cmd == "record" and isinstance(payload.get("record"), dict):
             self.show_record(payload["record"])

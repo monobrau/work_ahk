@@ -24,8 +24,10 @@ _LOGIN_TIMEOUT_S = 600  # up to 300s for the token, then a few two-factor code p
 NOTICE_PREFIX = "NOTICE\t"  # keeper_login's stderr lines meant for the user, not just the log
 
 
-def _child_env(user: str = "") -> dict[str, str]:
+def _child_env(user: str = "", notices_on_stderr: bool = False) -> dict[str, str]:
     env = os.environ.copy()
+    if notices_on_stderr:
+        env["WORKSHORTCUTS_NOTICE_STDERR"] = "1"  # keeper_login reports prompts on stderr, not as desktop alerts
     root = str(LINUX_ROOT)
     env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if user:
@@ -35,16 +37,22 @@ def _child_env(user: str = "") -> dict[str, str]:
     return env
 
 
-def run_login(user: str = "", on_notice: Callable[[str, str], None] | None = None) -> tuple[bool, str]:
+def run_login(
+    user: str = "",
+    on_notice: Callable[[str, str], None] | None = None,
+    on_line: Callable[[str], None] | None = None,
+) -> tuple[bool, str]:
     """Sign in to Keeper (opens the browser, reads the token). Returns (ok, message).
 
     ``on_notice(title, body)`` is called while the sign-in runs, for what the user has to do next.
+    When it is given, prompts are reported to it instead of as desktop notifications. ``on_line``
+    gets every other progress line the sign-in prints (never secrets).
     """
     try:
         proc = subprocess.Popen(
             [sys.executable, "-m", "workshortcuts.keeper_login", *(["--user", user] if user else [])],
             cwd=str(LINUX_ROOT),
-            env=_child_env(user),
+            env=_child_env(user, notices_on_stderr=on_notice is not None),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -66,6 +74,8 @@ def run_login(user: str = "", on_notice: Callable[[str, str], None] | None = Non
                     on_notice(title, body)
             elif line:
                 log.info("keeper login: %s", line[:200])
+                if on_line is not None:
+                    on_line(line[:200])
         stdout = proc.stdout.read()
         proc.wait()
     finally:
