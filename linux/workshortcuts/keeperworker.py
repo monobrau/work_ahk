@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 _START_TIMEOUT_S = 120
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console window flashing up on Windows
 _LOGIN_TIMEOUT_S = 600  # up to 300s for the token, then a few two-factor code prompts
+NOTICE_PREFIX = "NOTICE\t"  # keeper_login's stderr lines meant for the user, not just the log
 
 
 def _child_env(user: str = "") -> dict[str, str]:
@@ -34,22 +35,42 @@ def _child_env(user: str = "") -> dict[str, str]:
     return env
 
 
-def run_login(user: str = "") -> tuple[bool, str]:
-    """Sign in to Keeper (opens the browser, reads the token). Returns (ok, message)."""
+def run_login(user: str = "", on_notice: Callable[[str, str], None] | None = None) -> tuple[bool, str]:
+    """Sign in to Keeper (opens the browser, reads the token). Returns (ok, message).
+
+    ``on_notice(title, body)`` is called while the sign-in runs, for what the user has to do next.
+    """
     try:
-        done = subprocess.run(
+        proc = subprocess.Popen(
             [sys.executable, "-m", "workshortcuts.keeper_login", *(["--user", user] if user else [])],
             cwd=str(LINUX_ROOT),
             env=_child_env(user),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=_LOGIN_TIMEOUT_S,
             creationflags=_NO_WINDOW,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return False, "Keeper sign-in did not finish."
-    for line in reversed((done.stdout or "").splitlines()):
+    timer = threading.Timer(_LOGIN_TIMEOUT_S, proc.kill)
+    timer.start()
+    try:
+        assert proc.stderr is not None and proc.stdout is not None
+        for line in proc.stderr:
+            line = line.rstrip("\n")
+            if line.startswith(NOTICE_PREFIX):
+                title, _, body = line[len(NOTICE_PREFIX):].partition("\t")
+                log.info("keeper login: %s", body[:200])
+                if on_notice is not None:
+                    on_notice(title, body)
+            elif line:
+                log.info("keeper login: %s", line[:200])
+        stdout = proc.stdout.read()
+        proc.wait()
+    finally:
+        timer.cancel()
+    for line in reversed((stdout or "").splitlines()):
         try:
             reply = json.loads(line)
         except ValueError:

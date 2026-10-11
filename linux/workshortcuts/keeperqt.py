@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 ICON = Path(__file__).resolve().parent.parent / "data" / "icons" / "keeper-fill.svg"
-SETTINGS_URL = "http://127.0.0.1:8765/"
+SETTINGS_URL = "http://127.0.0.1:17865/"
 HOTKEY_HINT = "Ctrl+Alt+Shift +   L login    P password    T token"
 _EDIT_FIELD_NAMES = {
     "title": "title",

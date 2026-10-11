@@ -51,5 +51,11 @@ if [[ -f "$DESKTOP_FILE" ]]; then
 fi
 
 echo "Started: workshortcuts.service workshortcuts-gui.service"
-echo "GUI: http://127.0.0.1:8765/"
+echo "GUI: http://127.0.0.1:17865/"
 echo "Logs: journalctl --user -u workshortcuts-gui.service -f"
+
+if [[ -t 0 ]]; then
+  echo
+  echo "Keeper Fill setup:"
+  "$ROOT/bin/setup-keeper.sh" || echo "Keeper Fill setup did not finish. Run bin/setup-keeper.sh again later."
+fi

@@ -104,3 +104,8 @@ class Config:
             fh.write("; Work Shortcuts Configuration File\n")
             fh.write("; DO NOT commit this file to version control\n\n")
             self._parser.write(fh)
+
+
+def keeper_email(config: Any) -> str:
+    """The Keeper login for a first sign-in: [Keeper] email, else the main work email."""
+    return config.get("Keeper", "email", "") or config.get("Emails", "personal_riverrun", "")

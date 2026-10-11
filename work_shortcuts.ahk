@@ -4,11 +4,9 @@
 ; EMAIL ADDRESSES & SHORTCUTS
 ; =============================================================================
 :*::soc::soc@barracuda.com
-:*::ckr::cknospe@river-run.com
-:*::ckg::cknospe@gmail.com
-:*::ckk::chris@knospe.org
-:*::sup::support@river-run.com
-:*::lic::licensing@river-run.com
+; Personal / team addresses live in config.ini (not committed).
+:*::sup::support@example.com
+:*::lic::licensing@example.com
 
 ; =============================================================================
 ; COMMANDS & SHORTCUTS

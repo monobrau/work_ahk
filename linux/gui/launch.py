@@ -17,7 +17,7 @@ if str(LINUX_ROOT) not in sys.path:
     sys.path.insert(0, str(LINUX_ROOT))
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8765
+DEFAULT_PORT = 17865  # not 80, 8080 or 8765: other tools may hold those
 
 
 def main() -> int:

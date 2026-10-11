@@ -60,7 +60,7 @@ The daemon listens on local USB keyboards via `evdev` **and** on xrdp/X11 sessio
 
 ```bash
 ./bin/run-gui.sh
-# opens http://127.0.0.1:8765/
+# opens http://127.0.0.1:17865/
 ```
 
 ## systemd user service (optional)
@@ -122,13 +122,15 @@ Safety checks while typing:
 - **No partial passwords.** If a value has a character this keyboard path cannot type (for example `é` or `€`), nothing is typed and a notification gives the count, not the characters. Use the panel's Show button for that value.
 - **Idle clear.** After `panel_idle_minutes` (default 5) without opening, filling, or switching a record, the open record is dropped, the panel's fields are emptied, and the panel hides. Use the search hotkey to open one again. This covers the Qt panel; the Tk fallback panel is not cleared.
 
-Keeper Commander has to be logged in. If it is not, the daemon shows a "Keeper is logged out" notification (when it starts, or when a Keeper hotkey finds no session). Click it to sign in with your main email (`personal_riverrun`): your browser opens, you finish SSO and click "Copy login token", and the daemon picks the token up from the clipboard, sends a Duo or Keeper push to your phone, and finishes when you approve it. If no push method is set up it asks for an authenticator code instead. This sign-in uses the `keepersdk` package (`pip install keepersdk`) and saves the new session to Commander's config. Master password, SMS, and security-key logins are not automated; use `keeper login` in a terminal for those.
+First-time setup on Linux: `./bin/setup-keeper.sh` (also run at the end of `install-systemd-user.sh`) installs the Keeper packages, asks for your Keeper email (saved as `[Keeper] email` in `config.ini`), and signs in. Keeper Commander does not need to be set up first.
+
+Keeper Commander has to be logged in. If it is not, the daemon shows a "Keeper is logged out" notification (when it starts, or when a Keeper hotkey finds no session). Click it to sign in with `[Keeper] email` (or `personal_riverrun` if that is empty): your browser opens, you finish SSO and click "Copy login token", and the daemon picks the token up from the clipboard, sends a Duo or Keeper push to your phone, and finishes when you approve it. If no push method is set up it asks for an authenticator code instead. On a new PC Keeper also asks to approve the device: the sign-in sends a Keeper push for that and, if it is not approved within a minute, has Keeper email an approval link. The device is kept in `workshortcuts-sdk.json` next to Commander's config, so an approval that arrives after a timeout still counts on the next try. After signing in it turns on Keeper's persistent login with a 30-day timeout, so the daemon reconnects without asking again (unless an administrator has turned that off). This sign-in uses the `keepersdk` package and saves the new session to Commander's config. Master password, SMS, and security-key logins are not automated; use `keeper login` in a terminal for those.
 
 ### Keeper Fill on Windows
 
 The same vault, search, fill panel, history, and sign-in run on Windows, with AutoHotkey owning the hotkeys.
 
-1. Install Python 3, then `pip install -r linux\requirements-windows.txt`.
+1. Start `main.ahk`. Until Keeper Fill is set up, a **Keeper Fill Setup** window opens a few seconds after it starts (and is always on the tray menu). Its steps, in order: install Python 3 (with `winget`), install the packages in `linux\requirements-windows.txt`, save your Keeper email, and sign in. Keeper Commander does not need to be set up first. Untick "Open this window at startup" (`[Keeper] setup_prompt=0`) if you do not use Keeper Fill.
 2. `main.ahk` loads `lib\keeper_fill.ahk`, which starts the daemon (`python -m workshortcuts.keeper_win`) and binds the same `Ctrl+Alt+Shift+K/M/L/P/T` hotkeys. Each hotkey runs `python -m workshortcuts.keeper_win send <command>`, which tells the daemon over a named pipe protected by a key in `%LOCALAPPDATA%\WorkShortcuts`. Typing happens in the daemon, so passwords do not pass through AutoHotkey.
 3. The daemon log is `%LOCALAPPDATA%\WorkShortcuts\keeper.log`. The tray icon has **Sign in to Keeper**, and sign-in alerts appear as tray messages.
 

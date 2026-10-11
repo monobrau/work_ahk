@@ -15,8 +15,8 @@ licensing=licensing@river-run.com
 
 [Paths]
 ; OneDrive paths - adjust for your system
-general_folder=H:\OneDrive - River Run Computers, Inc\General
-ahk_folder=H:\OneDrive - River Run Computers, Inc\Documents\AutoHotkey
+general_folder=H:\OneDrive - Your Company\General
+ahk_folder=H:\OneDrive - Your Company\Documents\AutoHotkey
 
 [URLs]
 soc_dashboard=https://dashboard.skoutsecure.com
@@ -53,7 +53,11 @@ field_gap_ms=250
 focus_guard=1
 ; Clear the open record and the fill panel after this many idle minutes (0 = never).
 panel_idle_minutes=5
-
+; The email you sign in to Keeper with; empty uses personal_riverrun. The Keeper Fill Setup
+; window (tray menu) fills this in.
+email=
+; Open the setup window at startup until setup is done (1 = on, 0 = off).
+setup_prompt=1
 
 [Settings]
 ; Offline threshold in days
