@@ -9,7 +9,6 @@
 :*::alt::your_email@example.com
 :*::sup::support@example.com
 :*::lic::licensing@example.com
-:*::cscc::coworker1@example.com;coworker2@example.com;coworker3@example.com;coworker4@example.com,your_email@example.com;
 
 ; =============================================================================
 ; COMMANDS & SHORTCUTS

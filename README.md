@@ -204,7 +204,6 @@ You can customize any module by editing the files in the `lib/` directory:
 | `::alt` | Knospe.org email | Personal domain email |
 | `::sup` | Support email | Company support address |
 | `::lic` | Licensing email | Licensing department |
-| `::cscc` | CSCC list | Distribution list |
 
 ### Quick Responses
 

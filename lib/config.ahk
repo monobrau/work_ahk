@@ -28,7 +28,6 @@ class Config {
         this.Emails["personal_other"] := this.Read("Emails", "personal_other", "")
         this.Emails["support"] := this.Read("Emails", "support", "support@example.com")
         this.Emails["licensing"] := this.Read("Emails", "licensing", "licensing@example.com")
-        this.Emails["cscc"] := this.Read("Emails", "cscc", "")
 
         ; Load Paths section
         this.Paths["general_folder"] := this.Read("Paths", "general_folder", "")
