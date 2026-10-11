@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -136,3 +137,48 @@ def test_window_rejects_a_bad_email_and_saves_the_startup_choice():
     assert window._config.get("Keeper", "email") == ""
     window.prompt.setChecked(False)
     assert window._config.get("Keeper", "setup_prompt") == "0"
+
+
+def test_pip_is_told_to_install_into_the_user_site_on_a_managed_python():
+    for managed, expected in ((True, True), (False, False)):
+        started = []
+
+        class _Proc:
+            stdout = iter(())
+
+            def wait(self):
+                return 0
+
+        def fake_popen(command, **_kwargs):
+            started.append(command)
+            return _Proc()
+
+        with mock.patch.object(keeper_setup, "_externally_managed", return_value=managed), \
+                mock.patch.object(keeper_setup.subprocess, "Popen", fake_popen), \
+                mock.patch.object(keeper_setup, "missing_packages", return_value=[]):
+            assert keeper_setup.install_packages(["keepersdk"]) is True
+        assert ("--break-system-packages" in started[0]) is expected
+        assert "--user" in started[0] and any(arg.startswith("keepersdk") for arg in started[0])
+
+
+def test_a_user_site_folder_created_by_the_install_is_picked_up_without_a_restart():
+    import tempfile
+
+    folder = os.path.join(tempfile.mkdtemp(), "site-packages")
+
+    class _Proc:
+        stdout = iter(())
+
+        def wait(self):
+            os.makedirs(folder)  # pip creates the user site folder on a fresh machine
+            return 0
+
+    try:
+        with mock.patch.object(keeper_setup.site, "getusersitepackages", return_value=folder), \
+                mock.patch.object(keeper_setup.subprocess, "Popen", lambda *_a, **_k: _Proc()), \
+                mock.patch.object(keeper_setup, "_externally_managed", return_value=False):
+            keeper_setup.install_packages(["keepersdk"])
+        assert folder in sys.path
+    finally:
+        while folder in sys.path:
+            sys.path.remove(folder)

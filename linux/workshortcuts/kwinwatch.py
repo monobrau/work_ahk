@@ -256,4 +256,13 @@ class ActiveWindowTracker:
                 pass
 
 
-tracker = ActiveWindowTracker()
+def _make_tracker():
+    """The focus tracker for this desktop: Hyprland's when it is running, else KWin's."""
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        from .hyprwatch import HyprlandTracker
+
+        return HyprlandTracker()
+    return ActiveWindowTracker()
+
+
+tracker = _make_tracker()

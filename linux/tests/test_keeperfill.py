@@ -9,7 +9,7 @@ from workshortcuts.keeperfill import (
     totp_code,
     entry_from_row,
 )
-from workshortcuts.keepervault import KeeperError, _checked, parse_get_output, parse_search_output
+from workshortcuts.keepervault import KeeperError, KeeperLoginRequired, _checked, parse_get_output, parse_search_output
 from workshortcuts.keeper_index import rows_from_cache
 from workshortcuts.windowtitle import is_screenconnect_client, parse_kwin_query
 
@@ -190,3 +190,18 @@ def test_folder_paths_name_the_client_and_are_searchable():
 def test_rfc6238_sha1_vector():
     secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     assert totp_code(secret, now=59, digits=8, period=30) == "94287082"
+
+
+def test_cli_that_cannot_reuse_the_session_says_keeper_is_not_ready_instead_of_no_json():
+    proc = __import__("subprocess").CompletedProcess(
+        args=["keeper"],
+        returncode=0,
+        stdout="",
+        stderr="Persistent login is not working in this non-interactive environment (possibly due to an IP/location change).\n",
+    )
+    try:
+        _checked(proc, parse_search_output)
+    except KeeperError as exc:
+        assert "not ready yet" in str(exc) and not isinstance(exc, KeeperLoginRequired)
+    else:
+        raise AssertionError("expected KeeperError")

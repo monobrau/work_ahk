@@ -1,6 +1,6 @@
 # Work Shortcuts: Linux
 
-Python port of the AutoHotkey Work Shortcuts tool for Fedora / KDE Plasma / Wayland.
+Python port of the AutoHotkey Work Shortcuts tool for Wayland on Fedora / KDE Plasma and Arch / Omarchy (Hyprland).
 
 - **Daemon:** reads the keyboard with `evdev` and types with `/dev/uinput`.
 - **Config GUI:** a local web app for hotstrings, hotkeys, phrase banks, `config.ini`, and the Claude API key. It also shows shortcut conflicts.
@@ -31,6 +31,21 @@ Run these from the repo's `linux/` folder.
    ```bash
    ./bin/install-systemd-user.sh
    ```
+
+### Arch / Omarchy
+
+Instead of steps 1, 2 and 4, run `./bin/install-arch-deps.sh` once. It installs the packages with pacman, adds you to `input`, and sets up `/dev/uinput`. Log out and back in afterwards. Then do steps 3 and 5; Keeper Fill installs the rest with pip.
+
+Add these to `~/.config/hypr/hyprland.lua` so the Keeper panel floats on every workspace without taking focus (check with `hyprctl reload && hyprctl configerrors`):
+
+```lua
+o.window(
+  { title = "^Keeper Fill$" },
+  { float = true, pin = true, no_initial_focus = true, move = { "monitor_w-window_w-24", "monitor_h-window_h-24" } }
+)
+o.window({ title = "^Keeper Fill — search$" }, { float = true, center = true })
+o.window({ title = "^Keeper Fill Setup$" }, { float = true, center = true, size = { 760, 720 } })
+```
 
 The config GUI is at http://127.0.0.1:17865/. Logs: `journalctl --user -u workshortcuts.service -f`.
 

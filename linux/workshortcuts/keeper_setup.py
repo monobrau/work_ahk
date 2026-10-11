@@ -14,10 +14,14 @@ missing, ask for the email, and run the same sign-in as the tray icon.
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.util
 import os
+import site
 import subprocess
 import sys
+import sysconfig
+from pathlib import Path
 from typing import Callable
 
 from .config import Config, keeper_email
@@ -82,12 +86,26 @@ def write_status(values: dict[str, str], path: str) -> None:
             fp.write(f"{key}={value}\n")
 
 
+def _externally_managed() -> bool:
+    """Arch and others refuse pip installs into a distro-owned Python unless told otherwise."""
+    return (Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED").exists()
+
+
+def _see_user_site() -> None:
+    """A user site folder created by this very install is not on sys.path until Python restarts."""
+    folder = site.getusersitepackages()
+    if os.path.isdir(folder) and folder not in sys.path:
+        site.addsitedir(folder)
+    importlib.invalidate_caches()
+
+
 def install_packages(missing: list[str], on_line: Callable[[str], None] = lambda _line: None) -> bool:
     """pip install --user the missing packages, streaming pip's output to ``on_line``."""
     specs = [PIP_SPECS.get(name, name) for name in missing]
+    flags = ["--break-system-packages"] if _externally_managed() else []  # --user keeps it out of /usr
     try:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "pip", "install", "--user", *specs],
+            [sys.executable, "-m", "pip", "install", "--user", *flags, *specs],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -100,7 +118,9 @@ def install_packages(missing: list[str], on_line: Callable[[str], None] = lambda
     assert proc.stdout is not None
     for line in proc.stdout:
         on_line(line.rstrip("\n"))
-    return proc.wait() == 0 and not missing_packages()
+    code = proc.wait()
+    _see_user_site()
+    return code == 0 and not missing_packages()
 
 
 def describe(line: str) -> str | None:

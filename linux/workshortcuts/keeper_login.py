@@ -337,7 +337,7 @@ def notify(title: str, body: str) -> None:
 
 
 def ask_code_with_dialog() -> str:
-    """Ask for the two-factor code in a KDE dialog. Empty if it is closed or times out."""
+    """Ask for the two-factor code in a KDE dialog (Tk without kdialog). Empty if it is closed or times out."""
     # The dialog opens without focus and can hide behind other windows, so say that it is there.
     notify("Keeper sign-in", "Enter your two-factor code in the dialog (check behind other windows).")
     if sys.platform == "win32":
@@ -350,6 +350,8 @@ def ask_code_with_dialog() -> str:
             timeout=_CODE_PROMPT_TIMEOUT_S,
             stdin=subprocess.DEVNULL,
         )
+    except FileNotFoundError:
+        return _ask_code_tk()  # no kdialog (not KDE): use the Tk prompt
     except (OSError, subprocess.SubprocessError):
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""

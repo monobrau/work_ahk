@@ -551,3 +551,12 @@ def test_failed_sign_in_reports_and_allows_a_later_alert():
     assert "refreshed" not in calls
     assert service._login_busy is False
     assert service._login_quiet_until > 0  # quiet period still applies
+
+
+def test_code_prompt_falls_back_to_tk_when_kdialog_is_missing():
+    from workshortcuts import keeper_login
+
+    with mock.patch.object(keeper_login.subprocess, "run", side_effect=FileNotFoundError), \
+            mock.patch.object(keeper_login, "notify"), \
+            mock.patch.object(keeper_login, "_ask_code_tk", return_value="123456"):
+        assert keeper_login.ask_code_with_dialog() == "123456"

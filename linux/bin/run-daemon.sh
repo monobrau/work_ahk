@@ -20,6 +20,9 @@ if ! id -nG | grep -qw input; then
   if [[ $# -gt 0 ]]; then
     cmd+=" $(printf '%q ' "$@")"
   fi
-  exec sg input -c "$cmd"
+  if command -v sg >/dev/null; then
+    exec sg input -c "$cmd"
+  fi
+  exec newgrp input <<<"$cmd"  # util-linux (Arch) has newgrp but no sg
 fi
 exec python3 -m workshortcuts.main "$@"

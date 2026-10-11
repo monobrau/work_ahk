@@ -160,6 +160,10 @@ def _checked_changes(changes: object, creating: bool = False) -> dict:
 
 def _checked(proc: subprocess.CompletedProcess[str], parser):
     blob = f"{proc.stderr or ''}\n{proc.stdout or ''}"
+    if "persistent login is not working" in blob.lower():
+        # The CLI cannot use the saved session on its own. It is the fallback while the
+        # daemon's session is still connecting (about a minute after a start), so it is not a sign-out.
+        raise KeeperError("Keeper is not ready yet. Wait a minute and try again.")
     if _login_required(blob):
         raise KeeperLoginRequired(_LOGIN_MSG)
     if proc.returncode != 0:
