@@ -1,0 +1,95 @@
+{
+  "hotkeys": [
+    {
+      "id": "soc_ticket",
+      "combo": "ctrl+shift+s",
+      "enabled": true,
+      "description": "Open Barracuda XDR SOC ticket or dashboard",
+      "action": "open_soc_ticket"
+    },
+    {
+      "id": "cw_ticket",
+      "combo": "ctrl+shift+c",
+      "enabled": true,
+      "description": "Open ConnectWise ticket",
+      "action": "open_cw_ticket"
+    },
+    {
+      "id": "ip_lookup",
+      "combo": "ctrl+shift+i",
+      "enabled": true,
+      "description": "AbuseIPDB IP lookup",
+      "action": "open_ip_lookup"
+    },
+    {
+      "id": "cve_search",
+      "combo": "ctrl+shift+grave",
+      "enabled": true,
+      "description": "NVD CVE search",
+      "action": "open_cve_search"
+    },
+    {
+      "id": "exchange_online",
+      "combo": "ctrl+alt+e",
+      "enabled": true,
+      "description": "Launch PowerShell Connect-ExchangeOnline",
+      "action": "launch_exchange"
+    },
+    {
+      "id": "open_general",
+      "combo": "ctrl+alt+shift+g",
+      "enabled": true,
+      "description": "Open General folder",
+      "action": "open_general_folder"
+    },
+    {
+      "id": "open_ahk",
+      "combo": "ctrl+alt+shift+a",
+      "enabled": true,
+      "description": "Open AutoHotkey / scripts folder",
+      "action": "open_ahk_folder"
+    },
+    {
+      "id": "help",
+      "combo": "ctrl+shift+slash",
+      "enabled": true,
+      "description": "Show keyboard shortcuts help",
+      "action": "show_help"
+    },
+    {
+      "id": "keeper_fill",
+      "combo": "ctrl+alt+shift+m",
+      "enabled": true,
+      "description": "Keeper: fill the Native App Filler sequence for the focused window",
+      "action": "keeper_fill_macro"
+    },
+    {
+      "id": "keeper_search",
+      "combo": "ctrl+alt+shift+k",
+      "enabled": true,
+      "description": "Keeper: search the vault and type the record",
+      "action": "keeper_search"
+    },
+    {
+      "id": "keeper_username",
+      "combo": "ctrl+alt+shift+l",
+      "enabled": true,
+      "description": "Keeper: type the username for the active record",
+      "action": "keeper_fill_username"
+    },
+    {
+      "id": "keeper_password",
+      "combo": "ctrl+alt+shift+p",
+      "enabled": true,
+      "description": "Keeper: type the password for the active record",
+      "action": "keeper_fill_password"
+    },
+    {
+      "id": "keeper_totp",
+      "combo": "ctrl+alt+shift+t",
+      "enabled": true,
+      "description": "Keeper: type the two-factor code for the active record",
+      "action": "keeper_fill_totp"
+    }
+  ]
+}

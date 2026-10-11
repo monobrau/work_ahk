@@ -1,0 +1,766 @@
+"""Keeper Fill tray icon, search window, and fill panel (Qt).
+
+Runs as a child of the daemon. It exchanges one JSON object per line with the daemon
+over stdin and stdout, so vault data never touches the session bus. The daemon does
+the vault access and the typing; this process only shows things and sends requests.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import secrets
+import string
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+ICON = Path(__file__).resolve().parent.parent / "data" / "icons" / "keeper-fill.svg"
+SETTINGS_URL = "http://127.0.0.1:17865/"
+HOTKEY_HINT = "Ctrl+Alt+Shift +   L login    P password    T token"
+_EDIT_FIELD_NAMES = {
+    "title": "title",
+    "notes": "notes",
+    "login": "login",
+    "password": "password",
+    "totp": "two-factor secret",
+}
+_PASSWORD_CHARS = string.ascii_letters + string.digits + "!@#$%^&*-_"
+_EDIT_KEEPALIVE_MS = 20_000  # while an edit is open, tell the daemon the window is in use
+
+
+class Bridge(QObject):
+    """JSON-lines link to the daemon."""
+
+    message = Signal(object)
+    closed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._ids = itertools.count(1)
+        self._callbacks: dict[int, Callable[[dict[str, Any]], None]] = {}
+        self._write_lock = threading.Lock()
+        self.message.connect(self._dispatch)
+        threading.Thread(target=self._read, name="daemon-link", daemon=True).start()
+
+    def request(self, op: str, callback: Callable[[dict[str, Any]], None] | None = None, **args: Any) -> None:
+        number = next(self._ids)
+        if callback is not None:
+            self._callbacks[number] = callback
+        self._send({"id": number, "op": op, **args})
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        line = json.dumps(payload, separators=(",", ":")) + "\n"
+        with self._write_lock:
+            try:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            except (BrokenPipeError, ValueError):
+                self.closed.emit()
+
+    def _read(self) -> None:
+        for line in sys.stdin:
+            try:
+                self.message.emit(json.loads(line))
+            except ValueError:
+                continue
+        self.closed.emit()
+
+    def _dispatch(self, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        number = payload.get("id")
+        if number is not None:
+            callback = self._callbacks.pop(number, None)
+            if callback is not None:
+                callback(payload)
+            return
+        self.on_command(payload)
+
+    def on_command(self, payload: dict[str, Any]) -> None:  # replaced by the app
+        pass
+
+
+def _revision_text(row: dict[str, Any], short: bool = False) -> str:
+    stamp = time.strftime("%Y-%m-%d", time.localtime(int(row.get("time") or 0))) if row.get("time") else "unknown date"
+    version = str(row.get("version") or "")
+    if short:
+        return f"{version}, set {stamp}"
+    changed = ", ".join(str(item) for item in row.get("changed") or [])
+    by = f" by {row['by']}" if row.get("by") else ""
+    note = f"  ·  {changed} changed" if changed else ""
+    return f"{version}  ·  {stamp}{by}{note}"
+
+
+def _center_on_pointer_screen(window: QWidget) -> None:
+    screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+    area = screen.availableGeometry()
+    frame = window.frameGeometry()
+    frame.moveCenter(area.center())
+    window.move(frame.topLeft())
+
+
+class SearchWindow(QWidget):
+    def __init__(
+        self,
+        bridge: Bridge,
+        on_record: Callable[[dict[str, Any]], None],
+        on_new: Callable[[], None] = lambda: None,
+    ) -> None:
+        super().__init__()
+        self._bridge = bridge
+        self._on_record = on_record
+        self._on_new = on_new
+        self._seq = 0
+        self._hits: list[tuple[str, str]] = []
+        self.setWindowTitle("Keeper Fill — search")
+        self.setWindowIcon(QIcon(str(ICON)))
+        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        self.resize(560, 420)
+
+        layout = QVBoxLayout(self)
+        self._input = QLineEdit()
+        self._input.setPlaceholderText("Search vault — every word must match, any order")
+        self._input.setClearButtonEnabled(True)
+        self._list = QListWidget()
+        self._status = QLabel("")
+        layout.addWidget(self._input)
+        layout.addWidget(self._list, 1)
+        bottom = QHBoxLayout()
+        new_button = QPushButton("New record…")
+        new_button.setToolTip("Add a new login to your vault")
+        new_button.clicked.connect(self._new_record)
+        bottom.addWidget(self._status, 1)
+        bottom.addWidget(new_button)
+        layout.addLayout(bottom)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(180)
+        self._timer.timeout.connect(self._search)
+        self._input.textChanged.connect(lambda _text: self._timer.start())
+        self._input.returnPressed.connect(self._open_current)
+        self._input.installEventFilter(self)
+        self._list.itemActivated.connect(lambda _item: self._open_current())
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self._input and event.type() == QEvent.KeyPress and self._list.count():
+            key = event.key()
+            if key in (Qt.Key_Down, Qt.Key_Up):
+                row = self._list.currentRow() + (1 if key == Qt.Key_Down else -1)
+                self._list.setCurrentRow(max(0, min(self._list.count() - 1, row)))
+                return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Escape:
+            self.hide()
+            return
+        super().keyPressEvent(event)
+
+    def present(self) -> None:
+        self._input.clear()
+        self._list.clear()
+        self._status.setText("")
+        _center_on_pointer_screen(self)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._input.setFocus()
+
+    def _new_record(self) -> None:
+        self.hide()
+        self._on_new()
+
+    def _search(self) -> None:
+        term = self._input.text().strip()
+        self._seq += 1
+        mine = self._seq
+        if not term:
+            self._list.clear()
+            self._status.setText("")
+            return
+        self._status.setText("Searching…")
+
+        def done(reply: dict[str, Any]) -> None:
+            if mine != self._seq:
+                return
+            if not reply.get("ok"):
+                self._status.setText(str(reply.get("error") or "Search failed"))
+                return
+            rows = reply.get("hits", [])
+            self._hits = [(str(row[0]), str(row[1])) for row in rows]
+            self._list.clear()
+            for row in rows:
+                title = str(row[1]) or "(untitled)"
+                folder = str(row[2]) if len(row) > 2 else ""
+                QListWidgetItem(f"{folder}  ›  {title}" if folder else title, self._list)
+            if self._hits:
+                self._list.setCurrentRow(0)
+            extra = " (first 200 shown)" if reply.get("truncated") else ""
+            self._status.setText(f"{len(self._hits)} match(es){extra}" if self._hits else "No record has every word")
+
+        self._bridge.request("search", done, term=term)
+
+    def _open_current(self) -> None:
+        row = self._list.currentRow()
+        if row < 0 and len(self._hits) == 1:
+            row = 0
+        if row < 0 or row >= len(self._hits):
+            return
+        uid, _title = self._hits[row]
+        self._status.setText("Opening…")
+
+        def done(reply: dict[str, Any]) -> None:
+            if not reply.get("ok"):
+                self._status.setText(str(reply.get("error") or "Could not open the record"))
+                return
+            self.hide()
+            self._on_record(reply["record"])
+
+        self._bridge.request("open", done, uid=uid)
+
+
+class PanelWindow(QWidget):
+    """Always-on-top fill panel. It does not take focus, so the app behind keeps typing focus."""
+
+    def __init__(self, bridge: Bridge) -> None:
+        super().__init__()
+        self._bridge = bridge
+        self._settings = QSettings("workshortcuts", "keeper-fill")
+        self.has_record = False
+        self.editing = False
+        self._creating = False
+        self._record: dict[str, Any] = {}
+        self._original: dict[str, str] = {}
+        self._row_labels: dict[str, QLabel] = {}
+        self._fill_buttons: list[QPushButton] = []
+        self._show_button: QPushButton | None = None
+        self.setWindowTitle("Keeper Fill")
+        self.setWindowIcon(QIcon(str(ICON)))
+        self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setMinimumWidth(440)
+
+        layout = QVBoxLayout(self)
+        self._title = QLabel("")
+        font = self._title.font()
+        font.setBold(True)
+        font.setPointSize(font.pointSize() + 2)
+        self._title.setFont(font)
+        self._title.setWordWrap(True)
+        layout.addWidget(self._title)
+        self._title_edit = QLineEdit()
+        self._title_edit.setPlaceholderText("Title")
+        self._title_edit.hide()
+        layout.addWidget(self._title_edit)
+
+        history_row = QHBoxLayout()
+        self._revision_note = QLabel("")
+        self._revision_note.setStyleSheet("color: #b36b00; font-weight: bold;")
+        self._revision_note.setWordWrap(True)
+        self._history_button = QPushButton("History")
+        self._history_button.setFocusPolicy(Qt.NoFocus)
+        self._history_button.setToolTip("Show earlier logins, passwords and tokens for this record")
+        self._history_button.clicked.connect(self._toggle_history)
+        self._edit_button = QPushButton("Edit")
+        self._edit_button.setFocusPolicy(Qt.NoFocus)
+        self._edit_button.setToolTip("Change this record in your vault. Keeper keeps the old version in its history")
+        self._edit_button.clicked.connect(self.begin_edit)
+        history_row.addWidget(self._revision_note, 1)
+        history_row.addWidget(self._edit_button)
+        history_row.addWidget(self._history_button)
+        layout.addLayout(history_row)
+        self._history = QListWidget()
+        self._history.setFocusPolicy(Qt.NoFocus)
+        self._history.setMaximumHeight(130)
+        self._history.itemClicked.connect(self._pick_revision)
+        self._history.hide()
+        self._history_uid = ""
+        self._current_uid = ""
+        self._revisions: list[dict[str, Any]] = []
+        layout.addWidget(self._history)
+
+        self._login = self._row(layout, "Login", "username")
+        self._password = self._row(layout, "Password", "password", secret=True)
+        self._token = self._row(layout, "Two-factor code", "totp")
+        self._countdown = QLabel("")
+        layout.addWidget(self._countdown)
+
+        layout.addWidget(QLabel("Notes"))
+        self._notes = QPlainTextEdit()
+        self._notes.setReadOnly(True)
+        self._notes.setFocusPolicy(Qt.NoFocus)
+        self._notes.setMinimumHeight(90)
+        layout.addWidget(self._notes, 1)
+
+        self._edit_bar = QWidget()
+        bar = QHBoxLayout(self._edit_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        generate = QPushButton("Generate password")
+        generate.clicked.connect(self._generate_password)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self._cancel_edit)
+        save = QPushButton("Save to Keeper")
+        save.setDefault(True)
+        save.clicked.connect(self._save_edit)
+        bar.addWidget(generate)
+        bar.addStretch(1)
+        bar.addWidget(cancel)
+        bar.addWidget(save)
+        self._edit_bar.hide()
+        layout.addWidget(self._edit_bar)
+
+        hint = QLabel(HOTKEY_HINT)
+        hint.setStyleSheet("color: gray; font-size: 9pt;")
+        layout.addWidget(hint)
+
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._refresh_token)
+        self._edit_timer = QTimer(self)
+        self._edit_timer.setInterval(_EDIT_KEEPALIVE_MS)
+        self._edit_timer.timeout.connect(lambda: self._bridge.request("touch"))
+
+    def _row(self, layout: QVBoxLayout, label: str, which: str, secret: bool = False) -> QLineEdit:
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setMinimumWidth(110)
+        self._row_labels[which] = name
+        entry = QLineEdit()
+        entry.setReadOnly(True)
+        entry.setFocusPolicy(Qt.NoFocus)
+        row.addWidget(name)
+        row.addWidget(entry, 1)
+        if secret:
+            entry.setEchoMode(QLineEdit.Password)
+            show = QPushButton("Show")
+            show.setFocusPolicy(Qt.NoFocus)
+            show.setCheckable(True)
+
+            def toggle(checked: bool) -> None:
+                entry.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
+                show.setText("Hide" if checked else "Show")
+
+            show.toggled.connect(toggle)
+            show.toggled.connect(lambda _checked: self._mask_secret())
+            self._show_button = show
+            row.addWidget(show)
+        fill = QPushButton("Fill")
+        fill.setFocusPolicy(Qt.NoFocus)
+        fill.clicked.connect(lambda: self._fill(which))
+        self._fill_buttons.append(fill)
+        row.addWidget(fill)
+        layout.addLayout(row)
+        return entry
+
+    def set_record(self, record: dict[str, Any], revision: str = "") -> None:
+        self.has_record = True
+        self._current_uid = str(record.get("uid") or "")
+        if self._current_uid != self._history_uid:
+            self._history_uid = ""
+            self._revisions = []
+            self._history.clear()
+            self._history.hide()
+            self._history_button.setText("History")
+        self._record = dict(record)
+        self._edit_button.setEnabled(not revision)  # an older version is for filling only
+        self._revision_note.setText(f"Older credentials: {revision}" if revision else "")
+        self._title.setText(str(record.get("title") or "Keeper"))
+        self._login.setText(str(record.get("login") or ""))
+        self._password.setText(str(record.get("password") or ""))
+        self._notes.setPlainText(str(record.get("notes") or "No notes"))
+        self._token.setText("—" if record.get("has_totp") else "No token on this record")
+        self._countdown.setText("")
+        self._refresh_token()
+
+    def clear_record(self) -> None:
+        """Forget the record: empty every field and hide. The next open starts from search."""
+        self._end_edit()  # unsaved edits go with it, like everything else on the panel
+        self.has_record = False
+        self._record = {}
+        self._current_uid = self._history_uid = ""
+        self._revisions = []
+        self._history.clear()
+        self._history.hide()
+        self._history_button.setText("History")
+        for entry in (self._login, self._password, self._token):
+            entry.clear()
+        self._title.clear()
+        self._revision_note.clear()
+        self._countdown.clear()
+        self._notes.clear()
+        self.hide()
+
+    def begin_edit(self) -> None:
+        """Make the open record editable. The two-factor secret is fetched first; the view has none."""
+        uid = str(self._record.get("uid") or "")
+        if self.editing or not self.has_record or not uid or self._revision_note.text():
+            return
+        self._countdown.setText("Loading the editable values…")
+
+        def done(reply: dict[str, Any]) -> None:
+            if not reply.get("ok"):
+                self._countdown.setText(str(reply.get("error") or "Could not start editing"))
+                return
+            self._enter_edit(str(reply.get("totp") or ""), creating=False)
+
+        self._bridge.request("edit", done, uid=uid)
+
+    def begin_new(self) -> None:
+        """Start an empty record to be added to the vault."""
+        if self.editing:
+            return
+        self.set_record({})
+        self._enter_edit("", creating=True)
+
+    def _enter_edit(self, totp: str, creating: bool) -> None:
+        self.editing = True
+        self._creating = creating
+        record = self._record
+        self._original = {
+            "title": str(record.get("title") or ""),
+            "login": str(record.get("login") or ""),
+            "password": str(record.get("password") or ""),
+            "notes": str(record.get("notes") or ""),
+            "totp": totp,
+        }
+        self._history.hide()
+        self._history_button.setText("History")
+        self._title.hide()
+        self._title_edit.setText(self._original["title"])
+        self._title_edit.show()
+        self._login.setText(self._original["login"])
+        self._password.setText(self._original["password"])
+        self._token.setText(totp)
+        self._token.setPlaceholderText("base32 secret or otpauth:// link; empty for none")
+        self._notes.setPlainText(self._original["notes"])
+        self._row_labels["totp"].setText("Two-factor secret")
+        self._countdown.setText("New record" if creating else "Editing. Nothing is saved until you click Save to Keeper.")
+        for entry in (self._login, self._password, self._token):
+            entry.setReadOnly(False)
+            entry.setFocusPolicy(Qt.StrongFocus)
+        self._notes.setReadOnly(False)
+        self._notes.setFocusPolicy(Qt.StrongFocus)
+        self._mask_secret()
+        for button in (*self._fill_buttons, self._history_button, self._edit_button):
+            button.setEnabled(False)
+        self._edit_bar.show()
+        # The panel normally never takes focus. While editing it has to, to receive typing.
+        self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, False)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, False)
+        self.show()
+        self.adjustSize()
+        self.raise_()
+        self.activateWindow()
+        self._title_edit.setFocus()
+        self._edit_timer.start()
+
+    def _end_edit(self) -> None:
+        if not self.editing:
+            return
+        self._edit_timer.stop()
+        self.editing = False
+        self._creating = False
+        self._original = {}
+        self._title_edit.hide()
+        self._title_edit.clear()
+        self._title.show()
+        for entry in (self._login, self._password, self._token):
+            entry.setReadOnly(True)
+            entry.setFocusPolicy(Qt.NoFocus)
+        self._notes.setReadOnly(True)
+        self._notes.setFocusPolicy(Qt.NoFocus)
+        self._token.setEchoMode(QLineEdit.Normal)
+        self._token.setPlaceholderText("")
+        self._row_labels["totp"].setText("Two-factor code")
+        for button in (*self._fill_buttons, self._history_button, self._edit_button):
+            button.setEnabled(True)
+        self._edit_bar.hide()
+        self._edit_bar.setEnabled(True)
+        self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.show()  # changing the window flags hides it
+        self.adjustSize()
+
+    def _mask_secret(self) -> None:
+        """While editing, the two-factor secret is hidden unless the password is shown."""
+        if self.editing and self._show_button is not None:
+            self._token.setEchoMode(QLineEdit.Normal if self._show_button.isChecked() else QLineEdit.Password)
+
+    def _generate_password(self) -> None:
+        self._password.setText("".join(secrets.choice(_PASSWORD_CHARS) for _ in range(20)))
+        if self._show_button is not None:
+            self._show_button.setChecked(True)  # so the new password can be seen before saving
+
+    def _changes(self) -> dict[str, str]:
+        """The fields that differ from what was loaded. Unchanged secrets are not sent again."""
+        now = {
+            "title": self._title_edit.text().strip(),
+            "login": self._login.text().strip(),
+            "password": self._password.text(),
+            "notes": self._notes.toPlainText(),
+            "totp": self._token.text().strip(),
+        }
+        before = {key: value.strip() if key in ("title", "login", "totp") else value for key, value in self._original.items()}
+        return {key: value for key, value in now.items() if value != before.get(key, "")}
+
+    def _save_edit(self) -> None:
+        changes = self._changes()
+        title = changes.get("title", self._original.get("title", ""))
+        if self._creating and not title:
+            self._countdown.setText("A new record needs a title")
+            return
+        if not changes:
+            self._countdown.setText("Nothing was changed")
+            return
+        if self._creating:
+            question = f"Add “{title}” to your Keeper vault?"
+        else:
+            what = ", ".join(_EDIT_FIELD_NAMES[key] for key in changes)
+            question = (
+                f"Save changes to “{title}”?\n\nChanged: {what}.\n"
+                "Keeper keeps the previous version in the record's history."
+            )
+        answer = QMessageBox.question(
+            self, "Save to Keeper", question, QMessageBox.Save | QMessageBox.Cancel, QMessageBox.Cancel
+        )
+        if answer != QMessageBox.Save:
+            return
+        self._edit_bar.setEnabled(False)
+        self._countdown.setText("Saving…")
+
+        def done(reply: dict[str, Any]) -> None:
+            if not reply.get("ok"):
+                self._edit_bar.setEnabled(True)
+                self._countdown.setText(str(reply.get("error") or "Could not save"))
+                return
+            self._end_edit()
+            self.set_record(reply["record"])
+            self._countdown.setText("Saved to Keeper")
+
+        if self._creating:
+            self._bridge.request("new", done, changes=changes)
+        else:
+            self._bridge.request("save", done, uid=str(self._record.get("uid") or ""), changes=changes)
+
+    def _cancel_edit(self) -> None:
+        if self._changes():
+            answer = QMessageBox.question(
+                self, "Discard changes?", "Discard your changes to this record?",
+                QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel,
+            )
+            if answer != QMessageBox.Discard:
+                return
+        creating = self._creating
+        self._end_edit()
+        if creating:
+            self.clear_record()
+        else:
+            self.set_record(self._record)
+
+    def warn(self, text: str) -> None:
+        self._countdown.setText(text)
+
+    def _toggle_history(self) -> None:
+        if self._history.isVisible():
+            self._history.hide()
+            self._history_button.setText("History")
+            self.adjustSize()
+            return
+        self._history_button.setText("Hide history")
+        self._history.show()
+        self._load_history()
+
+    def _load_history(self) -> None:
+        self._history.clear()
+        QListWidgetItem("Loading…", self._history)
+
+        def done(reply: dict[str, Any]) -> None:
+            self._history.clear()
+            if not reply.get("ok"):
+                QListWidgetItem(str(reply.get("error") or "Could not load history"), self._history)
+                return
+            self._revisions = [row for row in reply.get("revisions", []) if isinstance(row, dict)]
+            self._history_uid = self._current_uid
+            for row in self._revisions:
+                QListWidgetItem(_revision_text(row), self._history)
+            if len(self._revisions) < 2:
+                QListWidgetItem("No earlier credentials", self._history)
+            self._history.setCurrentRow(0)
+
+        self._bridge.request("history", done)
+
+    def _pick_revision(self, item: QListWidgetItem) -> None:
+        row = self._history.row(item)
+        if row < 0 or row >= len(self._revisions):
+            return
+        entry = self._revisions[row]
+
+        def done(reply: dict[str, Any]) -> None:
+            if not reply.get("ok"):
+                self._countdown.setText(str(reply.get("error") or "Could not load that version"))
+                return
+            label = "" if entry.get("version") == "Current" else _revision_text(entry, short=True)
+            self.set_record(reply["record"], revision=label)
+
+        self._bridge.request("revision", done, index=int(entry.get("index", 0)))
+
+    def present(self) -> None:
+        if not self.isVisible():
+            saved = self._settings.value("panel/pos")
+            if isinstance(saved, QPoint):
+                self.move(saved)
+            else:
+                _center_on_pointer_screen(self)
+        self.show()
+        self.raise_()
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        if self.isVisible():
+            self._settings.setValue("panel/pos", self.pos())
+        super().moveEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._bridge.request("panel", visible=True)
+        self._tick.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._bridge.request("panel", visible=False)
+        self._tick.stop()
+        super().hideEvent(event)
+
+    def _fill(self, which: str) -> None:
+        def done(reply: dict[str, Any]) -> None:
+            if not reply.get("ok"):
+                self._countdown.setText(str(reply.get("error") or "Fill failed"))
+
+        self._bridge.request("fill", done, which=which)
+
+    def _refresh_token(self) -> None:
+        if not self.has_record or not self.isVisible() or self.editing:
+            return
+
+        def done(reply: dict[str, Any]) -> None:
+            if reply.get("ok") and reply.get("code"):
+                self._token.setText(str(reply["code"]))
+                self._countdown.setText(f"Token changes in {reply.get('remaining', '?')}s")
+
+        self._bridge.request("totp", done)
+
+
+class KeeperApp:
+    def __init__(self, app: QApplication) -> None:
+        self.app = app
+        self.bridge = Bridge()
+        self.bridge.on_command = self._command
+        self.bridge.closed.connect(app.quit)
+        self.panel = PanelWindow(self.bridge)
+        self.search = SearchWindow(self.bridge, self.show_record, self.new_record)
+        self._notice_token: Any = None
+        self.tray = self._make_tray()
+
+    def _make_tray(self) -> QSystemTrayIcon | None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return None
+        tray = QSystemTrayIcon(QIcon(str(ICON)))
+        tray.setToolTip("Keeper Fill")
+        menu = QMenu()
+        menu.addAction("Search vault…", self.show_search)
+        menu.addAction("New record…", self.new_record)
+        menu.addAction("Show fill panel", self.show_panel)
+        menu.addAction("Sign in to Keeper", lambda: self.bridge.request("login"))
+        menu.addSeparator()
+        menu.addAction("Work Shortcuts settings", lambda: QDesktopServices.openUrl(QUrl(SETTINGS_URL)))
+        menu.addAction("Hide tray icon", self.app.quit)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._tray_clicked)
+        tray.messageClicked.connect(self._notice_clicked)
+        tray.show()
+        self._menu = menu
+        return tray
+
+    def _show_notice(self, title: str, body: str, token: Any) -> None:
+        if self.tray is None:
+            return
+        self._notice_token = token
+        self.tray.showMessage(title, body, QSystemTrayIcon.Information, 15000)
+
+    def _notice_clicked(self) -> None:
+        if self._notice_token is not None:
+            self.bridge.request("clicked", token=self._notice_token)
+            self._notice_token = None
+
+    def _tray_clicked(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.Trigger:
+            self.show_panel()
+
+    def show_search(self) -> None:
+        self.search.present()
+
+    def show_panel(self) -> None:
+        if self.panel.has_record:
+            self.panel.present()
+        else:
+            self.show_search()
+
+    def show_record(self, record: dict[str, Any]) -> None:
+        if self.panel.editing:
+            self.panel.warn("Finish or cancel the edit before opening another record")
+            self.panel.present()
+            return
+        self.panel.set_record(record)
+        self.panel.present()
+
+    def new_record(self) -> None:
+        if self.panel.editing:
+            self.panel.present()
+            return
+        self.panel.begin_new()
+
+    def _command(self, payload: dict[str, Any]) -> None:
+        cmd = payload.get("cmd")
+        if cmd == "search":
+            self.show_search()
+        elif cmd == "record" and isinstance(payload.get("record"), dict):
+            self.show_record(payload["record"])
+        elif cmd == "panel":
+            self.show_panel()
+        elif cmd == "clear":
+            self.panel.clear_record()
+        elif cmd == "notice":
+            self._show_notice(str(payload.get("title") or ""), str(payload.get("body") or ""), payload.get("token"))
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName("Keeper Fill")
+    app.setWindowIcon(QIcon(str(ICON)))
+    keeper = KeeperApp(app)  # noqa: F841 - keeps windows and the tray alive
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

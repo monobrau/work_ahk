@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Work Shortcuts</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Work Shortcuts</h1>
+      <p class="sub">Configure hotstrings, hotkeys, and AI — daemon hot-reloads on save</p>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="hotstrings" class="active">Hotstrings</button>
+      <button data-tab="hotkeys">Hotkeys</button>
+      <button data-tab="phrases">Phrase banks</button>
+      <button data-tab="config">Config</button>
+      <button data-tab="ai">AI / Claude</button>
+      <button data-tab="conflicts">Conflicts</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="tab-hotstrings" class="panel active">
+      <div class="toolbar">
+        <button id="hs-new">New hotstring</button>
+        <button id="hs-reload" class="secondary">Reload</button>
+        <span class="hint">Trigger is the literal typed string (include the leading <code>:</code> when used).</span>
+      </div>
+      <div class="split">
+        <div class="list" id="hs-list"></div>
+        <form class="editor" id="hs-form">
+          <label>ID <input name="id" required /></label>
+          <label>Trigger <input name="trigger" required placeholder=":ckr" /></label>
+          <label>Description <input name="description" /></label>
+          <label>Type
+            <select name="type">
+              <option value="static">static</option>
+              <option value="template">template</option>
+              <option value="prompt">prompt</option>
+              <option value="ai">ai</option>
+              <option value="image">image</option>
+              <option value="action">action</option>
+            </select>
+          </label>
+          <label class="row"><input type="checkbox" name="enabled" checked /> Enabled</label>
+          <label>Template / fallback
+            <textarea name="template" rows="8" placeholder="{{config.Emails.personal_riverrun}}"></textarea>
+          </label>
+          <fieldset class="ai-box">
+            <legend>AI (for type=ai)</legend>
+            <label class="row"><input type="checkbox" name="ai_enabled" /> Use live Claude at trigger time</label>
+            <label>System prompt <textarea name="ai_system" rows="3"></textarea></label>
+            <label>User prompt <textarea name="ai_user" rows="4"></textarea></label>
+          </fieldset>
+          <fieldset class="ai-box">
+            <legend>Image (for type=image)</legend>
+            <label>Image URL <input name="image_url" /></label>
+            <label>Cache filename <input name="cache_name" /></label>
+          </fieldset>
+          <div class="toolbar">
+            <button type="submit">Save</button>
+            <button type="button" id="hs-delete" class="danger">Delete</button>
+          </div>
+          <p class="tokens">Tokens: <code>{{greeting}}</code> <code>{{user_name}}</code> <code>{{random:bank}}</code> <code>{{config.Section.key}}</code> <code>{{input.notes}}</code> <code>{{weekend_wish}}</code> <code>{{date}}</code> <code>{{iso_date}}</code></p>
+        </form>
+      </div>
+    </section>
+
+    <section id="tab-hotkeys" class="panel">
+      <div class="toolbar">
+        <button id="hk-new">New hotkey</button>
+        <button id="hk-reload" class="secondary">Reload</button>
+      </div>
+      <div class="split">
+        <div class="list" id="hk-list"></div>
+        <form class="editor" id="hk-form">
+          <label>ID <input name="id" required /></label>
+          <label>Combo <input name="combo" required placeholder="ctrl+shift+i" /></label>
+          <label>Description <input name="description" /></label>
+          <label>Action
+            <select name="action">
+              <option value="open_soc_ticket">open_soc_ticket</option>
+              <option value="open_cw_ticket">open_cw_ticket</option>
+              <option value="open_ip_lookup">open_ip_lookup</option>
+              <option value="open_cve_search">open_cve_search</option>
+              <option value="launch_exchange">launch_exchange</option>
+              <option value="open_general_folder">open_general_folder</option>
+              <option value="open_ahk_folder">open_ahk_folder</option>
+              <option value="show_help">show_help</option>
+              <option value="keeper_fill_macro">keeper_fill_macro</option>
+              <option value="keeper_search">keeper_search</option>
+              <option value="keeper_fill_username">keeper_fill_username</option>
+              <option value="keeper_fill_password">keeper_fill_password</option>
+              <option value="keeper_fill_totp">keeper_fill_totp</option>
+            </select>
+          </label>
+          <label class="row"><input type="checkbox" name="enabled" checked /> Enabled</label>
+          <div class="toolbar">
+            <button type="submit">Save</button>
+            <button type="button" id="hk-delete" class="danger">Delete</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="tab-phrases" class="panel">
+      <div class="toolbar">
+        <button id="pb-save">Save phrase banks</button>
+        <button id="pb-reload" class="secondary">Reload</button>
+      </div>
+      <label>JSON (banks object)
+        <textarea id="pb-json" rows="28" spellcheck="false"></textarea>
+      </label>
+    </section>
+
+    <section id="tab-config" class="panel">
+      <div class="toolbar">
+        <button id="cfg-save">Save config.ini</button>
+        <button id="cfg-reload" class="secondary">Reload</button>
+      </div>
+      <p class="hint" id="cfg-path"></p>
+      <div id="cfg-editor"></div>
+    </section>
+
+    <section id="tab-ai" class="panel">
+      <p>Claude API key is stored in the OS keyring (KWallet on this machine). It is never written to disk in plaintext.</p>
+      <p id="ai-status" class="hint"></p>
+      <label>API key <input id="ai-key" type="password" autocomplete="off" placeholder="sk-ant-…" /></label>
+      <div class="toolbar">
+        <button id="ai-save">Save key</button>
+        <button id="ai-test" class="secondary">Test key</button>
+        <button id="ai-clear" class="danger">Clear key</button>
+      </div>
+      <pre id="ai-result" class="result"></pre>
+    </section>
+
+    <section id="tab-conflicts" class="panel">
+      <div class="toolbar">
+        <button id="cf-refresh">Refresh</button>
+      </div>
+      <div id="cf-errors"></div>
+      <div id="cf-warnings"></div>
+    </section>
+  </main>
+
+  <div id="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

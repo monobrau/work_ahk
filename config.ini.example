@@ -37,6 +37,11 @@ first_name=Your First Name
 ; Timeouts in milliseconds
 http_timeout=5000
 
+[Keeper]
+; Keeper Fill (Ctrl+Alt+Shift+K). The email you sign in to Keeper with; empty uses
+; personal_riverrun. The Keeper Fill Setup window (tray menu) fills this in.
+email=
+
 [Settings]
 ; Offline threshold in days
 offline_threshold=21
