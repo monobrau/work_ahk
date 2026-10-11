@@ -53,3 +53,11 @@ def test_fill_only_accepts_known_kinds_and_panel_state_is_tracked():
     assert ui.panel_open
     assert ui.handle({"op": "totp"})["code"] == "123456"
     assert record_view(VaultRecord("u", "t", "", "", "", "JBSWY3DP", {}, []))["has_totp"] is True
+
+
+def test_toggle_asks_the_window_to_hide_or_show_the_panel():
+    ui = _ui()
+    sent = []
+    ui._send = sent.append
+    ui.toggle_panel()
+    assert sent == [{"cmd": "toggle"}]

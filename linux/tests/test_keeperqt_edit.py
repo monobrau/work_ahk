@@ -1,5 +1,6 @@
 import os
 import string
+import types
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -197,3 +198,38 @@ def test_generated_passwords_are_long_random_and_shown():
     allowed = set(string.ascii_letters + string.digits + "!@#$%^&*-_")
     assert len(first) == 20 and set(first) <= allowed and first != panel._password.text()
     assert panel._show_button.isChecked()
+
+
+class _Shown:
+    def __init__(self, shown):
+        self.shown = shown
+
+    def isVisible(self):
+        return self.shown
+
+    def hide(self):
+        self.shown = False
+
+
+def _app(panel_shown, search_shown):
+    shown = []
+    return types.SimpleNamespace(
+        panel=_Shown(panel_shown), search=_Shown(search_shown), show_panel=lambda: shown.append("panel")
+    ), shown
+
+
+def test_toggle_hides_whatever_keeper_window_is_showing():
+    if keeperqt is None:
+        return
+    for panel_shown, search_shown in ((True, False), (False, True), (True, True)):
+        app, shown = _app(panel_shown, search_shown)
+        keeperqt.KeeperApp.toggle_panel(app)
+        assert not app.panel.shown and not app.search.shown and shown == []
+
+
+def test_toggle_brings_the_panel_back_when_everything_is_hidden():
+    if keeperqt is None:
+        return
+    app, shown = _app(False, False)
+    keeperqt.KeeperApp.toggle_panel(app)
+    assert shown == ["panel"]

@@ -105,6 +105,7 @@ On a Keeper record, add a **Native App Filler** field: application title (comma-
 | `Ctrl+Alt+Shift+L` | Type the login from the open panel. |
 | `Ctrl+Alt+Shift+P` | Type the password. |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code. |
+| `Ctrl+Alt+Shift+H` | Hide or show the fill panel. The open record stays, so `L`/`P`/`T` still type it. The panel also has a **Hide** button. Qt window only, not the Tk fallback. |
 
 A gold shield **Keeper Fill** icon sits in the system tray. Click it to show the fill panel (or search if no record is open); right-click for search, the panel, and settings. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) that the daemon starts and talks to over a pipe. The panel is an X11 window on the local XWayland display so KWin keeps it on top without it taking keyboard focus from the app you are filling. If PySide6 is missing or the window exits, the older Tk popup is used instead, which is also what the xrdp session uses.
 
@@ -131,7 +132,7 @@ Keeper Commander has to be logged in. If it is not, the daemon shows a "Keeper i
 The same vault, search, fill panel, history, and sign-in run on Windows, with AutoHotkey owning the hotkeys.
 
 1. Start `main.ahk`. Until Keeper Fill is set up, a **Keeper Fill Setup** window opens a few seconds after it starts (and is always on the tray menu). Its steps, in order: install Python 3 (with `winget`), install the packages in `linux\requirements-windows.txt`, save your Keeper email, and sign in. Keeper Commander does not need to be set up first. Untick "Open this window at startup" (`[Keeper] setup_prompt=0`) if you do not use Keeper Fill.
-2. `main.ahk` loads `lib\keeper_fill.ahk`, which starts the daemon (`python -m workshortcuts.keeper_win`) and binds the same `Ctrl+Alt+Shift+K/M/L/P/T` hotkeys. Each hotkey runs `python -m workshortcuts.keeper_win send <command>`, which tells the daemon over a named pipe protected by a key in `%LOCALAPPDATA%\WorkShortcuts`. Typing happens in the daemon, so passwords do not pass through AutoHotkey.
+2. `main.ahk` loads `lib\keeper_fill.ahk`, which starts the daemon (`python -m workshortcuts.keeper_win`) and binds the same `Ctrl+Alt+Shift+K/M/L/P/T/H` hotkeys. Each hotkey runs `python -m workshortcuts.keeper_win send <command>`, which tells the daemon over a named pipe protected by a key in `%LOCALAPPDATA%\WorkShortcuts`. Typing happens in the daemon, so passwords do not pass through AutoHotkey.
 3. The daemon log is `%LOCALAPPDATA%\WorkShortcuts\keeper.log`. The tray icon has **Sign in to Keeper**, and sign-in alerts appear as tray messages.
 
 Characters on the current keyboard layout are typed as real key presses (some remote tools ignore synthetic Unicode); anything else is sent as Unicode. Windows blocks typing into windows that run as administrator unless the daemon does too; in that case a notification says nothing was typed.
