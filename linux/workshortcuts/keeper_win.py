@@ -1,0 +1,216 @@
+"""Keeper Fill on Windows.
+
+``python -m workshortcuts.keeper_win`` runs the Keeper service, the Qt tray icon and fill
+panel, and a command listener. AutoHotkey owns the hotkeys. Each one runs
+``python -m workshortcuts.keeper_win send <command>``, which hands the command to the running
+daemon over a named pipe. Typing happens inside the daemon, so passwords never pass through
+AutoHotkey.
+
+Commands: ``search`` (Ctrl+Alt+Shift+K), ``open`` (M), ``username`` (L), ``password`` (P),
+``totp`` (T).
+
+The pipe is protected by a random key stored in the user's profile, so only this user's
+processes can send commands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import threading
+from multiprocessing.connection import Client, Listener
+from pathlib import Path
+from typing import Any, Callable
+
+log = logging.getLogger("workshortcuts.keeper_win")
+
+COMMANDS = ("search", "open", "username", "password", "totp")
+_REPLY_TIMEOUT_S = 10
+
+
+def data_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    path = Path(base) / "WorkShortcuts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def pipe_address() -> str:
+    user = os.environ.get("USERNAME") or "user"
+    return rf"\\.\pipe\workshortcuts-keeper-{user}"
+
+
+def load_key(path: Path) -> bytes:
+    """The shared secret between the daemon and ``send``. Made once, then reused."""
+    try:
+        key = path.read_bytes()
+        if len(key) >= 16:
+            return key
+    except OSError:
+        pass
+    key = os.urandom(32)
+    path.write_bytes(key)
+    return key
+
+
+class WinHandler:
+    """What the Keeper service expects from the platform, backed by Windows."""
+
+    session = "windows"
+
+    def __init__(self, user32: Any, dialogs: Any) -> None:
+        from .winplatform import ModifierState, WindowWatcher, WinTyper
+
+        self.injector = WinTyper(user32)
+        self.windows = WindowWatcher(user32)
+        self.modifier_tracker = ModifierState(user32)
+        self.dialogs = dialogs
+        self.keeper_ui: Any = None
+
+
+def make_dispatch(keeper: Any, handler: Any) -> Callable[[str], str]:
+    actions: dict[str, Callable[[], None]] = {
+        "search": lambda: keeper.search_and_fill(handler),
+        "open": lambda: keeper.fill_macro(handler),
+        "username": lambda: keeper.fill_field(handler, "username"),
+        "password": lambda: keeper.fill_field(handler, "password"),
+        "totp": lambda: keeper.fill_field(handler, "totp"),
+    }
+
+    def dispatch(command: str) -> str:
+        action = actions.get(command)
+        if action is None:
+            return "error: unknown command"
+        threading.Thread(target=_guarded, args=(command, action), name=f"keeper-{command}", daemon=True).start()
+        return "ok"
+
+    return dispatch
+
+
+def _guarded(command: str, action: Callable[[], None]) -> None:
+    try:
+        action()
+    except Exception:
+        log.exception("Keeper command %s failed", command)
+
+
+class CommandServer:
+    """Accepts one short command per connection."""
+
+    def __init__(self, address: str, authkey: bytes, dispatch: Callable[[str], str], family: str | None = None) -> None:
+        self._listener = Listener(address, family=family, authkey=authkey)
+        self.dispatch = dispatch
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._serve, name="keeper-commands", daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn = self._listener.accept()
+            except OSError:
+                return  # closed
+            except Exception:
+                log.debug("Rejected a connection", exc_info=True)  # wrong key or a dropped client
+                continue
+            try:
+                with conn:
+                    if conn.poll(_REPLY_TIMEOUT_S):
+                        conn.send(self.dispatch(str(conn.recv())))
+            except Exception:
+                log.debug("Command connection failed", exc_info=True)
+
+    def close(self) -> None:
+        try:
+            self._listener.close()
+        except OSError:
+            pass
+
+
+def send_command(command: str, address: str, authkey: bytes, family: str | None = None) -> str:
+    with Client(address, family=family, authkey=authkey) as conn:
+        conn.send(command)
+        if not conn.poll(_REPLY_TIMEOUT_S):
+            return "error: no reply"
+        return str(conn.recv())
+
+
+def _run_daemon() -> int:
+    from .config import Config
+    from .dialogs import DialogBridge
+    from .keeperservice import KeeperService, NotifyHooks
+    from .keeperui import KeeperUI
+    from .paths import CONFIG_PATH
+    from .winplatform import load_user32
+
+    folder = data_dir()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        filename=str(folder / "keeper.log"),
+        encoding="utf-8",
+    )
+    try:
+        server = CommandServer(pipe_address(), load_key(folder / "keeper.key"), lambda _c: "error: starting", "AF_PIPE")
+    except OSError:
+        log.error("Keeper Fill is already running")
+        return 1
+
+    config = Config(path=CONFIG_PATH)
+    keeper = KeeperService(config)
+    dialogs = DialogBridge()
+    try:
+        dialogs.start()
+    except Exception:
+        log.warning("Tk dialogs unavailable; choosing between several records will not work", exc_info=True)
+    handler = WinHandler(load_user32(), dialogs)
+    ui = KeeperUI(keeper, handler, None, None)
+    if not ui.start():
+        log.error("The Keeper Fill window did not start. Install PySide6: pip install PySide6")
+        return 1
+    handler.keeper_ui = ui
+    handler.windows.own_pids.add(ui.pid)
+    NotifyHooks.notify = lambda title, body: ui.notify(title, body)
+    NotifyHooks.notify_action = lambda title, body: ui.notify(title, body, wait_s=120)
+
+    server.dispatch = make_dispatch(keeper, handler)
+    server.start()
+    keeper.refresh_index()
+    log.info("Keeper Fill is ready")
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+        keeper.stop()
+        ui.stop()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Keeper Fill for Windows")
+    sub = parser.add_subparsers(dest="mode")
+    send = sub.add_parser("send", help="Send a command to the running daemon")
+    send.add_argument("command", choices=COMMANDS)
+    args = parser.parse_args(argv)
+
+    if args.mode == "send":
+        try:
+            reply = send_command(args.command, pipe_address(), load_key(data_dir() / "keeper.key"), "AF_PIPE")
+        except (OSError, EOFError):
+            print("Keeper Fill is not running", file=sys.stderr)
+            return 1
+        if reply != "ok":
+            print(reply, file=sys.stderr)
+            return 1
+        return 0
+    return _run_daemon()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

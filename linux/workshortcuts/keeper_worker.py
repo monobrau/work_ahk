@@ -15,6 +15,7 @@ import re
 import sys
 from typing import Any
 
+from .keeper_edit import EditError, apply_changes, clean_changes
 from .keeper_index import (
     LoginRequired,
     SessionError,
@@ -57,6 +58,32 @@ def _history(params: Any, uid: str) -> list[dict]:
     return RecordMixin.load_record_history(params, uid) or []
 
 
+def _edit(params: Any, uid: str, changes: dict[str, str]) -> None:
+    """Write the changes to an existing record. Keeper keeps the old values as an earlier version."""
+    from keepercommander import record_management, vault
+    from keepercommander.sync_down import sync_down
+
+    record = vault.KeeperRecord.load(params, uid)
+    if not isinstance(record, (vault.TypedRecord, vault.PasswordRecord)):
+        raise EditError("This kind of record cannot be edited here")
+    apply_changes(record, changes)
+    record_management.update_record(params, record)
+    sync_down(params)
+
+
+def _create(params: Any, changes: dict[str, str]) -> str:
+    """Add a login record to the top level of the vault and return its uid."""
+    from keepercommander import record_management, vault
+    from keepercommander.sync_down import sync_down
+
+    record = vault.KeeperRecord.create(params, "login")
+    record.type_name = "login"
+    apply_changes(record, changes)
+    record_management.add_record_to_folder(params, record)
+    sync_down(params)
+    return record.record_uid
+
+
 def handle(params: Any, request: dict[str, Any]) -> dict[str, Any]:
     op = request.get("op")
     try:
@@ -84,7 +111,26 @@ def handle(params: Any, request: dict[str, Any]) -> dict[str, Any]:
             if data is None:
                 return {"ok": False, "error": "That revision could not be read"}
             return {"ok": True, "json": json.dumps(data)}
+        if op == "update":
+            uid = str(request.get("uid") or "")
+            cache = getattr(params, "record_cache", None) or {}
+            if not _UID.fullmatch(uid) or uid not in cache:
+                return {"ok": False, "error": "That record is not in the vault"}
+            _edit(params, uid, clean_changes(request.get("changes")))
+            return {"ok": True, "uid": uid}
+        if op == "add":
+            return {"ok": True, "uid": _create(params, clean_changes(request.get("changes"), creating=True))}
+    except EditError as exc:
+        return {"ok": False, "error": str(exc)}
     except Exception as exc:
+        try:
+            from keepercommander.error import KeeperApiError
+        except ImportError:
+            KeeperApiError = ()  # noqa: N806
+        if isinstance(exc, KeeperApiError):
+            # Keeper answered and said no. The session is fine, so it is not restarted.
+            detail = str(getattr(exc, "message", "") or getattr(exc, "result_code", ""))[:120]
+            return {"ok": False, "error": f"Keeper did not accept the change ({detail})."}
         # The session may have expired. Ask the daemon to start a fresh worker.
         return {"ok": False, "restart": True, "error": f"Keeper request failed ({type(exc).__name__})."}
     return {"ok": False, "error": "Unknown request"}

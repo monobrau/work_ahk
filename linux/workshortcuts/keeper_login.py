@@ -41,6 +41,7 @@ from keepersdk.authentication.login_auth import (
     LoginStepSsoToken,
     LoginStepTwoFactor,
     TwoFactorChannel,
+    TwoFactorDuration,
     TwoFactorPushAction,
 )
 
@@ -185,6 +186,7 @@ class SignIn:
             return
         self._code_tries += 1
         try:
+            remember_approval(step, channel)
             step.send_code(channel.channel_uid, code)
         except Exception as exc:
             # Usually a wrong code. run() calls this step again, up to the limit above.
@@ -199,6 +201,7 @@ class SignIn:
             if channel is None:
                 continue
             try:
+                remember_approval(step, channel)
                 step.send_push(channel.channel_uid, action)
             except Exception as exc:
                 self._push_failed.add(kind)
@@ -221,7 +224,22 @@ class SignIn:
         self.blocked = "Timed out waiting for the push approval on your phone."
 
 
+def remember_approval(step, channel) -> None:
+    """Ask Keeper to remember this approval for up to 30 days, or as long as the method allows.
+
+    Without this Keeper asks for two-factor again on every login, so a daemon restart
+    would need another push.
+    """
+    longest = getattr(channel, "max_expiration", TwoFactorDuration.EveryLogin)
+    step.duration = min(TwoFactorDuration.Every30Days, longest)
+
+
 def open_in_browser(url: str) -> None:
+    if sys.platform == "win32":
+        import webbrowser
+
+        webbrowser.open(url)
+        return
     subprocess.Popen(
         ["xdg-open", url],
         stdin=subprocess.DEVNULL,
@@ -232,6 +250,9 @@ def open_in_browser(url: str) -> None:
 
 
 def notify(title: str, body: str) -> None:
+    if sys.platform == "win32":
+        print(f"{title}: {body}", file=sys.stderr, flush=True)  # the daemon's tray icon tells the user
+        return
     subprocess.Popen(
         ["notify-send", "--app-name=Work Shortcuts", title, body],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -242,6 +263,8 @@ def ask_code_with_dialog() -> str:
     """Ask for the two-factor code in a KDE dialog. Empty if it is closed or times out."""
     # The dialog opens without focus and can hide behind other windows, so say that it is there.
     notify("Keeper sign-in", "Enter your two-factor code in the dialog (check behind other windows).")
+    if sys.platform == "win32":
+        return _ask_code_tk()
     try:
         done = subprocess.run(
             ["kdialog", "--title", "Keeper sign-in", "--inputbox", "Enter the two-factor code from your authenticator app:"],
@@ -255,7 +278,22 @@ def ask_code_with_dialog() -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def _ask_code_tk() -> str:
+    import tkinter as tk
+    from tkinter import simpledialog
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        return (simpledialog.askstring("Keeper sign-in", "Enter the two-factor code from your authenticator app:", parent=root) or "").strip()
+    finally:
+        root.destroy()
+
+
 def read_wayland_clipboard() -> str:
+    if sys.platform == "win32":
+        return _read_tk_clipboard()
     try:
         done = subprocess.run(
             ["wl-paste", "--no-newline"],
@@ -267,6 +305,19 @@ def read_wayland_clipboard() -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return done.stdout if done.returncode == 0 else ""
+
+
+def _read_tk_clipboard() -> str:
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        return root.clipboard_get()
+    except tk.TclError:  # empty, or not text
+        return ""
+    finally:
+        root.destroy()
 
 
 def fix_push_shutdown() -> None:

@@ -19,6 +19,7 @@ from .paths import LINUX_ROOT
 log = logging.getLogger(__name__)
 
 _START_TIMEOUT_S = 120
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console window flashing up on Windows
 _LOGIN_TIMEOUT_S = 600  # up to 300s for the token, then a few two-factor code prompts
 
 
@@ -28,6 +29,8 @@ def _child_env(user: str = "") -> dict[str, str]:
     env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if user:
         env["WORKSHORTCUTS_KEEPER_USER"] = user
+    if sys.platform == "win32":
+        env["PYTHONUTF8"] = "1"  # pipes between our processes are UTF-8, not the console code page
     return env
 
 
@@ -42,6 +45,7 @@ def run_login(user: str = "") -> tuple[bool, str]:
             stdout=subprocess.PIPE,
             text=True,
             timeout=_LOGIN_TIMEOUT_S,
+            creationflags=_NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False, "Keeper sign-in did not finish."
@@ -99,6 +103,7 @@ class KeeperWorker:
                 stdout=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                creationflags=_NO_WINDOW,
             )
         except OSError as exc:
             raise KeeperError("Could not start the Keeper session") from exc

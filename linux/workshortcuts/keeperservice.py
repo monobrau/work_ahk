@@ -18,7 +18,6 @@ from .keeperfill import (
     Step,
     VaultRecord,
     compile_macro,
-    macro_for,
     match_fillers,
     matches_all_terms,
 )
@@ -126,24 +125,46 @@ class KeeperService:
             if not clicked:
                 log.info("Keeper sign-in alert closed without a click")
                 return
-            log.info("Keeper sign-in started")
-            ok, message = run_login(self._login_user)
-            if not ok:
-                log.warning("Keeper sign-in failed: %s", message)
-                _notify("Keeper", message or "Sign-in did not finish.")
-                return
-            log.info("Keeper sign-in succeeded")
-            with self._login_lock:
-                self._login_quiet_until = 0.0
-            with self._index_lock:
-                self._index_error_until = 0.0
-            _notify("Keeper", "Signed in.")
-            self.refresh_index()
+            self._sign_in()
         except Exception:
             log.exception("Keeper sign-in offer failed")
         finally:
             with self._login_lock:
                 self._login_busy = False
+
+    def ui_login(self) -> None:
+        """Sign in now, from a menu item, without waiting for an alert to be clicked."""
+        with self._login_lock:
+            if self._login_busy:
+                return
+            self._login_busy = True
+            self._login_quiet_until = time.monotonic() + _LOGIN_ALERT_QUIET_S
+
+        def run() -> None:
+            try:
+                self._sign_in()
+            except Exception:
+                log.exception("Keeper sign-in failed")
+            finally:
+                with self._login_lock:
+                    self._login_busy = False
+
+        threading.Thread(target=run, name="keeper-login", daemon=True).start()
+
+    def _sign_in(self) -> None:
+        log.info("Keeper sign-in started")
+        ok, message = run_login(self._login_user)
+        if not ok:
+            log.warning("Keeper sign-in failed: %s", message)
+            _notify("Keeper", message or "Sign-in did not finish.")
+            return
+        log.info("Keeper sign-in succeeded")
+        with self._login_lock:
+            self._login_quiet_until = 0.0
+        with self._index_lock:
+            self._index_error_until = 0.0
+        _notify("Keeper", "Signed in.")
+        self.refresh_index()
 
     def refresh_index(self) -> None:
         """Load Native App Filler titles in the background. Does not block hotkeys."""
@@ -196,11 +217,7 @@ class KeeperService:
         try:
             self._remember_target(handler)
             if self._panel_open(handler) and self._active is not None:
-                record = self._active
-                self._wait_clear(handler)
-                time.sleep(0.12)
-                self._play(handler, record, macro_for(record, self._window(handler), self._default_macro()))
-                return
+                return  # the panel is already showing this record
             entries = self._fillers()
             window = self._window(handler)
             matched = match_fillers(window, entries)
@@ -310,6 +327,41 @@ class KeeperService:
         except Exception:
             return ""
 
+    def ui_touch(self) -> None:
+        """The window is being used (an edit is open), so the idle clock restarts."""
+        self._touch()
+
+    def ui_totp_secret(self, uid: str) -> str:
+        """The two-factor secret of the open record, for editing. Only for the record that is open."""
+        record = self._active
+        if record is None or record.uid != uid:
+            raise KeeperError("Open the record again before editing it")
+        self._touch()
+        return record.totp
+
+    def ui_save(self, uid: str, changes: dict) -> VaultRecord:
+        """Save edits to the open record and return it as Keeper now has it."""
+        record = self._active
+        if record is None or record.uid != uid:
+            raise KeeperError("Open the record again before editing it")
+        self._vault().update_record(uid, changes)
+        log.info("Keeper record edited (%s)", ", ".join(sorted(changes)))
+        return self._reload(uid)
+
+    def ui_add(self, changes: dict) -> VaultRecord:
+        uid = self._vault().add_record(changes)
+        log.info("Keeper record added")
+        return self._reload(uid)
+
+    def _reload(self, uid: str) -> VaultRecord:
+        record = self._vault().get_record(uid)
+        self._active = record
+        self._touch()
+        with self._index_lock:
+            self._index_at = 0.0  # titles and logins changed, so search has to look again
+        self.refresh_index()
+        return record
+
     def ui_fill(self, handler: Any, which: str) -> None:
         self._touch()
         self._fill_from_panel(handler, which)
@@ -353,24 +405,7 @@ class KeeperService:
         log.info("Keeper Fill panel open for %s", record.title)
 
     def _fill_from_panel(self, handler: Any, which: str) -> None:
-        if which == "macro":
-            self._type_active_macro(handler)
-            return
         self.fill_field(handler, which)
-
-    def _type_active_macro(self, handler: Any) -> None:
-        if not self._busy.acquire(blocking=False):
-            return
-        try:
-            record = self._active
-            if record is None:
-                return
-            self._remember_target(handler)
-            self._wait_clear(handler)
-            time.sleep(0.12)
-            self._play(handler, record, macro_for(record, self._window(handler), self._default_macro()))
-        finally:
-            self._busy.release()
 
     def _prompt_record(self, handler: Any) -> VaultRecord | None:
         _notify("Keeper", "Search is open on the screen where the mouse is.")
@@ -471,6 +506,9 @@ class KeeperService:
     def _focus_guard(self, handler: Any) -> _FocusGuard:
         if not self._config.get_int("Keeper", "focus_guard", 1):
             return _FocusGuard(lambda: None)
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            return _FocusGuard(windows.foreground)
         if tracker.running and getattr(handler, "session", "") != "x11":
             return _FocusGuard(tracker.current_id)
         display = self._x_display(handler)
@@ -492,7 +530,7 @@ class KeeperService:
     def _open_typer(self, handler: Any) -> tuple[Any, Any, float | None]:
         delay = self._key_delay_s()
         window = self._window(handler)
-        if is_screenconnect_client(window) and getattr(handler, "session", "") != "x11":
+        if getattr(handler, "windows", None) is None and is_screenconnect_client(window) and getattr(handler, "session", "") != "x11":
             try:
                 from .x11inject import X11Injector, find_local_display
 
@@ -560,6 +598,12 @@ class KeeperService:
         return find_local_display()
 
     def _remember_target(self, handler: Any) -> None:
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            active = windows.foreground()
+            if active and not windows.is_ours(active):
+                self._target_xid = active
+            return
         if tracker.running and getattr(handler, "session", "") != "x11":
             return  # the KWin tracker already knows the app behind the panel
         display = self._x_display(handler)
@@ -569,6 +613,15 @@ class KeeperService:
 
     def _retarget(self, handler: Any) -> None:
         """Type into the app behind the fill panel when the panel is focused."""
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            active = windows.foreground()
+            if active and not windows.is_ours(active):
+                self._target_xid = active
+            elif self._target_xid:
+                windows.activate(self._target_xid)
+                time.sleep(0.2)
+            return
         if tracker.running and getattr(handler, "session", "") != "x11":
             if tracker.current_is_ours():
                 tracker.activate_target()
@@ -585,6 +638,10 @@ class KeeperService:
             time.sleep(0.2)
 
     def _window(self, handler: Any) -> Any:
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            active = windows.foreground()
+            return windows.info(active if active and not windows.is_ours(active) else self._target_xid or None)
         display_name = getattr(handler.injector, "_display_name", None)
         return active_window(getattr(handler, "session", "wayland"), display_name)
 
@@ -633,8 +690,17 @@ def _entry_label(entry: FillerEntry) -> str:
     return label
 
 
+class NotifyHooks:
+    """Where another platform plugs in its own notifications (Windows uses the tray icon)."""
+
+    notify: Callable[[str, str], None] | None = None
+    notify_action: Callable[[str, str], bool] | None = None
+
+
 def _notify_action(title: str, body: str) -> bool:
     """Show a notification that can be clicked. Waits for it to close; True if it was clicked."""
+    if NotifyHooks.notify_action is not None:
+        return NotifyHooks.notify_action(title, body)
     if not shutil.which("notify-send"):
         return False
     try:
@@ -658,6 +724,9 @@ def _notify_action(title: str, body: str) -> bool:
 
 
 def _notify(title: str, body: str) -> None:
+    if NotifyHooks.notify is not None:
+        NotifyHooks.notify(title, body)
+        return
     if shutil.which("notify-send"):
         subprocess.Popen(
             ["notify-send", "--app-name=Work Shortcuts", title, body],

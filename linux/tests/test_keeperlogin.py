@@ -15,6 +15,7 @@ from keepersdk.authentication.login_auth import (
     LoginStepSsoToken,
     LoginStepTwoFactor,
     TwoFactorChannel,
+    TwoFactorDuration,
     TwoFactorPushAction,
 )
 
@@ -243,6 +244,21 @@ def test_push_that_is_never_approved_times_out_after_one_push():
     assert flow.run() is False
     assert len(step.pushes) == 1 and step.sent == []  # no second push, nothing for Keeper to throttle
     assert "push approval" in flow.blocked
+
+
+def test_approval_is_remembered_for_up_to_30_days_within_what_the_method_allows():
+    duo = _Channel(TwoFactorChannel.DuoSecurity, b"d")
+    login, step = _two_factor([duo])
+    duo.max_expiration = TwoFactorDuration.Forever
+    assert _flow(login).run() is True
+    assert step.duration == TwoFactorDuration.Every30Days
+    duo.max_expiration = TwoFactorDuration.EveryDay
+    login, step = _two_factor([duo])
+    assert _flow(login).run() is True
+    assert step.duration == TwoFactorDuration.EveryDay
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d")])  # limit unknown: stay per-login
+    assert _flow(login).run() is True
+    assert step.duration == TwoFactorDuration.EveryLogin
 
 
 def test_failed_push_falls_back_to_an_authenticator_code():

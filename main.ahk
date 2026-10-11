@@ -54,6 +54,7 @@ try {
     #Include lib/email_shortcuts.ahk
     #Include lib/ticket_responses.ahk
     #Include lib/system_tools.ahk
+    #Include lib/keeper_fill.ahk
 
     ; Startup complete
     TrayTip("Work Shortcuts Ready!", "All modules loaded successfully", 1)

@@ -101,7 +101,7 @@ On a Keeper record, add a **Native App Filler** field: application title (comma-
 | Hotkey | Action |
 | --- | --- |
 | `Ctrl+Alt+Shift+K` | Search the vault and open the always-on-top fill panel. |
-| `Ctrl+Alt+Shift+M` | Open the fill panel for the matching record. With the panel already open, type the login and password. |
+| `Ctrl+Alt+Shift+M` | Open the fill panel for the matching record. |
 | `Ctrl+Alt+Shift+L` | Type the login from the open panel. |
 | `Ctrl+Alt+Shift+P` | Type the password. |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code. |
@@ -110,7 +110,7 @@ A gold shield **Keeper Fill** icon sits in the system tray. Click it to show the
 
 Search results are grouped by client folder (the top-level shared folder), then sub folder, then title, and each result shows its folder path. Folder names are searchable too, so `contoso firewall` matches records filed under that client.
 
-In the fill panel, **History** lists the earlier login, password, and token sets for the open record, with the date, who saved it, and what changed. Click one to switch the panel to it; the fill buttons and the `L`/`P`/`T`/`M` hotkeys then type those values, and the panel says which version is showing. The title, notes, and macros stay from the current record, and the vault is never changed. Pick **Current** to switch back. History is in the Qt panel only, not the Tk fallback.
+In the fill panel, **History** lists the earlier login, password, and token sets for the open record, with the date, who saved it, and what changed. Click one to switch the panel to it; the fill buttons and the `L`/`P`/`T` hotkeys then type those values, and the panel says which version is showing. The title, notes, and macros stay from the current record, and the vault is never changed. Pick **Current** to switch back. History is in the Qt panel only, not the Tk fallback.
 
 These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so the focused app also sees the keys. Plain `Ctrl+Shift+P/T/U/K/M` collide with browsers, Cursor, and Konsole. Change them in the GUI **Hotkeys** tab if needed.
 
@@ -123,6 +123,16 @@ Safety checks while typing:
 - **Idle clear.** After `panel_idle_minutes` (default 5) without opening, filling, or switching a record, the open record is dropped, the panel's fields are emptied, and the panel hides. Use the search hotkey to open one again. This covers the Qt panel; the Tk fallback panel is not cleared.
 
 Keeper Commander has to be logged in. If it is not, the daemon shows a "Keeper is logged out" notification (when it starts, or when a Keeper hotkey finds no session). Click it to sign in with your main email (`personal_riverrun`): your browser opens, you finish SSO and click "Copy login token", and the daemon picks the token up from the clipboard, sends a Duo or Keeper push to your phone, and finishes when you approve it. If no push method is set up it asks for an authenticator code instead. This sign-in uses the `keepersdk` package (`pip install keepersdk`) and saves the new session to Commander's config. Master password, SMS, and security-key logins are not automated; use `keeper login` in a terminal for those.
+
+### Keeper Fill on Windows
+
+The same vault, search, fill panel, history, and sign-in run on Windows, with AutoHotkey owning the hotkeys.
+
+1. Install Python 3, then `pip install -r linux\requirements-windows.txt`.
+2. `main.ahk` loads `lib\keeper_fill.ahk`, which starts the daemon (`python -m workshortcuts.keeper_win`) and binds the same `Ctrl+Alt+Shift+K/M/L/P/T` hotkeys. Each hotkey runs `python -m workshortcuts.keeper_win send <command>`, which tells the daemon over a named pipe protected by a key in `%LOCALAPPDATA%\WorkShortcuts`. Typing happens in the daemon, so passwords do not pass through AutoHotkey.
+3. The daemon log is `%LOCALAPPDATA%\WorkShortcuts\keeper.log`. The tray icon has **Sign in to Keeper**, and sign-in alerts appear as tray messages.
+
+Characters on the current keyboard layout are typed as real key presses (some remote tools ignore synthetic Unicode); anything else is sent as Unicode. Windows blocks typing into windows that run as administrator unless the daemon does too; in that case a notification says nothing was typed.
 
 ## Claude AI
 

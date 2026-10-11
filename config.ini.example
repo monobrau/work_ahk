@@ -41,6 +41,8 @@ ai_timeout=8
 [Keeper]
 ; Keeper Commander CLI. "keeper" uses PATH, then ~/.local/bin/keeper.
 cli=keeper
+; Windows: how to start Python for Keeper Fill (pyw -3 uses the py launcher without a console window).
+python=pyw -3
 ; How long to remember which records match window titles, in seconds.
 index_ttl=300
 ; Used when a record has no Native App Filler sequence.

@@ -23,7 +23,7 @@ from .paths import LINUX_ROOT
 log = logging.getLogger(__name__)
 
 _MAX_HITS = 200
-_FILL_KINDS = {"username", "password", "totp", "macro"}
+_FILL_KINDS = {"username", "password", "totp"}
 
 
 def record_view(record: VaultRecord) -> dict[str, Any]:
@@ -47,6 +47,13 @@ class KeeperUI:
         self._proc: subprocess.Popen[str] | None = None
         self._write_lock = threading.Lock()
         self.panel_open = False
+        self._notice_lock = threading.Lock()
+        self._notice_serial = 0
+        self._notice_clicked = threading.Event()
+
+    @property
+    def pid(self) -> int:
+        return self._proc.pid if self._proc is not None else 0
 
     @property
     def running(self) -> bool:
@@ -60,12 +67,13 @@ class KeeperUI:
             return False
         env = os.environ.copy()
         env["PYTHONPATH"] = str(LINUX_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        # KWin honors stay-on-top and no-focus hints for X11 windows, not for Wayland ones.
-        env["QT_QPA_PLATFORM"] = "xcb"
-        if self._display:
-            env["DISPLAY"] = self._display
-        if self._xauthority:
-            env["XAUTHORITY"] = self._xauthority
+        if sys.platform != "win32":
+            # KWin honors stay-on-top and no-focus hints for X11 windows, not for Wayland ones.
+            env["QT_QPA_PLATFORM"] = "xcb"
+            if self._display:
+                env["DISPLAY"] = self._display
+            if self._xauthority:
+                env["XAUTHORITY"] = self._xauthority
         try:
             self._proc = subprocess.Popen(
                 [sys.executable, "-m", "workshortcuts.keeperqt"],
@@ -75,6 +83,7 @@ class KeeperUI:
                 stdout=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except OSError:
             log.exception("Could not start the Keeper Fill window")
@@ -98,6 +107,15 @@ class KeeperUI:
 
     def show_search(self) -> None:
         self._send({"cmd": "search"})
+
+    def notify(self, title: str, body: str, wait_s: float = 0) -> bool:
+        """Show a tray message. With ``wait_s`` it waits that long and says whether it was clicked."""
+        with self._notice_lock:
+            self._notice_serial += 1
+            token = self._notice_serial
+            clicked = self._notice_clicked = threading.Event()
+        self._send({"cmd": "notice", "title": title, "body": body, "token": token})
+        return bool(wait_s) and clicked.wait(wait_s)
 
     def show_record(self, record: VaultRecord) -> None:
         self._send({"cmd": "record", "record": record_view(record)})
@@ -140,8 +158,29 @@ class KeeperUI:
                     return {"ok": False, "error": "Unknown fill"}
                 self._service.ui_fill(self._handler, which)
                 return {"ok": True}
+            if op == "edit":
+                return {"ok": True, "totp": self._service.ui_totp_secret(str(request.get("uid") or ""))}
+            if op in ("save", "new"):
+                changes = request.get("changes")
+                if not isinstance(changes, dict):
+                    return {"ok": False, "error": "No changes were sent"}
+                if op == "save":
+                    record = self._service.ui_save(str(request.get("uid") or ""), changes)
+                else:
+                    record = self._service.ui_add(changes)
+                return {"ok": True, "record": record_view(record)}
+            if op == "touch":
+                self._service.ui_touch()
+                return {"ok": True}
             if op == "panel":
                 self.panel_open = bool(request.get("visible"))
+                return {"ok": True}
+            if op == "clicked":
+                if request.get("token") == self._notice_serial:
+                    self._notice_clicked.set()
+                return {"ok": True}
+            if op == "login":
+                self._service.ui_login()
                 return {"ok": True}
         except KeeperError as exc:
             return {"ok": False, "error": str(exc)}

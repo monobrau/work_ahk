@@ -10,6 +10,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .keeper_edit import EditError, clean_changes
 from .keeperfill import FillerEntry, SearchDoc, VaultRecord, entry_from_row, parse_record
 
 _UID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -130,6 +131,13 @@ def _search_docs(rows: object) -> list[SearchDoc]:
     return docs
 
 
+def _checked_changes(changes: object, creating: bool = False) -> dict:
+    try:
+        return clean_changes(changes, creating=creating)
+    except EditError as exc:
+        raise KeeperError(str(exc)) from exc
+
+
 def _checked(proc: subprocess.CompletedProcess[str], parser):
     blob = f"{proc.stderr or ''}\n{proc.stdout or ''}"
     if _login_required(blob):
@@ -184,6 +192,25 @@ class KeeperVault:
         if self._worker is None:
             raise KeeperError("History needs the Keeper session, which is not running")
         return self._worker.request(op, timeout=60, uid=uid, **args)
+
+    def update_record(self, uid: str, changes: dict) -> None:
+        """Save changed fields on a record. Keeper keeps the old values as an earlier version."""
+        if not _UID.fullmatch(uid):
+            raise KeeperError("Refusing to edit a record with an unexpected id")
+        self._edit_request("update", uid=uid, changes=_checked_changes(changes))
+
+    def add_record(self, changes: dict) -> str:
+        """Add a login record at the top level of the vault. Returns its uid."""
+        reply = self._edit_request("add", changes=_checked_changes(changes, creating=True))
+        uid = str(reply.get("uid") or "")
+        if not _UID.fullmatch(uid):
+            raise KeeperError("Keeper did not say which record was added")
+        return uid
+
+    def _edit_request(self, op: str, **args: object) -> dict:
+        if self._worker is None:
+            raise KeeperError("Editing needs the Keeper session, which is not running")
+        return self._worker.request(op, timeout=120, **args)
 
     def index_fillers(self) -> list[FillerEntry]:
         fillers, _docs = self.index_catalog()
