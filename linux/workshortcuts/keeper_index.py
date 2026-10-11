@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 
 from .keeperfill import filler_index_rows, parse_record, search_index_row
@@ -17,6 +18,10 @@ LOGIN_MSG = "Keeper is not logged in. Run `keeper login` in a terminal, then try
 
 class SessionError(Exception):
     """The message is safe to show the user."""
+
+
+class LoginRequired(SessionError):
+    """There is no saved Keeper session; the user has to sign in again."""
 
 
 def _record_data(raw: object) -> dict | None:
@@ -101,7 +106,10 @@ def open_session():
     if not getattr(params, "user", None) and isinstance(getattr(params, "config", None), dict):
         params.user = params.config.get("user") or ""
     if not params.user:
-        raise SessionError(LOGIN_MSG)
+        # The daemon passes the user's main email when Commander's own config has no user.
+        params.user = os.environ.get("WORKSHORTCUTS_KEEPER_USER", "")
+    if not params.user:
+        raise LoginRequired(LOGIN_MSG)
     real_stdin = sys.stdin
     try:
         # With no saved session Commander prints an SSO login link and waits for a reply. The link must
@@ -111,16 +119,16 @@ def open_session():
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             api.login(params)
     except EOFError as exc:
-        raise SessionError(LOGIN_MSG) from exc
+        raise LoginRequired(LOGIN_MSG) from exc
     except Exception as exc:
         message = str(exc)
         if "EOF" in message or "SSO" in message:
-            raise SessionError(LOGIN_MSG) from exc
+            raise LoginRequired(LOGIN_MSG) from exc
         raise SessionError("Keeper login failed. Run `keeper login` in a terminal, then try again.") from exc
     finally:
         sys.stdin = real_stdin
     if not getattr(params, "session_token", None):
-        raise SessionError(LOGIN_MSG)
+        raise LoginRequired(LOGIN_MSG)
     if not (getattr(params, "record_cache", None) or {}):
         try:
             sync_down(params)

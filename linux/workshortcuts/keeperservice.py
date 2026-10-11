@@ -22,7 +22,7 @@ from .keeperfill import (
     match_fillers,
     matches_all_terms,
 )
-from .keeperworker import KeeperWorker
+from .keeperworker import KeeperWorker, run_login
 from .keepervault import KeeperError, KeeperVault, SearchHit
 from .kwinwatch import tracker
 from .windowtitle import active_window, activate_x_window, active_x_window, is_screenconnect_client
@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 
 _CHUNK = 6  # characters typed between focus checks
+_LOGIN_ALERT_QUIET_S = 300  # after an alert is dismissed, wait this long before offering again
 
 
 class _FocusGuard:
@@ -59,7 +60,13 @@ class KeeperService:
         self._refreshing = False
         self._active: VaultRecord | None = None
         self._target_xid = 0
-        self._worker = KeeperWorker()
+        # Commander's saved login wins; the main email is only used when it has none.
+        self._login_user = config.get("Emails", "personal_riverrun", "")
+        self._worker = KeeperWorker(user=self._login_user)
+        self._worker.on_login_required = self._on_login_required
+        self._login_lock = threading.Lock()
+        self._login_busy = False
+        self._login_quiet_until = 0.0
         self._touched = time.monotonic()
         self._idle_thread: threading.Thread | None = None
         self.on_forget: Callable[[], None] | None = None  # the window clears itself through this
@@ -98,6 +105,45 @@ class KeeperService:
                 self.expire_if_idle()
             except Exception:
                 log.exception("Keeper idle check failed")
+
+    def _on_login_required(self) -> None:
+        """Keeper has no session. Offer a one-click sign-in, not more than once in a while."""
+        now = time.monotonic()
+        with self._login_lock:
+            if self._login_busy or now < self._login_quiet_until:
+                return
+            self._login_busy = True
+            self._login_quiet_until = now + _LOGIN_ALERT_QUIET_S
+        threading.Thread(target=self._offer_login, name="keeper-login", daemon=True).start()
+
+    def _offer_login(self) -> None:
+        try:
+            log.info("Keeper is logged out; offering a one-click sign-in")
+            clicked = _notify_action(
+                "Keeper is logged out",
+                'Click to sign in. Your browser will open; finish signing in, then click "Copy login token".',
+            )
+            if not clicked:
+                log.info("Keeper sign-in alert closed without a click")
+                return
+            log.info("Keeper sign-in started")
+            ok, message = run_login(self._login_user)
+            if not ok:
+                log.warning("Keeper sign-in failed: %s", message)
+                _notify("Keeper", message or "Sign-in did not finish.")
+                return
+            log.info("Keeper sign-in succeeded")
+            with self._login_lock:
+                self._login_quiet_until = 0.0
+            with self._index_lock:
+                self._index_error_until = 0.0
+            _notify("Keeper", "Signed in.")
+            self.refresh_index()
+        except Exception:
+            log.exception("Keeper sign-in offer failed")
+        finally:
+            with self._login_lock:
+                self._login_busy = False
 
     def refresh_index(self) -> None:
         """Load Native App Filler titles in the background. Does not block hotkeys."""
@@ -585,6 +631,30 @@ def _entry_label(entry: FillerEntry) -> str:
     if entry.content_filter:
         label = f"{label} — screen text not checked"
     return label
+
+
+def _notify_action(title: str, body: str) -> bool:
+    """Show a notification that can be clicked. Waits for it to close; True if it was clicked."""
+    if not shutil.which("notify-send"):
+        return False
+    try:
+        done = subprocess.run(
+            [
+                "notify-send",
+                "--app-name=Work Shortcuts",
+                "--expire-time=0",
+                "--action=default=Sign in",
+                "--action=login=Sign in",
+                title,
+                body,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    return done.stdout.strip() in ("default", "login")
 
 
 def _notify(title: str, body: str) -> None:

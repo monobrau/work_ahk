@@ -20,6 +20,10 @@ class KeeperError(RuntimeError):
     pass
 
 
+class KeeperLoginRequired(KeeperError):
+    """Keeper has no usable session; signing in again fixes it."""
+
+
 @dataclass(frozen=True)
 class SearchHit:
     uid: str
@@ -129,7 +133,7 @@ def _search_docs(rows: object) -> list[SearchDoc]:
 def _checked(proc: subprocess.CompletedProcess[str], parser):
     blob = f"{proc.stderr or ''}\n{proc.stdout or ''}"
     if _login_required(blob):
-        raise KeeperError(_LOGIN_MSG)
+        raise KeeperLoginRequired(_LOGIN_MSG)
     if proc.returncode != 0:
         raise KeeperError(_safe_error(proc.stderr))
     return parser(proc.stdout)

@@ -122,7 +122,7 @@ Safety checks while typing:
 - **No partial passwords.** If a value has a character this keyboard path cannot type (for example `é` or `€`), nothing is typed and a notification gives the count, not the characters. Use the panel's Show button for that value.
 - **Idle clear.** After `panel_idle_minutes` (default 5) without opening, filling, or switching a record, the open record is dropped, the panel's fields are emptied, and the panel hides. Use the search hotkey to open one again. This covers the Qt panel; the Tk fallback panel is not cleared.
 
-Keeper Commander has to already be logged in (`keeper login`). If the account uses SSO, finish that login in a terminal before using the hotkeys. The daemon does not prompt for the master password or an SSO token.
+Keeper Commander has to be logged in. If it is not, the daemon shows a "Keeper is logged out" notification (when it starts, or when a Keeper hotkey finds no session). Click it to sign in with your main email (`personal_riverrun`): your browser opens, you finish SSO and click "Copy login token", and the daemon picks the token up from the clipboard, sends a Duo or Keeper push to your phone, and finishes when you approve it. If no push method is set up it asks for an authenticator code instead. This sign-in uses the `keepersdk` package (`pip install keepersdk`) and saves the new session to Commander's config. Master password, SMS, and security-key logins are not automated; use `keeper login` in a terminal for those.
 
 ## Claude AI
 

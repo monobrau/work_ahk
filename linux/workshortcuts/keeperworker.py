@@ -11,19 +11,55 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
-from .keepervault import KeeperError
+from .keepervault import KeeperError, KeeperLoginRequired
 from .paths import LINUX_ROOT
 
 log = logging.getLogger(__name__)
 
 _START_TIMEOUT_S = 120
+_LOGIN_TIMEOUT_S = 600  # up to 300s for the token, then a few two-factor code prompts
+
+
+def _child_env(user: str = "") -> dict[str, str]:
+    env = os.environ.copy()
+    root = str(LINUX_ROOT)
+    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if user:
+        env["WORKSHORTCUTS_KEEPER_USER"] = user
+    return env
+
+
+def run_login(user: str = "") -> tuple[bool, str]:
+    """Sign in to Keeper (opens the browser, reads the token). Returns (ok, message)."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "workshortcuts.keeper_login", *(["--user", user] if user else [])],
+            cwd=str(LINUX_ROOT),
+            env=_child_env(user),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=_LOGIN_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "Keeper sign-in did not finish."
+    for line in reversed((done.stdout or "").splitlines()):
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(reply, dict) and "ok" in reply:
+            return bool(reply["ok"]), str(reply.get("error") or "")
+    return False, "Keeper sign-in did not finish."
 
 
 class KeeperWorker:
-    def __init__(self, command: list[str] | None = None) -> None:
+    def __init__(self, command: list[str] | None = None, user: str = "") -> None:
         self._command = command or [sys.executable, "-m", "workshortcuts.keeper_worker"]
+        self._user = user
+        self.on_login_required: Callable[[], None] | None = None
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
@@ -54,14 +90,11 @@ class KeeperWorker:
         if self._proc is not None and self._proc.poll() is None:
             return
         self._kill()
-        env = os.environ.copy()
-        root = str(LINUX_ROOT)
-        env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         try:
             self._proc = subprocess.Popen(
                 self._command,
-                cwd=root,
-                env=env,
+                cwd=str(LINUX_ROOT),
+                env=_child_env(self._user),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
@@ -76,6 +109,10 @@ class KeeperWorker:
         if not hello.get("ready"):
             message = str(hello.get("error") or "Keeper is not logged in. Run `keeper login` in a terminal, then try again.")
             self._kill()
+            if hello.get("login_required"):
+                if self.on_login_required is not None:
+                    self.on_login_required()
+                raise KeeperLoginRequired(message)
             raise KeeperError(message)
         log.info("Keeper session ready in %.1fs", time.monotonic() - started)
 
