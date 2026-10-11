@@ -49,14 +49,6 @@
       "template": "{{config.Emails.licensing}}"
     },
     {
-      "id": "email_cscc",
-      "trigger": ":cscc",
-      "enabled": true,
-      "type": "static",
-      "description": "CSCC distribution list",
-      "template": "{{config.Emails.cscc}}"
-    },
-    {
       "id": "hi",
       "trigger": ":hi",
       "enabled": true,

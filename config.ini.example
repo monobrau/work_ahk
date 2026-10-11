@@ -39,6 +39,23 @@ http_timeout=5000
 ; Claude live-call timeout in seconds (Linux daemon; key lives in OS keyring)
 ai_timeout=8
 
+[Keeper]
+; Keeper Commander CLI. "keeper" uses PATH, then ~/.local/bin/keeper.
+cli=keeper
+; How long to remember which records match window titles, in seconds.
+index_ttl=300
+; Used when a record has no Native App Filler sequence.
+default_macro={USERNAME}{TAB}{PASSWORD}{ENTER}
+; Pause between keystrokes, in milliseconds. ScreenConnect drops keys if this is too small.
+key_delay_ms=35
+; Extra pause after Tab or Enter so the remote Windows field can take focus.
+field_gap_ms=250
+; Stop typing if another window takes focus partway through (1 = on, 0 = off).
+focus_guard=1
+; Clear the open record and the fill panel after this many idle minutes (0 = never).
+panel_idle_minutes=5
+
+
 [Settings]
 ; Offline threshold in days
 offline_threshold=21

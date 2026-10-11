@@ -43,6 +43,9 @@ class X11Listener:
         self._reload_rules()
         store.on_reload(self._reload_rules)
 
+    def modifiers_down(self) -> bool:
+        return any(self._mods.values())
+
     def _reload_rules(self) -> None:
         self.matcher.set_triggers(self.store.trigger_map())
         self.handler.templates.set_phrase_banks(self.store.phrase_banks)

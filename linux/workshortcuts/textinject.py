@@ -10,6 +10,17 @@ from evdev import UInput, ecodes
 
 log = logging.getLogger(__name__)
 
+_MOD_KEY_CODES = (
+    ecodes.KEY_LEFTCTRL,
+    ecodes.KEY_RIGHTCTRL,
+    ecodes.KEY_LEFTALT,
+    ecodes.KEY_RIGHTALT,
+    ecodes.KEY_LEFTSHIFT,
+    ecodes.KEY_RIGHTSHIFT,
+    ecodes.KEY_LEFTMETA,
+    ecodes.KEY_RIGHTMETA,
+)
+
 # US QWERTY mapping for printable characters we care about.
 # Shifted characters use KEY_* + KEY_LEFTSHIFT.
 _SHIFT = ecodes.KEY_LEFTSHIFT
@@ -114,6 +125,16 @@ _CHAR_MAP: dict[str, tuple[int, bool]] = {
     "~": (ecodes.KEY_GRAVE, True),
 }
 
+_NAMED_KEYS = {
+    "enter": ecodes.KEY_ENTER,
+    "tab": ecodes.KEY_TAB,
+    "space": ecodes.KEY_SPACE,
+    "up": ecodes.KEY_UP,
+    "down": ecodes.KEY_DOWN,
+    "left": ecodes.KEY_LEFT,
+    "right": ecodes.KEY_RIGHT,
+}
+
 
 class TextInjector:
     def __init__(self, delay_s: float = 0.008) -> None:
@@ -150,6 +171,7 @@ class TextInjector:
         if shift:
             self._ui.write(ecodes.EV_KEY, _SHIFT, 1)
             self._ui.syn()
+            time.sleep(0.02)
         self._ui.write(ecodes.EV_KEY, code, 1)
         self._ui.syn()
         self._ui.write(ecodes.EV_KEY, code, 0)
@@ -167,6 +189,25 @@ class TextInjector:
             self._tap(ecodes.KEY_BACKSPACE)
 
     def type_text(self, text: str) -> None:
+        self._type(text, secret=False)
+
+    def type_secret(self, text: str) -> None:
+        """Type text without putting it on the clipboard or in the log."""
+        self._type(text, secret=True)
+
+    def unsupported(self, text: str) -> int:
+        """How many characters of `text` this keyboard cannot type."""
+        return sum(1 for ch in text if ch != "\r" and _CHAR_MAP.get(ch) is None)
+
+    def tap_named(self, name: str) -> None:
+        code = _NAMED_KEYS.get(name)
+        if code is None:
+            raise ValueError(f"Unknown key {name}")
+        if self._ui is None:
+            self.open()
+        self._tap(code)
+
+    def _type(self, text: str, *, secret: bool) -> None:
         if not text:
             return
         if self._ui is None:
@@ -182,7 +223,9 @@ class TextInjector:
                 continue
             code, shift = mapping
             self._tap(code, shift)
-        if unsupported:
+        if unsupported and secret:
+            log.warning("Skipped %d unsupported characters during secret inject", len(unsupported))
+        elif unsupported:
             unique = "".join(sorted(set(unsupported)))
             log.warning("Skipped unsupported characters during inject: %r", unique)
 
@@ -198,6 +241,15 @@ class TextInjector:
             self.open()
         assert self._ui is not None
         self._ui.write(ecodes.EV_KEY, code, value)
+        self._ui.syn()
+
+    def release_modifiers(self) -> None:
+        """Key-up every modifier so EVIOCGRAB cannot leave Alt/Ctrl stuck."""
+        if self._ui is None:
+            self.open()
+        assert self._ui is not None
+        for code in _MOD_KEY_CODES:
+            self._ui.write(ecodes.EV_KEY, code, 0)
         self._ui.syn()
 
     def paste_clipboard(self) -> None:

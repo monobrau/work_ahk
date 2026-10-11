@@ -14,6 +14,7 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog
+from tkinter.scrolledtext import ScrolledText
 from typing import Any, Callable
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,119 @@ def find_local_xwayland() -> tuple[str, str | None] | None:
         if xauth and not Path(xauth).exists():
             xauth = None
     return display, xauth
+
+
+def dialog_origin(
+    width: int,
+    height: int,
+    monitors: list[tuple[int, int, int, int, bool]],
+    pointer: tuple[int, int] | None,
+) -> tuple[int, int, int, int]:
+    """Place a dialog fully inside the monitor under the pointer, else the primary."""
+    mon: tuple[int, int, int, int, bool] | None = None
+    if pointer is not None:
+        px, py = pointer
+        for candidate in monitors:
+            ox, oy, sw, sh, _primary = candidate
+            if ox <= px < ox + sw and oy <= py < oy + sh:
+                mon = candidate
+                break
+    if mon is None:
+        mon = next((candidate for candidate in monitors if candidate[4]), None)
+    if mon is None and monitors:
+        mon = monitors[0]
+    if mon is None:
+        return 80, 80, width, height
+    ox, oy, sw, sh, _primary = mon
+    width = min(width, max(200, sw - 80))
+    height = min(height, max(120, sh - 80))
+    x = ox + max(0, (sw - width) // 2)
+    y = oy + max(0, (sh - height) // 2)
+    x = min(x, ox + sw - width)
+    y = min(y, oy + sh - height)
+    return x, y, width, height
+
+
+def _xrandr_monitors(display: str | None, xauthority: str | None) -> list[tuple[int, int, int, int, bool]]:
+    import subprocess
+
+    env = os.environ.copy()
+    if display:
+        env["DISPLAY"] = display
+    if xauthority:
+        env["XAUTHORITY"] = xauthority
+    try:
+        text = subprocess.check_output(["xrandr", "--query"], text=True, timeout=2, env=env)
+    except Exception:
+        log.debug("Could not read monitor layout", exc_info=True)
+        return []
+    found: list[tuple[int, int, int, int, bool]] = []
+    for line in text.splitlines():
+        if " connected " not in line:
+            continue
+        primary = " primary " in f" {line} "
+        for part in line.split():
+            if "x" not in part or "+" not in part:
+                continue
+            try:
+                wh, xs, ys = part.split("+", 2)
+                w_text, h_text = wh.split("x", 1)
+                found.append((int(xs), int(ys), int(w_text), int(h_text), primary))
+            except ValueError:
+                continue
+            break
+    return found
+
+
+def _pointer_xy(display: str | None, xauthority: str | None) -> tuple[int, int] | None:
+    old_display = os.environ.get("DISPLAY")
+    old_auth = os.environ.get("XAUTHORITY")
+    try:
+        if display:
+            os.environ["DISPLAY"] = display
+        if xauthority:
+            os.environ["XAUTHORITY"] = xauthority
+        from Xlib import display as Xdisplay
+
+        dpy = Xdisplay.Display()
+        try:
+            pointer = dpy.screen().root.query_pointer()
+            return int(pointer.root_x), int(pointer.root_y)
+        finally:
+            dpy.close()
+    except Exception:
+        log.debug("Could not read pointer position", exc_info=True)
+        return None
+    finally:
+        if old_display is None:
+            os.environ.pop("DISPLAY", None)
+        else:
+            os.environ["DISPLAY"] = old_display
+        if old_auth is None:
+            os.environ.pop("XAUTHORITY", None)
+        else:
+            os.environ["XAUTHORITY"] = old_auth
+
+
+def _place_on_active_monitor(win: tk.Toplevel, display: str | None, xauthority: str | None) -> None:
+    """Center a dialog on the monitor under the pointer so it is not left off-screen."""
+    win.update_idletasks()
+    width = max(win.winfo_reqwidth(), 480)
+    height = max(win.winfo_reqheight(), 160)
+    origin = dialog_origin(
+        width,
+        height,
+        _xrandr_monitors(display, xauthority),
+        _pointer_xy(display, xauthority),
+    )
+    x, y, width, height = origin
+    win.geometry(f"{width}x{height}+{x}+{y}")
+    try:
+        win.attributes("-topmost", True)
+    except tk.TclError:
+        pass
+    win.lift()
+    log.info("Dialog %r placed at %sx%s+%s+%s", win.title(), width, height, x, y)
 
 
 def _wire_dialog_keys(
@@ -101,6 +215,11 @@ class DialogBridge:
         self._root: tk.Tk | None = None
         self._started = threading.Event()
         self._start_error: BaseException | None = None
+        self._keeper_panel: tk.Toplevel | None = None
+        self._keeper_panel_ids: set[int] = set()
+        self._keeper_panel_open = False
+        self._keeper_panel_geometry: str | None = None
+        self._keeper_totp_after: str | None = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -199,7 +318,37 @@ class DialogBridge:
     def input_box(self, title: str, prompt: str, initial: str = "") -> str | None:
         def _do() -> str | None:
             assert self._root is not None
-            return simpledialog.askstring(title, prompt, initialvalue=initial, parent=self._root)
+            win = tk.Toplevel(self._root)
+            win.title(title)
+            win.attributes("-topmost", True)
+            result: dict[str, str | None] = {"value": None}
+            tk.Label(win, text=prompt, wraplength=420, justify="left").pack(
+                anchor="w", padx=10, pady=(10, 4)
+            )
+            entry = tk.Entry(win, width=50)
+            if initial:
+                entry.insert(0, initial)
+                entry.selection_range(0, "end")
+            entry.pack(fill="x", padx=10, pady=(0, 4))
+
+            def submit() -> None:
+                result["value"] = entry.get()
+                win.destroy()
+
+            def cancel() -> None:
+                win.destroy()
+
+            buttons = tk.Frame(win)
+            buttons.pack(pady=10)
+            tk.Button(buttons, text="OK", command=submit, width=12).pack(side="left", padx=6)
+            tk.Button(buttons, text="Cancel", command=cancel, width=12).pack(side="left", padx=6)
+            win.protocol("WM_DELETE_WINDOW", cancel)
+            _wire_dialog_keys(win, submit, cancel)
+            entry.focus_set()
+            _place_on_active_monitor(win, self.display, self.xauthority)
+            win.focus_force()
+            win.wait_window()
+            return result["value"]
 
         return self.call(_do)
 
@@ -395,3 +544,290 @@ class DialogBridge:
             return result
 
         return self.call(_do)
+
+    def choose(self, title: str, prompt: str, options: list[tuple[str, str]]) -> str | None:
+        """Return the id of the chosen option, or None if cancelled."""
+        if not options:
+            return None
+
+        def _do() -> str | None:
+            assert self._root is not None
+            win = tk.Toplevel(self._root)
+            win.title(title)
+            win.attributes("-topmost", True)
+            result: dict[str, str | None] = {"id": None}
+            tk.Label(win, text=prompt, wraplength=420, justify="left").pack(
+                anchor="w", padx=10, pady=(10, 4)
+            )
+            frame = tk.Frame(win)
+            frame.pack(fill="both", expand=True, padx=10)
+            scroll = tk.Scrollbar(frame)
+            scroll.pack(side="right", fill="y")
+            box = tk.Listbox(
+                frame, height=min(12, len(options)), width=64, yscrollcommand=scroll.set
+            )
+            for _option_id, label in options:
+                box.insert("end", label)
+            box.pack(side="left", fill="both", expand=True)
+            scroll.config(command=box.yview)
+            box.selection_set(0)
+            box.activate(0)
+
+            def submit() -> None:
+                selected = box.curselection()
+                if not selected:
+                    return
+                result["id"] = options[selected[0]][0]
+                win.destroy()
+
+            def cancel() -> None:
+                win.destroy()
+
+            buttons = tk.Frame(win)
+            buttons.pack(pady=10)
+            tk.Button(buttons, text="OK", command=submit, width=12).pack(side="left", padx=6)
+            tk.Button(buttons, text="Cancel", command=cancel, width=12).pack(side="left", padx=6)
+            box.bind("<Double-Button-1>", lambda _event: submit())
+            win.protocol("WM_DELETE_WINDOW", cancel)
+            _wire_dialog_keys(win, submit, cancel)
+            box.focus_set()
+            _place_on_active_monitor(win, self.display, self.xauthority)
+            win.focus_force()
+            win.wait_window()
+            return result["id"]
+
+        return self.call(_do)
+
+    def keeper_panel_is_open(self) -> bool:
+        return self._keeper_panel_open
+
+    def keeper_panel_window_ids(self) -> set[int]:
+        return set(self._keeper_panel_ids)
+
+    def show_keeper_panel(
+        self,
+        *,
+        title: str,
+        login: str,
+        password: str,
+        notes: str,
+        totp: Callable[[], str],
+        on_fill: Callable[[str], None],
+    ) -> None:
+        """Show the always-on-top Keeper Fill panel. Returns as soon as it is visible."""
+
+        def _do() -> None:
+            assert self._root is not None
+            win = self._keeper_panel
+            if win is None or not _widget_exists(win):
+                win = self._build_keeper_panel(on_fill)
+                self._keeper_panel = win
+            self._fill_keeper_panel(win, title, login, password, notes, totp)
+            try:
+                win.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            win.deiconify()
+            win.lift()
+            self._remember_panel_ids(win)
+            self._keeper_panel_open = True
+
+        self.call(_do)
+
+    def _build_keeper_panel(self, on_fill: Callable[[str], None]) -> tk.Toplevel:
+        assert self._root is not None
+        win = tk.Toplevel(self._root)
+        win.title("Keeper Fill")
+        win.configure(bg="#1f1f1f")
+        win.attributes("-topmost", True)
+        win.minsize(420, 360)
+        win.grid_columnconfigure(0, weight=1)
+
+        heading = tk.Label(
+            win,
+            text="",
+            bg="#1f1f1f",
+            fg="#f2f2f2",
+            font=("sans-serif", 12, "bold"),
+            anchor="w",
+            wraplength=400,
+            justify="left",
+        )
+        heading.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        win._keeper_heading = heading  # type: ignore[attr-defined]
+
+        login = _keeper_row(win, 1, "Login", on_fill, "username")
+        password = _keeper_row(win, 2, "Password", on_fill, "password", secret=True)
+        token = _keeper_row(win, 3, "Two-factor code", on_fill, "totp")
+        win._keeper_login = login  # type: ignore[attr-defined]
+        win._keeper_password = password  # type: ignore[attr-defined]
+        win._keeper_token = token  # type: ignore[attr-defined]
+
+        tk.Label(win, text="Notes", bg="#1f1f1f", fg="#c8c8c8", anchor="w").grid(
+            row=4, column=0, sticky="w", padx=12, pady=(8, 0)
+        )
+        notes = ScrolledText(
+            win,
+            height=6,
+            wrap="word",
+            bg="#2a2a2a",
+            fg="#f2f2f2",
+            insertbackground="#f2f2f2",
+            relief="flat",
+            font=("sans-serif", 10),
+        )
+        notes.grid(row=5, column=0, sticky="nsew", padx=12, pady=(2, 4))
+        win.grid_rowconfigure(5, weight=1)
+        win._keeper_notes = notes  # type: ignore[attr-defined]
+
+        tk.Button(
+            win,
+            text="Fill login and password",
+            command=lambda: on_fill("macro"),
+        ).grid(row=6, column=0, sticky="ew", padx=12, pady=(6, 2))
+        tk.Label(
+            win,
+            text="Ctrl+Alt+Shift+  L login    P password    T token    M both",
+            bg="#1f1f1f",
+            fg="#9a9a9a",
+            font=("sans-serif", 8),
+            anchor="w",
+        ).grid(row=7, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+        def remember_geometry(_event: tk.Event | None = None) -> None:
+            if win.winfo_exists():
+                self._keeper_panel_geometry = win.geometry()
+
+        win.bind("<Configure>", remember_geometry)
+
+        def closed() -> None:
+            if self._keeper_totp_after and self._root is not None:
+                try:
+                    self._root.after_cancel(self._keeper_totp_after)
+                except tk.TclError:
+                    pass
+            self._keeper_totp_after = None
+            self._keeper_panel_ids = set()
+            self._keeper_panel_open = False
+            self._keeper_panel = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", closed)
+        if self._keeper_panel_geometry:
+            win.geometry(self._keeper_panel_geometry)
+        else:
+            _place_on_active_monitor(win, self.display, self.xauthority)
+        return win
+
+    def _fill_keeper_panel(
+        self,
+        win: tk.Toplevel,
+        title: str,
+        login: str,
+        password: str,
+        notes: str,
+        totp: Callable[[], str],
+    ) -> None:
+        win._keeper_heading.configure(text=title or "Keeper")  # type: ignore[attr-defined]
+        _set_entry(win._keeper_login, login)  # type: ignore[attr-defined]
+        _set_entry(win._keeper_password, password, secret=True)  # type: ignore[attr-defined]
+        _set_entry(win._keeper_token, _safe_totp(totp))  # type: ignore[attr-defined]
+        box: ScrolledText = win._keeper_notes  # type: ignore[attr-defined]
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.insert("1.0", notes or "No notes")
+        box.configure(state="disabled")
+        if self._keeper_totp_after and self._root is not None:
+            try:
+                self._root.after_cancel(self._keeper_totp_after)
+            except tk.TclError:
+                pass
+        self._schedule_totp(win, totp)
+
+    def _schedule_totp(self, win: tk.Toplevel, totp: Callable[[], str]) -> None:
+        assert self._root is not None
+
+        def tick() -> None:
+            if not _widget_exists(win):
+                return
+            _set_entry(win._keeper_token, _safe_totp(totp))  # type: ignore[attr-defined]
+            self._keeper_totp_after = self._root.after(1000, tick)  # type: ignore[union-attr]
+
+        self._keeper_totp_after = self._root.after(1000, tick)
+
+    def _remember_panel_ids(self, win: tk.Toplevel) -> None:
+        from .windowtitle import x_related_ids
+
+        try:
+            xid = int(win.winfo_id())
+        except tk.TclError:
+            self._keeper_panel_ids = set()
+            return
+        self._keeper_panel_ids = x_related_ids(self.display, xid)
+
+
+def _widget_exists(widget: tk.Misc) -> bool:
+    try:
+        return bool(widget.winfo_exists())
+    except tk.TclError:
+        return False
+
+
+def _safe_totp(totp: Callable[[], str]) -> str:
+    try:
+        return totp() or "—"
+    except Exception:
+        return "—"
+
+
+def _set_entry(entry: tk.Entry, value: str, secret: bool = False) -> None:
+    entry.configure(state="normal")
+    entry.delete(0, "end")
+    entry.insert(0, value)
+    if secret:
+        entry.configure(show="*")
+        show = getattr(entry, "_show_button", None)
+        if show is not None:
+            show.configure(text="Show")
+    entry.configure(state="readonly")
+
+
+def _keeper_row(
+    win: tk.Toplevel,
+    row: int,
+    label: str,
+    on_fill: Callable[[str], None],
+    which: str,
+    secret: bool = False,
+) -> tk.Entry:
+    frame = tk.Frame(win, bg="#1f1f1f")
+    frame.grid(row=row, column=0, sticky="ew", padx=12, pady=3)
+    frame.grid_columnconfigure(1, weight=1)
+    tk.Label(frame, text=label, bg="#1f1f1f", fg="#c8c8c8", width=16, anchor="w").grid(
+        row=0, column=0, sticky="w"
+    )
+    entry = tk.Entry(
+        frame,
+        bg="#2a2a2a",
+        fg="#f2f2f2",
+        readonlybackground="#2a2a2a",
+        relief="flat",
+        font=("sans-serif", 10),
+    )
+    entry.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+    column = 2
+    if secret:
+        entry.configure(show="*")
+
+        def toggle() -> None:
+            hidden = bool(entry.cget("show"))
+            entry.configure(state="normal", show="" if hidden else "*")
+            entry.configure(state="readonly")
+            show_button.configure(text="Hide" if hidden else "Show")
+
+        show_button = tk.Button(frame, text="Show", command=toggle, width=6)
+        show_button.grid(row=0, column=2, padx=(0, 4))
+        entry._show_button = show_button  # type: ignore[attr-defined]
+        column = 3
+    tk.Button(frame, text="Fill", command=lambda: on_fill(which), width=6).grid(row=0, column=column)
+    return entry

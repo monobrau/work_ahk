@@ -92,6 +92,38 @@ Almost every hotstring trigger **includes a leading colon**. Examples:
 
 The GUI trigger field is the literal string you must type.
 
+## Keeper Fill
+
+Desktop fill for the Keeper vault, modeled on KeeperFill for Apps on Windows. It uses the `keeper` CLI session you already have (`keeper login`). Passwords are typed into the focused window and are not copied to the clipboard or written to disk.
+
+On a Keeper record, add a **Native App Filler** field: application title (comma-separated, matched against the window title or program name) and an auto-type sequence. Screen-text / OCR matching from the Windows app is not implemented.
+
+| Hotkey | Action |
+| --- | --- |
+| `Ctrl+Alt+Shift+K` | Search the vault and open the always-on-top fill panel. |
+| `Ctrl+Alt+Shift+M` | Open the fill panel for the matching record. With the panel already open, type the login and password. |
+| `Ctrl+Alt+Shift+L` | Type the login from the open panel. |
+| `Ctrl+Alt+Shift+P` | Type the password. |
+| `Ctrl+Alt+Shift+T` | Type the current two-factor code. |
+
+A gold shield **Keeper Fill** icon sits in the system tray. Click it to show the fill panel (or search if no record is open); right-click for search, the panel, and settings. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) that the daemon starts and talks to over a pipe. The panel is an X11 window on the local XWayland display so KWin keeps it on top without it taking keyboard focus from the app you are filling. If PySide6 is missing or the window exits, the older Tk popup is used instead, which is also what the xrdp session uses.
+
+Search results are grouped by client folder (the top-level shared folder), then sub folder, then title, and each result shows its folder path. Folder names are searchable too, so `contoso firewall` matches records filed under that client.
+
+In the fill panel, **History** lists the earlier login, password, and token sets for the open record, with the date, who saved it, and what changed. Click one to switch the panel to it; the fill buttons and the `L`/`P`/`T`/`M` hotkeys then type those values, and the panel says which version is showing. The title, notes, and macros stay from the current record, and the vault is never changed. Pick **Current** to switch back. History is in the Qt panel only, not the Tk fallback.
+
+These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so the focused app also sees the keys. Plain `Ctrl+Shift+P/T/U/K/M` collide with browsers, Cursor, and Konsole. Change them in the GUI **Hotkeys** tab if needed.
+
+Click the username or password field first, including inside a ScreenConnect session. Fills are typed as separate keystrokes so the ScreenConnect client can forward them to the Windows server. They are not pasted. The client on this machine is the Java ScreenConnect app, so those keystrokes are sent with X11 key events into that window, with a short pause between characters and a longer pause after Tab and Enter. Optional `[Keeper]` settings (`key_delay_ms`, `field_gap_ms`, `focus_guard`, `panel_idle_minutes`) live in `config.ini`.
+
+Safety checks while typing:
+
+- **Focus guard.** The focused window is checked every few characters and between steps. If another window takes focus, typing stops and a notification says so, so a password does not land in a chat window. A `{DELAY:x}` step in a macro counts as the place a macro waits for its next window, so focus may change there. Turn it off with `focus_guard=0`.
+- **No partial passwords.** If a value has a character this keyboard path cannot type (for example `é` or `€`), nothing is typed and a notification gives the count, not the characters. Use the panel's Show button for that value.
+- **Idle clear.** After `panel_idle_minutes` (default 5) without opening, filling, or switching a record, the open record is dropped, the panel's fields are emptied, and the panel hides. Use the search hotkey to open one again. This covers the Qt panel; the Tk fallback panel is not cleared.
+
+Keeper Commander has to already be logged in (`keeper login`). If the account uses SSO, finish that login in a terminal before using the hotkeys. The daemon does not prompt for the master password or an SSO token.
+
 ## Claude AI
 
 1. Open the GUI → **AI / Claude**

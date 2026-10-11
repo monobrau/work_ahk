@@ -10,10 +10,14 @@ from typing import Callable, Iterable
 from evdev import InputDevice, categorize, ecodes, list_devices
 
 from .handlers import RuleHandler
+from .kwinwatch import tracker
 from .matcher import HotstringMatcher
 from .rulestore import RuleStore
 
 log = logging.getLogger(__name__)
+
+# Lower-cased KWin resource classes of remote-desktop clients.
+_REMOTE_CLIENT_CLASSES = frozenset({"org.remmina.remmina", "remmina"})
 
 _MOD_NAMES = frozenset({"ctrl", "alt", "shift", "meta"})
 _MOD_CODES = frozenset({
@@ -26,6 +30,13 @@ _MOD_CODES = frozenset({
     ecodes.KEY_LEFTMETA,
     ecodes.KEY_RIGHTMETA,
 })
+_ALL_MOD_CODES = tuple(sorted(_MOD_CODES))
+_MOD_REPLAY = {
+    "ctrl": ecodes.KEY_LEFTCTRL,
+    "alt": ecodes.KEY_LEFTALT,
+    "shift": ecodes.KEY_LEFTSHIFT,
+    "meta": ecodes.KEY_LEFTMETA,
+}
 
 
 def hotkey_modifier_sets(combos: Iterable[str]) -> set[frozenset[str]]:
@@ -116,6 +127,10 @@ class EvdevListener:
         self._grabbed: dict[str, InputDevice] = {}
         self._consumed: set[int] = set()
         self._hotkey_mod_sets: set[frozenset[str]] = set()
+        # EVIOCGRAB hides physical key-ups from the compositor (per-device
+        # state). A uinput key-up cannot unstick Alt/Ctrl on the K70, so
+        # grab is off unless tests opt in.
+        self._grab_hotkey_chords = False
         self._reload_rules()
         store.on_reload(self._reload_rules)
 
@@ -132,6 +147,9 @@ class EvdevListener:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def modifiers_down(self) -> bool:
+        return any(self._mods.values())
 
     def run_forever(self) -> None:
         asyncio.run(self._async_main())
@@ -234,6 +252,7 @@ class EvdevListener:
             except OSError:
                 pass
             self._grabbed.pop(path, None)
+        self._release_compositor_mods()
 
     async def _read_device(self, dev: InputDevice) -> None:
         try:
@@ -256,6 +275,8 @@ class EvdevListener:
 
     def _sync_grab(self, dev: InputDevice) -> None:
         """Grab while a hotkey modifier chord is held so the final key is ours."""
+        if not self._grab_hotkey_chords:
+            return
         want = self._held_mods() in self._hotkey_mod_sets
         path = getattr(dev, "path", "") or ""
         grabbed = path in self._grabbed
@@ -263,6 +284,10 @@ class EvdevListener:
             try:
                 dev.grab()
                 self._grabbed[path] = dev
+                # Compositor already saw the modifier downs. Grab swallows the
+                # matching ups, which leaves Alt/Ctrl held and turns W/R into
+                # Alt+W / Alt+R (or eats them). Release leftovers immediately.
+                self._release_compositor_mods()
                 log.debug("Grabbed %s (mods=%s)", path, "+".join(sorted(self._held_mods())) or "none")
             except OSError as exc:
                 log.warning("Could not grab %s: %s", path, exc)
@@ -273,13 +298,44 @@ class EvdevListener:
                 pass
             self._grabbed.pop(path, None)
             self._consumed.clear()
+            self._release_compositor_mods()
+            self._restore_compositor_mods()
             log.debug("Ungrabbed %s", path)
+
+    def _release_compositor_mods(self) -> None:
+        inj = getattr(self.handler, "injector", None)
+        release = getattr(inj, "release_modifiers", None)
+        if callable(release):
+            release()
+            return
+        emit = getattr(inj, "emit_key", None)
+        if callable(emit):
+            for code in _ALL_MOD_CODES:
+                emit(code, 0)
+
+    def _restore_compositor_mods(self) -> None:
+        """Re-press modifiers still physically held after ungrab."""
+        emit = getattr(getattr(self.handler, "injector", None), "emit_key", None)
+        if not callable(emit):
+            return
+        for name, code in _MOD_REPLAY.items():
+            if self._mods.get(name):
+                emit(code, 1)
 
     def _replay_key(self, code: int, value: int) -> None:
         inj = getattr(self.handler, "injector", None)
         emit = getattr(inj, "emit_key", None)
         if callable(emit):
             emit(code, value)
+
+    def _replay_if_grabbed(self, code: int, value: int, grabbed: bool) -> None:
+        if not grabbed or code in _MOD_CODES:
+            return
+        if code in self._consumed:
+            if value == 0:
+                self._consumed.discard(code)
+            return
+        self._replay_key(code, value)
 
     def _on_key(self, event, dev: InputDevice | None = None) -> None:
         key_event = categorize(event)
@@ -311,7 +367,18 @@ class EvdevListener:
 
         grabbed = bool(dev is not None and getattr(dev, "path", "") in self._grabbed)
 
+        if _remote_client_focused():
+            # The remote machine runs its own AHK with the same hotstrings and
+            # hotkeys; expanding here too would double-fire.
+            self._buffer = ""
+            self._pending = None
+            self._replay_if_grabbed(code, event.value, grabbed)
+            return
+
         if self._handling:
+            # Still replay grabbed keys; skipping this is what ate W/R while a
+            # prompt was up or a previous hotkey had not finished.
+            self._replay_if_grabbed(code, event.value, grabbed)
             return
 
         if self._pending is not None:
@@ -320,6 +387,8 @@ class EvdevListener:
                 self._pending = None
                 log.info("Hotstring fire %r -> %s", trigger, rid)
                 self._dispatch(lambda t=trigger, r=rid: self.handler.handle_hotstring(r, t))
+                return
+            self._replay_if_grabbed(code, event.value, grabbed)
             return
 
         # Hotkeys fire on key-down when modifiers present.
@@ -336,12 +405,7 @@ class EvdevListener:
 
         # Physical key was exclusive to us; replay chords that are not ours
         # (e.g. Ctrl+Shift+T new tab) so the focused app still sees them.
-        if grabbed and code not in _MOD_CODES:
-            if code in self._consumed:
-                if up:
-                    self._consumed.discard(code)
-            else:
-                self._replay_key(code, event.value)
+        self._replay_if_grabbed(code, event.value, grabbed)
 
         if not down and event.value != 2:
             return
@@ -408,6 +472,12 @@ class EvdevListener:
                 self._buffer = ""
 
         threading.Thread(target=run, name="rule-handler", daemon=True).start()
+
+
+def _remote_client_focused() -> bool:
+    """True when a remote-desktop client (Remmina) has focus. Fails open."""
+    info = tracker.current()
+    return bool(info and info.resource_class.casefold() in _REMOTE_CLIENT_CLASSES)
 
 
 def _keycode_name(code: int) -> str:

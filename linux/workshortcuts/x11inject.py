@@ -12,6 +12,16 @@ from Xlib.ext import xtest
 
 log = logging.getLogger(__name__)
 
+_NAMED_KEYSYMS = {
+    "enter": "Return",
+    "tab": "Tab",
+    "space": "space",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+}
+
 
 def _owned_x_displays() -> list[tuple[int, str]]:
     x11 = Path("/tmp/.X11-unix")
@@ -102,6 +112,7 @@ class X11Injector:
 
     def __init__(self, dialogs) -> None:
         self.dialogs = dialogs
+        self.delay_s = 0.008
         self._dpy: display.Display | None = None
         self._display_name: str | None = None
 
@@ -152,7 +163,8 @@ class X11Injector:
         dpy.sync()
         xtest.fake_input(dpy, X.KeyRelease, keycode)
         dpy.sync()
-        time.sleep(0.008)
+        if self.delay_s:
+            time.sleep(self.delay_s)
 
     def backspace(self, count: int) -> None:
         kc = self._keycode("BackSpace")
@@ -179,3 +191,72 @@ class X11Injector:
     def type_text(self, text: str) -> None:
         # Prefer paste for reliability; keep for API parity.
         self.paste_text(text)
+
+    def type_secret(self, text: str) -> None:
+        """Type text with XTest so secrets are not left on the clipboard."""
+        skipped = 0
+        for char in text:
+            if char == "\r":
+                continue
+            if char == "\n":
+                self.tap_named("enter")
+                continue
+            if char == "\t":
+                self.tap_named("tab")
+                continue
+            if not self._type_char(char):
+                skipped += 1
+        if skipped:
+            log.warning("Skipped %d unsupported characters during secret inject", skipped)
+
+    def unsupported(self, text: str) -> int:
+        """How many characters of `text` this display's keymap cannot type."""
+        return sum(1 for ch in text if ch not in "\r\n\t" and self._resolve(ch) is None)
+
+    def tap_named(self, name: str) -> None:
+        keysym_name = _NAMED_KEYSYMS.get(name)
+        if not keysym_name:
+            raise ValueError(f"Unknown key {name}")
+        self._tap(self._keycode(keysym_name))
+
+    def release_modifiers(self) -> None:
+        if self._dpy is None:
+            return
+        dpy = self._dpy
+        for name in ("Control_L", "Control_R", "Shift_L", "Shift_R", "Alt_L", "Alt_R", "Super_L", "Super_R"):
+            try:
+                code = self._keycode(name)
+            except Exception:
+                continue
+            xtest.fake_input(dpy, X.KeyRelease, code)
+        dpy.sync()
+
+    def _resolve(self, char: str) -> tuple[int, bool] | None:
+        """(keycode, needs_shift) for a character on this keymap, or None when it cannot be typed."""
+        dpy = self._ensure()
+        keysym = ord(char)
+        keycode = dpy.keysym_to_keycode(keysym)
+        if not keycode:
+            return None
+        if dpy.keycode_to_keysym(keycode, 0) == keysym:
+            return keycode, False
+        if dpy.keycode_to_keysym(keycode, 1) == keysym:
+            return keycode, True
+        return None
+
+    def _type_char(self, char: str) -> bool:
+        resolved = self._resolve(char)
+        if resolved is None:
+            return False
+        dpy = self._ensure()
+        keycode, use_shift = resolved
+        if use_shift:
+            shift = self._keycode("Shift_L")
+            xtest.fake_input(dpy, X.KeyPress, shift)
+            dpy.sync()
+            time.sleep(0.02)
+        self._tap(keycode)
+        if use_shift:
+            xtest.fake_input(dpy, X.KeyRelease, shift)
+            dpy.sync()
+        return True
