@@ -45,8 +45,6 @@ cli=keeper
 python=pyw -3
 ; How long to remember which records match window titles, in seconds.
 index_ttl=300
-; Used when a record has no Native App Filler sequence.
-default_macro={USERNAME}{TAB}{PASSWORD}{ENTER}
 ; Pause between keystrokes, in milliseconds. ScreenConnect drops keys if this is too small.
 key_delay_ms=35
 ; Extra pause after Tab or Enter so the remote Windows field can take focus.

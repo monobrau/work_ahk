@@ -12,12 +12,10 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from .keeperfill import (
-    DEFAULT_MACRO,
     FillerEntry,
     SearchDoc,
     Step,
     VaultRecord,
-    compile_macro,
     match_fillers,
     matches_all_terms,
 )
@@ -442,23 +440,6 @@ class KeeperService:
         self._touch()
         return record
 
-    def _play(self, handler: Any, record: VaultRecord, sequence: str) -> None:
-        try:
-            steps = compile_macro(sequence, record)
-        except Exception:
-            log.exception("Could not compile a keystroke macro for %s", record.title)
-            handler.dialogs.message("Keeper", f"Could not read the keystroke sequence for {record.title}.", "error")
-            return
-        self._touch()
-        try:
-            typed = self._emit_steps(handler, steps)
-        except Exception:
-            log.exception("Keeper autotype failed for %s", record.title)
-            handler.dialogs.message("Keeper", f"Could not type into the focused window for {record.title}.", "error")
-            return
-        if typed:
-            _notify("Keeper", f"Filled {record.title}")
-
     def _emit_steps(self, handler: Any, steps: list[Step]) -> bool:
         """Type keystrokes. ScreenConnect's Java client only forwards real keys, not a paste.
 
@@ -586,9 +567,6 @@ class KeeperService:
 
     def _vault(self) -> KeeperVault:
         return KeeperVault(self._config.get("Keeper", "cli", "keeper"), worker=self._worker)
-
-    def _default_macro(self) -> str:
-        return self._config.get("Keeper", "default_macro", DEFAULT_MACRO) or DEFAULT_MACRO
 
     def _x_display(self, handler: Any) -> str | None:
         if getattr(handler, "session", "") == "x11":

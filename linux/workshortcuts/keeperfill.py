@@ -1,4 +1,4 @@
-"""Keeper Native App Filler parsing and keystroke macros.
+"""Keeper Native App Filler parsing and window matching.
 
 Secrets stay on the record object. ``VaultRecord.__repr__`` omits them, and
 callers must not log field values.
@@ -13,20 +13,6 @@ import re
 import time
 import urllib.parse
 from dataclasses import dataclass
-
-DEFAULT_MACRO = "{USERNAME}{TAB}{PASSWORD}{ENTER}"
-_MAX_DELAY_S = 30.0
-_TOKEN = re.compile(r"\{([^{}]+)\}")
-
-_KEYS = {
-    "ENTER": "enter",
-    "TAB": "tab",
-    "SPACE": "space",
-    "UP": "up",
-    "DOWN": "down",
-    "LEFT": "left",
-    "RIGHT": "right",
-}
 
 
 @dataclass(frozen=True)
@@ -340,80 +326,6 @@ def match_fillers(window: WindowInfo, entries: list[FillerEntry]) -> list[Filler
         return []
     top = max(score for score, _entry in scored)
     return [entry for score, entry in scored if score == top]
-
-
-def macro_for(record: VaultRecord, window: WindowInfo, default: str) -> str:
-    matched = [
-        filler.macro_sequence
-        for filler in record.fillers
-        if filler.macro_sequence
-        and any(pattern_matches(window, pattern) for pattern in split_titles(filler.application_title))
-    ]
-    if matched:
-        return matched[0]
-    sequences = [filler.macro_sequence for filler in record.fillers if filler.macro_sequence]
-    if len(sequences) == 1:
-        return sequences[0]
-    return default or DEFAULT_MACRO
-
-
-def _delay_seconds(raw: str) -> float | None:
-    try:
-        seconds = float(raw.strip())
-    except ValueError:
-        return None
-    if seconds < 0:
-        return None
-    return min(seconds, _MAX_DELAY_S)
-
-
-def compile_macro(sequence: str, record: VaultRecord) -> list[Step]:
-    steps: list[Step] = []
-    pos = 0
-    for match in _TOKEN.finditer(sequence or ""):
-        if match.start() > pos:
-            steps.append(Step("text", sequence[pos : match.start()]))
-        body = match.group(1).strip()
-        name, sep, arg = body.partition(":")
-        key = name.strip().upper()
-        if sep and key == "DELAY":
-            seconds = _delay_seconds(arg)
-            if seconds is None:
-                steps.append(Step("text", match.group(0)))
-            else:
-                steps.append(Step("delay", seconds=seconds))
-        elif sep and key == "TEXT":
-            steps.append(Step("text", arg))
-        elif sep and key == "FIELD":
-            steps.append(Step("text", record.field(arg)))
-        elif not sep and key in _KEYS:
-            steps.append(Step("key", _KEYS[key]))
-        elif not sep and key == "USERNAME":
-            steps.append(Step("text", record.login))
-        elif not sep and key == "PASSWORD":
-            steps.append(Step("text", record.password))
-        elif not sep and key == "TOTP":
-            steps.append(Step("text", record.current_totp()))
-        elif not sep and key == "URL":
-            steps.append(Step("text", record.url))
-        else:
-            steps.append(Step("text", match.group(0)))
-        pos = match.end()
-    if sequence and pos < len(sequence):
-        steps.append(Step("text", sequence[pos:]))
-    return _coalesce(steps)
-
-
-def _coalesce(steps: list[Step]) -> list[Step]:
-    merged: list[Step] = []
-    for step in steps:
-        if step.kind == "text" and not step.text:
-            continue
-        if merged and step.kind == "text" and merged[-1].kind == "text":
-            merged[-1] = Step("text", merged[-1].text + step.text)
-            continue
-        merged.append(step)
-    return merged
 
 
 def entry_from_row(row: dict) -> FillerEntry:

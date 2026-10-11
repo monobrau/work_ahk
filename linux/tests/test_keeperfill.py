@@ -1,7 +1,5 @@
 from workshortcuts.keeperfill import (
-    VaultRecord,
     WindowInfo,
-    compile_macro,
     filler_index_rows,
     match_fillers,
     matches_all_terms,
@@ -56,28 +54,6 @@ def test_parse_record_and_hide_secrets():
     assert "hunter2-test" not in text
     assert "ada" not in text
     assert "lobby code" not in text
-
-
-def test_macro_tokens():
-    record = parse_record(RECORD)
-    record.totp = ""
-    steps = compile_macro("{USERNAME}{TAB}{PASSWORD}{DELAY:2}{TEXT:ok}{FIELD:Account ID}{ENTER}", record)
-    assert [(step.kind, step.text, step.seconds) for step in steps] == [
-        ("text", "ada", 0.0),
-        ("key", "tab", 0.0),
-        ("text", "hunter2-test", 0.0),
-        ("delay", "", 2.0),
-        ("text", "ok42", 0.0),
-        ("key", "enter", 0.0),
-    ]
-
-
-def test_delay_is_capped_and_unknown_token_stays_literal():
-    record = VaultRecord("u", "t", "", "", "", "", {}, [])
-    steps = compile_macro("{DELAY:90}{NOPE}", record)
-    assert steps[0].kind == "delay"
-    assert steps[0].seconds == 30.0
-    assert steps[1].text == "{NOPE}"
 
 
 def test_title_match_picks_longest():
