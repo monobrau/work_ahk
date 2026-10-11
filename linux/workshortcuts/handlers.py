@@ -332,6 +332,11 @@ class RuleHandler:
         if keeper is not None:
             keeper.fill_field(self, "totp")
 
+    def _hk_keeper_toggle_panel(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.toggle_panel(self)
+
     def _hk_show_help(self) -> None:
         lines = ["WORK SHORTCUTS — SHORTCUT REFERENCE", ""]
         lines.append("HOTKEYS:")

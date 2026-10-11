@@ -10,6 +10,7 @@
 ;   Ctrl+Alt+Shift+L  type the login          (from the open panel)
 ;   Ctrl+Alt+Shift+P  type the password
 ;   Ctrl+Alt+Shift+T  type the two-factor code
+;   Ctrl+Alt+Shift+H  hide or show the fill panel (the record stays open)
 ;
 ; Needs Python 3 and: pip install keepercommander keepersdk PySide6
 ; The Keeper Fill Setup window (tray menu) installs these and signs in; it opens
@@ -168,7 +169,7 @@ class KeeperSetup {
             this.Ctl["email"].Value := state.email
 
         if this.WaitingForSignIn && !state.signedIn
-            this.Mark("signin", false, "", "Signing in... follow the browser and your phone")
+            this.Mark("signin", false, "", "Signing in (see browser and phone)")
         else
             this.Mark("signin", state.signedIn, "Signed in", "Not signed in")
         this.Ctl["signinBtn"].Enabled := packagesOk && state.email != "" && !state.signedIn && !this.WaitingForSignIn
@@ -252,3 +253,4 @@ KeeperFill.Init()
 ^!+l::KeeperFill.Command("username")
 ^!+p::KeeperFill.Command("password")
 ^!+t::KeeperFill.Command("totp")
+^!+h::KeeperFill.Command("toggle")

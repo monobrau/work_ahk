@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 
 ICON = Path(__file__).resolve().parent.parent / "data" / "icons" / "keeper-fill.svg"
 SETTINGS_URL = "http://127.0.0.1:17865/"
-HOTKEY_HINT = "Ctrl+Alt+Shift +   L login    P password    T token"
+HOTKEY_HINT = "Ctrl+Alt+Shift +   L login    P password    T token    H hide/show"
 _EDIT_FIELD_NAMES = {
     "title": "title",
     "notes": "notes",
@@ -289,9 +289,14 @@ class PanelWindow(QWidget):
         self._edit_button.setFocusPolicy(Qt.NoFocus)
         self._edit_button.setToolTip("Change this record in your vault. Keeper keeps the old version in its history")
         self._edit_button.clicked.connect(self.begin_edit)
+        hide_button = QPushButton("Hide")
+        hide_button.setFocusPolicy(Qt.NoFocus)
+        hide_button.setToolTip("Hide the panel and keep the record open. Ctrl+Alt+Shift+H shows it again")
+        hide_button.clicked.connect(self.hide)
         history_row.addWidget(self._revision_note, 1)
         history_row.addWidget(self._edit_button)
         history_row.addWidget(self._history_button)
+        history_row.addWidget(hide_button)
         layout.addLayout(history_row)
         self._history = QListWidget()
         self._history.setFocusPolicy(Qt.NoFocus)
@@ -729,6 +734,14 @@ class KeeperApp:
         else:
             self.show_search()
 
+    def toggle_panel(self) -> None:
+        """Hide whichever Keeper window is showing, or bring the panel (or search) back."""
+        if self.panel.isVisible() or self.search.isVisible():
+            self.panel.hide()
+            self.search.hide()
+        else:
+            self.show_panel()
+
     def show_record(self, record: dict[str, Any]) -> None:
         if self.panel.editing:
             self.panel.warn("Finish or cancel the edit before opening another record")
@@ -773,6 +786,8 @@ class KeeperApp:
             self.show_record(payload["record"])
         elif cmd == "panel":
             self.show_panel()
+        elif cmd == "toggle":
+            self.toggle_panel()
         elif cmd == "clear":
             self.panel.clear_record()
         elif cmd == "notice":

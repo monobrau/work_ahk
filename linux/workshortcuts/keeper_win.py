@@ -7,7 +7,7 @@ daemon over a named pipe. Typing happens inside the daemon, so passwords never p
 AutoHotkey.
 
 Commands: ``search`` (Ctrl+Alt+Shift+K), ``open`` (M), ``username`` (L), ``password`` (P),
-``totp`` (T), and ``login`` (from the setup window).
+``totp`` (T), ``toggle`` (H, hide or show the panel), and ``login`` (from the setup window).
 
 The pipe is protected by a random key stored in the user's profile, so only this user's
 processes can send commands.
@@ -26,7 +26,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("workshortcuts.keeper_win")
 
-COMMANDS = ("search", "open", "username", "password", "totp", "login")
+COMMANDS = ("search", "open", "username", "password", "totp", "toggle", "login")
 _REPLY_TIMEOUT_S = 10
 
 
@@ -77,6 +77,7 @@ def make_dispatch(keeper: Any, handler: Any) -> Callable[[str], str]:
         "username": lambda: keeper.fill_field(handler, "username"),
         "password": lambda: keeper.fill_field(handler, "password"),
         "totp": lambda: keeper.fill_field(handler, "totp"),
+        "toggle": lambda: keeper.toggle_panel(handler),
         "login": keeper.ui_login,
     }
 

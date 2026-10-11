@@ -123,6 +123,9 @@ class KeeperUI:
     def show_panel(self) -> None:
         self._send({"cmd": "panel"})
 
+    def toggle_panel(self) -> None:
+        self._send({"cmd": "toggle"})
+
     def show_setup(self) -> None:
         self._send({"cmd": "setup"})
 

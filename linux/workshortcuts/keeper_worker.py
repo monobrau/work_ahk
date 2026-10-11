@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -136,7 +137,21 @@ def handle(params: Any, request: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "error": "Unknown request"}
 
 
+def _hide_child_consoles() -> None:
+    """Commander runs icacls on its config files. This process has no console, so on Windows
+    each of those calls would flash a new console window."""
+    if sys.platform != "win32":
+        return
+    original = subprocess.Popen.__init__
+
+    def init(self: subprocess.Popen, *args: Any, creationflags: int = 0, **kwargs: Any) -> None:
+        original(self, *args, creationflags=creationflags | subprocess.CREATE_NO_WINDOW, **kwargs)
+
+    subprocess.Popen.__init__ = init  # type: ignore[method-assign]
+
+
 def main() -> int:
+    _hide_child_consoles()
     protocol = sys.stdout
     sys.stdout = sys.stderr  # Commander prints progress text; stdout is only for the protocol
 

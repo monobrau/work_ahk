@@ -285,6 +285,11 @@ class KeeperService:
         finally:
             self._busy.release()
 
+    def toggle_panel(self, handler: Any) -> None:
+        ui = self._ui(handler)
+        if ui is not None:
+            ui.toggle_panel()
+
     def _ui(self, handler: Any) -> Any:
         """The Qt window for this session, when it is running."""
         ui = getattr(handler, "keeper_ui", None)
