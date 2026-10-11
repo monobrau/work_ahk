@@ -34,7 +34,7 @@ class SearchHit:
 
 def resolve_keeper_cli(configured: str) -> str:
     name = (configured or "keeper").strip() or "keeper"
-    if os.path.isabs(name) or "/" in name:
+    if os.path.isabs(name) or "/" in name or "\\" in name:
         return name
     found = shutil.which(name)
     if found:
@@ -42,7 +42,27 @@ def resolve_keeper_cli(configured: str) -> str:
     local = Path.home() / ".local" / "bin" / name
     if local.is_file():
         return str(local)
+    for candidate in _windows_keeper_scripts(name):
+        if candidate.is_file():
+            return str(candidate)
     return name
+
+
+def _windows_keeper_scripts(name: str):
+    """pip --user and the py launcher put keeper.exe outside PATH on Windows."""
+    if os.name != "nt":
+        return
+    import sys
+
+    names = (f"{name}.exe", f"{name}.cmd", name)
+    roots = [
+        Path(sys.executable).resolve().parent / "Scripts",
+        Path(os.environ.get("APPDATA", "")) / "Python" / f"Python{sys.version_info.major}{sys.version_info.minor}" / "Scripts",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / f"Python{sys.version_info.major}{sys.version_info.minor}" / "Scripts",
+    ]
+    for root in roots:
+        for filename in names:
+            yield root / filename
 
 
 def parse_search_output(text: str) -> list[SearchHit]:
@@ -231,6 +251,7 @@ class KeeperVault:
                 timeout=timeout,
                 stdin=subprocess.DEVNULL,
                 check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except FileNotFoundError as exc:
             raise KeeperError(f"Keeper CLI not found ({self.cli}). Install Keeper Commander.") from exc

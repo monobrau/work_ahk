@@ -20,7 +20,7 @@ from keepersdk.authentication.login_auth import (
 )
 
 from workshortcuts import keeperservice
-from workshortcuts.keeper_login import SignIn, fix_push_shutdown, looks_like_sso_token, save_session
+from workshortcuts.keeper_login import SignIn, fix_push_shutdown, looks_like_sso_token, prepare_sdk_config, save_session
 from workshortcuts.keeperservice import KeeperService
 from workshortcuts.keeperworker import KeeperWorker
 from workshortcuts.keepervault import KeeperError, KeeperLoginRequired
@@ -124,6 +124,7 @@ def _flow(login, clipboard=("",), codes=(), timeout_s=10, push_wait_s=10):
     )
     flow.opened = opened
     flow.notices = notices
+    flow.clock = clock
     return flow
 
 
@@ -144,13 +145,12 @@ def test_opens_the_link_then_hands_over_the_token_once_it_is_copied():
     assert step.tokens == [TOKEN] and flow.blocked is None
 
 
-def test_clipboard_that_was_already_there_is_not_taken():
+def test_token_already_on_the_clipboard_is_tried_first():
     login = _Login()
     step = login.login_step = _Sso(login, _Connected())
     flow = _flow(login, clipboard=[TOKEN], timeout_s=3)
-    assert flow.run() is False
-    assert step.tokens == []
-    assert "Copy login token" in flow.blocked
+    assert flow.run() is True
+    assert step.tokens == [TOKEN]
 
 
 def test_other_clipboard_text_is_ignored_until_a_token_appears():
@@ -170,15 +170,55 @@ def test_token_keeper_rejects_is_not_retried_until_the_clipboard_changes():
     assert step.tokens == [TOKEN, other]
 
 
-def test_steps_that_need_typing_stop_the_sign_in_and_say_what_is_needed():
-    for step, text in (
-        (_Approval(), "device approval"),
-        (_Password(), "master password"),
-        (_DataKey(), "device approval"),
-    ):
-        flow = _flow(_Login(step))
-        assert flow.run() is False
-        assert text in flow.blocked and "keeper login" in flow.blocked
+def test_master_password_stops_the_sign_in_and_says_what_is_needed():
+    flow = _flow(_Login(_Password()))
+    assert flow.run() is False
+    assert "master password" in flow.blocked and "keeper login" in flow.blocked
+
+
+class _DeviceApproval(_Approval):
+    """Like the SDK: every resume() is a new login, so a new step object until approved."""
+
+    def __init__(self, login, then, approved_at, log):
+        self.login, self.then, self.approved_at, self.log = login, then, approved_at, log
+
+    def send_push(self, channel):
+        self.log.append(("push", channel.name))
+
+    def resume(self):
+        self.log.append(("resume", self.login.clock.t))
+        approved = self.approved_at is not None and self.login.clock.t >= self.approved_at
+        self.login.login_step = self.then if approved else _DeviceApproval(self.login, self.then, self.approved_at, self.log)
+
+
+def _approval_flow(approved_at, timeout_s=400, push_wait_s=180):
+    login = _Login()
+    log = []
+    login.login_step = _DeviceApproval(login, _Connected(), approved_at, log)
+    flow = _flow(login, timeout_s=timeout_s, push_wait_s=push_wait_s)
+    login.clock = flow.clock
+    return flow, log
+
+
+def test_device_approval_pushes_once_and_checks_back_until_approved():
+    flow, log = _approval_flow(approved_at=40)
+    assert flow.run() is True
+    assert [e for e in log if e[0] == "push"] == [("push", "KeeperPush")]
+    assert len([e for e in log if e[0] == "resume"]) == 3  # at 15, 30 and 45 seconds
+    assert flow.notices == ["Keeper sign-in"]
+
+
+def test_device_approval_sends_the_email_link_once_after_a_minute():
+    flow, log = _approval_flow(approved_at=100)
+    assert flow.run() is True
+    assert [e for e in log if e[0] == "push"] == [("push", "KeeperPush"), ("push", "Email")]
+
+
+def test_device_approval_that_never_comes_times_out_with_what_to_do():
+    flow, log = _approval_flow(approved_at=None, push_wait_s=120)
+    assert flow.run() is False
+    assert "device approval" in flow.blocked
+    assert len([e for e in log if e[0] == "push"]) == 2  # one push, one email, no repeats
 
 
 def test_keeper_errors_are_reported():
@@ -329,6 +369,27 @@ def test_save_session_replaces_only_the_session_values_in_commanders_config():
         assert stat.S_IMODE(os.stat(commander).st_mode) == 0o600
 
 
+def test_sdk_config_starts_from_commanders_file_session_and_is_kept_after_that():
+    with tempfile.TemporaryDirectory() as folder:
+        commander = os.path.join(folder, "config.json")
+        with open(commander, "w") as fp:
+            json.dump({"user": "me@example.com", "device_token": "DEV", "config_storage": "file"}, fp)
+        sdk = prepare_sdk_config(commander)
+        assert json.load(open(sdk))["device_token"] == "DEV"
+        with open(sdk, "w") as fp:
+            json.dump({"devices": ["registered on this PC"]}, fp)
+        assert prepare_sdk_config(commander) == sdk
+        assert json.load(open(sdk)) == {"devices": ["registered on this PC"]}
+
+
+def test_sdk_config_starts_empty_when_commander_keeps_the_device_in_the_keychain():
+    with tempfile.TemporaryDirectory() as folder:
+        commander = os.path.join(folder, "config.json")
+        with open(commander, "w") as fp:
+            json.dump({"config_storage": "os-keychain://abc"}, fp)
+        assert json.load(open(prepare_sdk_config(commander))) == {}
+
+
 def test_save_session_leaves_the_config_alone_when_there_is_no_session():
     with tempfile.TemporaryDirectory() as folder:
         sdk = os.path.join(folder, "sdk.json")
@@ -390,6 +451,9 @@ class _Config:
     def get_int(self, section, key, default=0):
         return default
 
+    def reload(self):
+        pass
+
 
 def _service_with_alert(clicked, login_result=(True, "")):
     """A service whose alert and login are fakes; runs the offer inline."""
@@ -400,7 +464,7 @@ def _service_with_alert(clicked, login_result=(True, "")):
         calls["alerts"] += 1
         return clicked
 
-    def login(user):
+    def login(user, on_notice=None):
         calls["logins"].append(user)
         return login_result
 

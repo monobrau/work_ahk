@@ -8,12 +8,16 @@ and nothing is typed. If there is no push method it asks for an authenticator co
 small dialog.
 
 This uses the ``keepersdk`` package, because Keeper Commander has no way to learn that a
-push was approved. The SDK works on a temporary copy of Commander's config file. Only after
-a successful sign-in is the new session (``clone_code``) written back to Commander's config,
-so a failed attempt cannot damage it and the Keeper worker can pick the session up as usual.
+push was approved. The SDK keeps its own config file next to Commander's, started from
+Commander's session. Only after a successful sign-in is the new session (``clone_code``)
+written back to Commander's config, so a failed attempt cannot damage it and the Keeper
+worker can pick the session up as usual. The sign-in then turns on persistent login for
+30 days so the daemon can reconnect without asking again.
 
-Steps that cannot be done that way (device approval, SMS, security keys, master password)
-are not automated: the sign-in stops and says what is needed.
+On a new PC Keeper asks to approve the device. That sends one Keeper push, checks back
+every few seconds, and after a minute also has Keeper email an approval link.
+SMS, security keys, and a master password are not automated: the sign-in stops
+and says what is needed.
 
 Runs as its own process, like ``keeper_worker``. The one line on stdout is JSON:
 ``{"ok": true}`` or ``{"ok": false, "error": "..."}``. Nothing secret is printed.
@@ -25,14 +29,14 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from typing import Callable
 
 from keepersdk.authentication.login_auth import (
+    DataKeyShareChannel,
+    DeviceApprovalChannel,
     LoginStepConnected,
     LoginStepDeviceApproval,
     LoginStepError,
@@ -45,11 +49,18 @@ from keepersdk.authentication.login_auth import (
     TwoFactorPushAction,
 )
 
+from .keeperworker import NOTICE_PREFIX
+
+SDK_CONFIG_NAME = "workshortcuts-sdk.json"
+
 # SSO login tokens are long base64url strings. Anything else on the clipboard is ignored.
 _TOKEN = re.compile(r"[A-Za-z0-9_\-+/=]{64,}")
 
 DEFAULT_TIMEOUT_S = 300
 _PUSH_WAIT_S = 180
+_RESUME_EVERY_S = 15
+_EMAIL_AFTER_S = 60  # device approval: send the email link too if the push has not been approved
+_LOGOUT_TIMER_MIN = 30 * 24 * 60
 _CODE_PROMPT_TIMEOUT_S = 120
 _MAX_CODE_TRIES = 3
 
@@ -99,6 +110,7 @@ class SignIn:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         push_wait_s: float = _PUSH_WAIT_S,
         poll_s: float = 0.5,
+        resume_every_s: float = _RESUME_EVERY_S,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -110,6 +122,8 @@ class SignIn:
         self._timeout_s = timeout_s
         self._push_wait_s = push_wait_s
         self._poll_s = poll_s
+        self._resume_every_s = resume_every_s
+        self._approvals: dict[str, dict] = {}
         self._sleep = sleep
         self._now = now
         self._push_failed: set = set()
@@ -133,8 +147,10 @@ class SignIn:
                 self._sso_token(step, deadline)
             elif isinstance(step, LoginStepTwoFactor):
                 self._two_factor(step)
-            elif isinstance(step, LoginStepDeviceApproval) or isinstance(step, LoginStepSsoDataKey):
-                self._stop("device approval")
+            elif isinstance(step, LoginStepDeviceApproval):
+                self._device_approval(step)
+            elif isinstance(step, LoginStepSsoDataKey):
+                self._sso_data_key(step)
             elif isinstance(step, LoginStepPassword):
                 self._stop("a master password")
             else:
@@ -148,20 +164,23 @@ class SignIn:
         self.blocked = f"Keeper needs {what}. Run `keeper login` in a terminal to finish."
 
     def _sso_token(self, step, deadline: float) -> None:
-        # A token already on the clipboard is from before this sign-in, so only a change counts.
-        seen = self._read_clipboard()
+        # A token already copied (this attempt or the previous one) is tried first.
+        # If Keeper rejects it, wait until the clipboard changes to a new one.
+        seen = ""
         if not self._opened:
             self._opened = True
             self._open_url(step.sso_login_url)
         while self._now() < deadline:
             text = self._read_clipboard()
             if text != seen and looks_like_sso_token(text):
+                print("Submitting the Keeper login token from the clipboard", file=sys.stderr, flush=True)
                 try:
                     step.set_sso_token(text.strip())
                     return
                 except Exception as exc:
                     # Something token-shaped that Keeper does not accept; wait for another copy.
                     self._code_error = f" ({_reason(exc)})"
+                    print(f"Keeper rejected the login token ({_reason(exc)})", file=sys.stderr, flush=True)
                     seen = text
             self._sleep(self._poll_s)
         self.blocked = "Timed out waiting for the login token. Click \"Copy login token\" on the SSO page."
@@ -216,12 +235,69 @@ class SignIn:
         return False
 
     def _wait_for_push(self, step) -> None:
+        self._wait_for_step(step, "Timed out waiting for the push approval on your phone.")
+
+    def _device_approval(self, step) -> None:
+        self._approve(
+            "device",
+            step,
+            push=lambda: step.send_push(DeviceApprovalChannel.KeeperPush),
+            email=lambda: step.send_push(DeviceApprovalChannel.Email),
+        )
+
+    def _sso_data_key(self, step) -> None:
+        self._approve("data_key", step, push=lambda: step.request_data_key(DataKeyShareChannel.KeeperPush))
+
+    def _approve(self, kind: str, step, push: Callable[[], None], email: Callable[[], None] | None = None) -> None:
+        """Ask for approval once, then check back every few seconds until it is given.
+
+        Checking back is ``resume()``, the same as pressing Enter in Keeper Commander. Each
+        check gives the step a new object, so the push and the email are tracked by kind and
+        sent once per sign-in. The approval belongs to this device, which is kept between
+        attempts, so an approval that lands after a timeout still counts next time.
+        """
+        state = self._approvals.get(kind)
+        if state is None:
+            state = self._approvals[kind] = {
+                "until": self._now() + self._push_wait_s,
+                "email_at": self._now() + _EMAIL_AFTER_S,
+            }
+            try:
+                push()
+                self._notify("Keeper sign-in", "Approve this device in the Keeper app on your phone.")
+            except Exception as exc:
+                print(f"Could not send the Keeper approval push ({_reason(exc)})", file=sys.stderr, flush=True)
+                if email is None:
+                    self.blocked = f"Keeper needs device approval and could not send a push ({_reason(exc)})."
+                    return
+                state["email_at"] = self._now()
+        if email is not None and not state.get("emailed") and self._now() >= state["email_at"]:
+            state["emailed"] = True
+            try:
+                email()
+                self._notify("Keeper sign-in", "Keeper emailed you a link to approve this device. Click it, then wait here.")
+            except Exception as exc:
+                print(f"Could not send the device approval email ({_reason(exc)})", file=sys.stderr, flush=True)
+        if self._now() >= state["until"]:
+            self.blocked = "Timed out waiting for device approval. Approve it in the Keeper app or the email, then sign in again."
+            return
+        check_at = self._now() + self._resume_every_s
+        while self._now() < check_at:
+            if self._login.login_step is not step:
+                return  # approved, and the SDK moved on by itself
+            self._sleep(self._poll_s)
+        try:
+            step.resume()
+        except Exception as exc:
+            print(f"Device approval is not finished yet ({_reason(exc)})", file=sys.stderr, flush=True)
+
+    def _wait_for_step(self, step, timeout_message: str) -> None:
         deadline = self._now() + self._push_wait_s
         while self._now() < deadline:
             if self._login.login_step is not step:
                 return  # the approval arrived and the SDK moved on
             self._sleep(self._poll_s)
-        self.blocked = "Timed out waiting for the push approval on your phone."
+        self.blocked = timeout_message
 
 
 def remember_approval(step, channel) -> None:
@@ -251,7 +327,8 @@ def open_in_browser(url: str) -> None:
 
 def notify(title: str, body: str) -> None:
     if sys.platform == "win32":
-        print(f"{title}: {body}", file=sys.stderr, flush=True)  # the daemon's tray icon tells the user
+        # The daemon reads this line while the sign-in runs and shows it from its tray icon.
+        print(f"{NOTICE_PREFIX}{title}\t{body}", file=sys.stderr, flush=True)
         return
     subprocess.Popen(
         ["notify-send", "--app-name=Work Shortcuts", title, body],
@@ -346,13 +423,26 @@ def commander_config_path() -> str:
 
     Commander is not imported here: it and keepersdk define the same protobuf files and
     cannot be loaded into one process.
+
+    Order matches keepercommander.utils.get_default_path: KEEPER_CONFIG_FILE, ./config.json,
+    an existing ~/.keeper directory, then the platform data dir (on Windows,
+    %LOCALAPPDATA%\\.keeper).
     """
     path = os.environ.get("KEEPER_CONFIG_FILE")
     if path:
         return path
     if os.path.isfile("config.json"):
         return os.path.abspath("config.json")
-    return os.path.join(os.path.expanduser("~"), ".keeper", "config.json")
+    legacy_dir = os.path.join(os.path.expanduser("~"), ".keeper")
+    if os.path.isdir(legacy_dir):
+        return os.path.join(legacy_dir, "config.json")
+    try:
+        import platformdirs
+
+        base = platformdirs.user_data_dir()
+    except Exception:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, ".keeper", "config.json")
 
 
 def read_config(path: str) -> dict:
@@ -362,6 +452,42 @@ def read_config(path: str) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def prepare_sdk_config(config_path: str) -> str:
+    """The SDK's own config file, next to Commander's. Started from Commander's session once.
+
+    It is kept between attempts: a new PC registers its device here, and the device
+    approval the user gives belongs to that device, so it must not be thrown away when an
+    attempt times out.
+    """
+    sdk_config = os.path.join(os.path.dirname(config_path), SDK_CONFIG_NAME)
+    if not os.path.isfile(sdk_config):
+        seed = read_config(config_path) if os.path.isfile(config_path) else {}
+        if seed.get("config_storage", "file") != "file":
+            seed = {}  # the device is in the OS keychain, which the SDK cannot read
+        fd = os.open(sdk_config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump(seed, fp)
+    return sdk_config
+
+
+def stay_logged_in(auth) -> None:
+    """Keep the session for 30 days without signing in again (Commander's ``this-device``
+    ``register``, ``persistent-login on`` and ``timeout 30d``). An administrator can forbid
+    this; the sign-in still counts if any of it is refused.
+    """
+    from keepersdk.authentication import keeper_auth
+
+    for what, action in (
+        ("register this device", lambda: keeper_auth.register_data_key_for_device(auth)),
+        ("turn on persistent login", lambda: keeper_auth.set_user_setting(auth, "persistent_login", "1")),
+        ("set the 30-day timeout", lambda: keeper_auth.set_user_setting(auth, "logout_timer", str(_LOGOUT_TIMER_MIN))),
+    ):
+        try:
+            action()
+        except Exception as exc:
+            print(f"Could not {what} ({_reason(exc)})", file=sys.stderr, flush=True)
 
 
 def save_session(sdk_config_path: str, config_path: str) -> bool:
@@ -383,6 +509,10 @@ def save_session(sdk_config_path: str, config_path: str) -> bool:
         return False
 
     current = read_config(config_path)
+    # Commander ignores these keys when config_storage points at the OS keychain,
+    # and that keychain session is what goes stale after a network change.
+    current.pop("encrypted_data", None)
+    current["config_storage"] = "file"
     current.update({
         "server": server,
         "user": user,
@@ -416,7 +546,6 @@ def main(argv: list[str] | None = None) -> int:
         protocol.write(json.dumps(payload, separators=(",", ":")) + "\n")
         protocol.flush()
 
-    workdir = ""
     try:
         from keepersdk.authentication import configuration, endpoint, login_auth
 
@@ -427,10 +556,8 @@ def main(argv: list[str] | None = None) -> int:
             send({"ok": False, "error": "No Keeper username is configured."})
             return 2
 
-        workdir = tempfile.mkdtemp(prefix="workshortcuts-keeper-")
-        sdk_config = os.path.join(workdir, "config.json")
-        shutil.copyfile(config_path, sdk_config)
-        os.chmod(sdk_config, 0o600)
+        os.makedirs(os.path.dirname(config_path), exist_ok=True)
+        sdk_config = prepare_sdk_config(config_path)
 
         storage = configuration.JsonConfigurationStorage(configuration.JsonFileLoader(sdk_config))
         login = login_auth.LoginAuth(endpoint.KeeperEndpoint(storage))
@@ -439,7 +566,11 @@ def main(argv: list[str] | None = None) -> int:
             login.login(user)
             ok = flow.run()
             if ok:
-                login.login_step.take_keeper_auth().close()
+                auth = login.login_step.take_keeper_auth()
+                try:
+                    stay_logged_in(auth)
+                finally:
+                    auth.close()
         finally:
             login.close()
         if not ok:
@@ -451,9 +582,6 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         send({"ok": False, "error": f"Keeper sign-in is not available ({type(exc).__name__}: {str(exc)[:80]})."})
         return 2
-    finally:
-        if workdir:
-            shutil.rmtree(workdir, ignore_errors=True)
     send({"ok": True})
     return 0
 

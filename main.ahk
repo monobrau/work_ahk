@@ -23,6 +23,7 @@
 ;   - email_shortcuts.ahk: Email addresses and responses
 ;   - ticket_responses.ahk: Ticket automation and generators
 ;   - system_tools.ahk: System commands and hotkeys
+;   - subnet_calc.ahk: CIDR / IP+mask calculator (Ctrl+Alt+S)
 ;
 ; =============================================================================
 
@@ -54,6 +55,7 @@ try {
     #Include lib/email_shortcuts.ahk
     #Include lib/ticket_responses.ahk
     #Include lib/system_tools.ahk
+    #Include lib/subnet_calc.ahk
     #Include lib/keeper_fill.ahk
 
     ; Startup complete
@@ -76,6 +78,7 @@ A_TrayMenu.Add()
 A_TrayMenu.Add("Open Config File", (*) => EditConfig())
 A_TrayMenu.Add("Open Script Folder", (*) => Run(A_ScriptDir))
 A_TrayMenu.Add("View README", (*) => ViewReadme())
+A_TrayMenu.Add("Keeper Fill Setup", (*) => KeeperSetup.Show())
 A_TrayMenu.Add()
 A_TrayMenu.Add("Reload Script", (*) => Reload())
 A_TrayMenu.Add("Exit", (*) => ExitApp())
@@ -151,6 +154,7 @@ ViewReadme() {
     Ctrl+Shift+I ........ IP address lookup (AbuseIPDB)
     Ctrl+Shift+` ........ CVE vulnerability search
     Ctrl+Alt+E .......... Connect to Exchange Online (PowerShell)
+    Ctrl+Alt+S .......... Subnet calculator (CIDR or IP + mask)
     Ctrl+Alt+Shift+G .... Open General folder
     Ctrl+Alt+Shift+A .... Open AutoHotkey folder
 
@@ -162,6 +166,7 @@ ViewReadme() {
     ::alt ............... Personal Knospe.org email
     ::sup ............... Support email
     ::lic ............... Licensing email
+    ::cscc .............. CSCC distribution list
 
     QUICK RESPONSES:
     ─────────────────────────────────────────────────────────────

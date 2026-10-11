@@ -2,7 +2,7 @@
 Type=Application
 Name=Work Shortcuts
 Comment=Configure hotstrings, hotkeys, and AI
-Exec=sh -c "systemctl --user start workshortcuts-gui.service; xdg-open http://127.0.0.1:8765/"
+Exec=sh -c "systemctl --user start workshortcuts-gui.service; xdg-open http://127.0.0.1:17865/"
 Icon=preferences-desktop-keyboard
 Terminal=false
 Categories=Settings;Utility;

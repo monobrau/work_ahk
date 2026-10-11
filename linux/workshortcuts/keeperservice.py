@@ -19,6 +19,7 @@ from .keeperfill import (
     match_fillers,
     matches_all_terms,
 )
+from .config import keeper_email
 from .keeperworker import KeeperWorker, run_login
 from .keepervault import KeeperError, KeeperVault, SearchHit
 from .kwinwatch import tracker
@@ -57,8 +58,8 @@ class KeeperService:
         self._refreshing = False
         self._active: VaultRecord | None = None
         self._target_xid = 0
-        # Commander's saved login wins; the main email is only used when it has none.
-        self._login_user = config.get("Emails", "personal_riverrun", "")
+        # Commander's saved login wins; this email is only used when it has none.
+        self._login_user = keeper_email(config)
         self._worker = KeeperWorker(user=self._login_user)
         self._worker.on_login_required = self._on_login_required
         self._login_lock = threading.Lock()
@@ -151,7 +152,9 @@ class KeeperService:
 
     def _sign_in(self) -> None:
         log.info("Keeper sign-in started")
-        ok, message = run_login(self._login_user)
+        self._config.reload()  # the setup window may have just saved the Keeper email
+        self._login_user = keeper_email(self._config)
+        ok, message = run_login(self._login_user, on_notice=_notify)
         if not ok:
             log.warning("Keeper sign-in failed: %s", message)
             _notify("Keeper", message or "Sign-in did not finish.")
