@@ -1,0 +1,79 @@
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from workshortcuts.rulestore import RuleStore
+
+
+def _write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _store(root: Path) -> RuleStore:
+    local = root / "local"
+    return RuleStore(
+        hotstrings_path=local / "hotstrings.json",
+        hotkeys_path=local / "hotkeys.json",
+        phrase_banks_path=local / "phrase_banks.json",
+        defaults_dir=root / "repo",
+    )
+
+
+def _defaults(root: Path, hotkeys: list[dict], banks: dict | None = None) -> None:
+    _write(root / "repo" / "hotkeys.json", {"hotkeys": hotkeys})
+    _write(root / "repo" / "hotstrings.json", {"hotstrings": [{"id": "hi", "trigger": ":hi"}]})
+    _write(root / "repo" / "phrase_banks.json", {"banks": banks or {"greet": ["Hello"]}})
+
+
+def test_a_new_machine_starts_with_the_repo_defaults_in_its_own_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "a", "combo": "ctrl+alt+a"}])
+        store = _store(root)
+        assert [r["id"] for r in store.hotkeys] == ["a"]
+        assert [r["id"] for r in store.hotstrings] == ["hi"]
+        assert store.phrase_banks == {"greet": ["Hello"]}
+        assert (root / "local" / "hotkeys.json").exists()
+
+
+def test_edits_go_to_this_machine_and_leave_the_repo_files_alone():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "a", "combo": "ctrl+alt+a"}])
+        repo_before = (root / "repo" / "hotkeys.json").read_text(encoding="utf-8")
+        store = _store(root)
+        store.upsert_hotkey({"id": "a", "combo": "ctrl+alt+z"})
+        store.delete_hotstring("hi")
+        assert (root / "repo" / "hotkeys.json").read_text(encoding="utf-8") == repo_before
+        again = _store(root)
+        assert again.get_hotkey("a")["combo"] == "ctrl+alt+z"
+        assert again.hotstrings == []
+
+
+def test_entries_added_to_the_repo_later_arrive_but_deleted_ones_stay_deleted():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "a"}, {"id": "b"}], banks={"greet": ["Hello"]})
+        store = _store(root)
+        store.delete_hotkey("b")
+        store.upsert_hotkey({"id": "a", "combo": "mine"})
+        _defaults(root, [{"id": "a", "combo": "theirs"}, {"id": "b"}, {"id": "c"}], banks={"greet": ["Hi"], "bye": ["Bye"]})
+        store.reload()
+        assert [r["id"] for r in store.hotkeys] == ["a", "c"]
+        assert store.get_hotkey("a")["combo"] == "mine"
+        assert store.phrase_banks == {"greet": ["Hello"], "bye": ["Bye"]}
+
+
+def test_a_pull_that_changes_the_defaults_is_picked_up_by_the_poller():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "a"}])
+        store = _store(root)
+        _defaults(root, [{"id": "a"}, {"id": "new"}])
+        repo_file = root / "repo" / "hotkeys.json"
+        stamp = repo_file.stat().st_mtime + 5
+        os.utime(repo_file, (stamp, stamp))
+        assert store.poll()
+        assert [r["id"] for r in store.hotkeys] == ["a", "new"]

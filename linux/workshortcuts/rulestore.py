@@ -9,9 +9,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .paths import HOTKEYS_PATH, HOTSTRINGS_PATH, PHRASE_BANKS_PATH
+from .paths import DATA_DIR, HOTKEYS_PATH, HOTSTRINGS_PATH, PHRASE_BANKS_PATH
 
 log = logging.getLogger(__name__)
+
+_FILES = (("hotstrings", "hotstrings.json"), ("hotkeys", "hotkeys.json"), ("banks", "phrase_banks.json"))
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -30,16 +32,27 @@ def _write_json(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+def _entry_ids(items: Any) -> list[str]:
+    if isinstance(items, dict):
+        return list(items)
+    return [str(r["id"]) for r in items if isinstance(r, dict) and r.get("id")]
+
+
 class RuleStore:
     def __init__(
         self,
         hotstrings_path: Path | None = None,
         hotkeys_path: Path | None = None,
         phrase_banks_path: Path | None = None,
+        defaults_dir: Path | None = DATA_DIR,
     ) -> None:
         self.hotstrings_path = hotstrings_path or HOTSTRINGS_PATH
         self.hotkeys_path = hotkeys_path or HOTKEYS_PATH
         self.phrase_banks_path = phrase_banks_path or PHRASE_BANKS_PATH
+        self.defaults_dir = defaults_dir
+        self._watched = [self.hotstrings_path, self.hotkeys_path, self.phrase_banks_path]
+        if defaults_dir is not None:
+            self._watched += [defaults_dir / name for _, name in _FILES]
         self._lock = threading.RLock()
         self.hotstrings: list[dict[str, Any]] = []
         self.hotkeys: list[dict[str, Any]] = []
@@ -51,19 +64,46 @@ class RuleStore:
     def on_reload(self, callback: Callable[[], None]) -> None:
         self._on_reload.append(callback)
 
+    def _add_new_defaults(self) -> None:
+        """Copy entries that are new in the repo's defaults into this machine's files. Each one is
+        copied once, so an entry changed or deleted on this machine is left that way."""
+        if self.defaults_dir is None:
+            return
+        seen_path = self.hotstrings_path.parent / "defaults_seen.json"
+        seen = _read_json(seen_path, {})
+        locals_by_key = {"hotstrings": self.hotstrings_path, "hotkeys": self.hotkeys_path, "banks": self.phrase_banks_path}
+        for key, name in _FILES:
+            defaults = _read_json(self.defaults_dir / name, {}).get(key)
+            if not defaults:
+                continue
+            known = set(seen.get(key, []))
+            new_ids = [entry_id for entry_id in _entry_ids(defaults) if entry_id not in known]
+            if not new_ids:
+                continue
+            local_path = locals_by_key[key]
+            items = _read_json(local_path, {}).get(key, type(defaults)())
+            present = set(_entry_ids(items))
+            for entry_id in new_ids:
+                if entry_id in present:
+                    continue
+                if isinstance(items, dict):
+                    items[entry_id] = defaults[entry_id]
+                else:
+                    items.append(next(r for r in defaults if isinstance(r, dict) and str(r.get("id")) == entry_id))
+            _write_json(local_path, {key: items})
+            seen[key] = sorted(known | set(new_ids))
+            _write_json(seen_path, seen)
+
     def reload(self) -> None:
         with self._lock:
+            self._add_new_defaults()
             hs = _read_json(self.hotstrings_path, {"hotstrings": []})
             hk = _read_json(self.hotkeys_path, {"hotkeys": []})
             pb = _read_json(self.phrase_banks_path, {"banks": {}})
             self.hotstrings = list(hs.get("hotstrings", []))
             self.hotkeys = list(hk.get("hotkeys", []))
             self.phrase_banks = dict(pb.get("banks", {}))
-            self._mtimes = {
-                self.hotstrings_path: self._mtime(self.hotstrings_path),
-                self.hotkeys_path: self._mtime(self.hotkeys_path),
-                self.phrase_banks_path: self._mtime(self.phrase_banks_path),
-            }
+            self._mtimes = {path: self._mtime(path) for path in self._watched}
         log.info(
             "Loaded %d hotstrings, %d hotkeys, %d phrase banks",
             len(self.hotstrings),
@@ -86,7 +126,7 @@ class RuleStore:
     def poll(self) -> bool:
         """Return True if files changed and were reloaded."""
         changed = False
-        for path in (self.hotstrings_path, self.hotkeys_path, self.phrase_banks_path):
+        for path in self._watched:
             if self._mtime(path) != self._mtimes.get(path, 0.0):
                 changed = True
                 break

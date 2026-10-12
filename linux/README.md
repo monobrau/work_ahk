@@ -150,9 +150,11 @@ python3 run_tests.py
 ```
 workshortcuts/   daemon package
 gui/             FastAPI app and static UI
-data/            hotstrings.json, hotkeys.json, phrase_banks.json
+data/            default hotstrings.json, hotkeys.json, phrase_banks.json
 bin/             run helpers, smoke test, systemd installer, Keeper setup
 tests/
 ```
 
 `../config.ini` (gitignored) is shared with the Windows side.
+
+Each machine keeps its own hotstrings, hotkeys, and phrase banks in `~/.config/workshortcuts/`, so GUI edits never change the repo and `git pull` stays clean. The first run copies them from `data/`. Entries added to `data/` later are copied in once after a pull; an entry you changed or deleted on this machine is left as it is.
