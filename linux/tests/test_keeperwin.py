@@ -68,7 +68,7 @@ def test_dispatch_runs_the_matching_action_and_rejects_anything_else():
 def test_every_hotkey_command_is_wired():
     keeper = mock.Mock()
     dispatch = make_dispatch(keeper, object())
-    for command in ("search", "open", "username", "password", "totp"):
+    for command in ("search", "open", "username", "password", "totp", "toggle", "ctrlaltdel"):
         assert dispatch(command) == "ok"
 
 
@@ -131,6 +131,40 @@ def test_window_matching_uses_the_app_not_our_panel():
     assert service._window(handler).caption == "Zoom"
     handler.windows.now = 10
     assert service._window(handler).caption == "Zoom"
+
+
+class _Typer:
+    delay_s = 0.0
+
+    def __init__(self):
+        self.combos = []
+
+    def release_modifiers(self):
+        pass
+
+    def tap_combo(self, names):
+        self.combos.append(names)
+
+
+def test_ctrl_alt_del_goes_to_screenconnect_as_its_ctrl_alt_home_shortcut_and_nowhere_else():
+    shown = []
+    NotifyHooks.notify = lambda title, body: shown.append(body)
+    try:
+        service = KeeperService(_Config())
+        handler = _Handler()
+        handler.injector = _Typer()
+        handler.dialogs = mock.Mock()
+        handler.windows.now = 10
+        handler.windows.infos = {10: WindowInfo(caption="Notepad", resource_name="notepad.exe")}
+        service.send_ctrl_alt_del(handler)
+        assert handler.injector.combos == []
+        assert "only sent to ScreenConnect" in shown[-1]
+        handler.windows.infos = {10: WindowInfo(caption="Contoso PC", resource_name="ScreenConnect.WindowsClient.exe")}
+        service.send_ctrl_alt_del(handler)
+        assert handler.injector.combos == [["ctrl", "alt", "home"]]
+        assert "Sent Ctrl+Alt+Del" in shown[-1]
+    finally:
+        NotifyHooks.notify = None
 
 
 def test_notifications_can_be_taken_over_by_another_platform():

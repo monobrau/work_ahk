@@ -11,6 +11,7 @@
 ;   Ctrl+Alt+Shift+P  type the password
 ;   Ctrl+Alt+Shift+T  type the two-factor code
 ;   Ctrl+Alt+Shift+H  hide or show the fill panel (the record stays open)
+;   Ctrl+Alt+Shift+D  Ctrl+Alt+Del in the focused ScreenConnect session
 ;
 ; Needs Python 3 and: pip install keepercommander keepersdk PySide6
 ; The Keeper Fill Setup window (tray menu) installs these and signs in; it opens
@@ -254,3 +255,4 @@ KeeperFill.Init()
 ^!+p::KeeperFill.Command("password")
 ^!+t::KeeperFill.Command("totp")
 ^!+h::KeeperFill.Command("toggle")
+^!+d::KeeperFill.Command("ctrlaltdel")

@@ -99,6 +99,7 @@ Sign-in details:
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
 | `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays (Qt window only) |
+| `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (sent as ScreenConnect's `Ctrl+Alt+Home`) |
 
 These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so plain `Ctrl+Shift` combinations would collide with browsers, Cursor, and Konsole. Change them in the GUI's **Hotkeys** tab.
 

@@ -97,6 +97,13 @@
       "enabled": true,
       "description": "Keeper: hide or show the fill panel",
       "action": "keeper_toggle_panel"
+    },
+    {
+      "id": "keeper_ctrl_alt_del",
+      "combo": "ctrl+alt+shift+d",
+      "enabled": true,
+      "description": "Keeper: send Ctrl+Alt+Del to the focused ScreenConnect session",
+      "action": "keeper_ctrl_alt_del"
     }
   ]
 }

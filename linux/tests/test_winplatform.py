@@ -119,6 +119,25 @@ def test_newline_and_tab_are_keys_and_named_keys_work():
     assert [vk for vk, _s, f in user32.events if not f & KEYEVENTF_KEYUP] == [VK_RETURN, VK_TAB, VK_RETURN]
 
 
+def test_a_combination_holds_the_modifiers_around_the_key_and_home_is_an_extended_key():
+    typer, user32 = _typer()
+    typer.tap_combo(["ctrl", "alt", "home"])
+    keys = [(vk, flags) for vk, _scan, flags in user32.events]
+    home = winplatform.VK_HOME
+    extended = winplatform.KEYEVENTF_EXTENDEDKEY
+    assert keys == [
+        (VK_CONTROL, 0), (winplatform.VK_MENU, 0),
+        (home, extended), (home, extended | KEYEVENTF_KEYUP),
+        (winplatform.VK_MENU, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP),
+    ]
+    try:
+        typer.tap_combo(["ctrl", "delete"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected an unknown key to be refused")
+
+
 def test_a_blocked_window_is_reported_instead_of_silently_losing_keys():
     typer, user32 = _typer()
     user32.accept = 0

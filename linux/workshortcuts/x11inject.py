@@ -20,7 +20,9 @@ _NAMED_KEYSYMS = {
     "down": "Down",
     "left": "Left",
     "right": "Right",
+    "home": "Home",
 }
+_COMBO_MODIFIERS = {"ctrl": "Control_L", "alt": "Alt_L", "shift": "Shift_L"}
 
 
 def _owned_x_displays() -> list[tuple[int, str]]:
@@ -218,6 +220,22 @@ class X11Injector:
         if not keysym_name:
             raise ValueError(f"Unknown key {name}")
         self._tap(self._keycode(keysym_name))
+
+    def tap_combo(self, names: list[str]) -> None:
+        """Hold the modifiers (``ctrl``, ``alt``, ``shift``), tap the last key, then let go."""
+        *mods, key = names
+        if key not in _NAMED_KEYSYMS or any(name not in _COMBO_MODIFIERS for name in mods):
+            raise ValueError(f"Unknown key combination {'+'.join(names)}")
+        dpy = self._ensure()
+        held = [self._keycode(_COMBO_MODIFIERS[name]) for name in mods]
+        for code in held:
+            xtest.fake_input(dpy, X.KeyPress, code)
+            dpy.sync()
+            time.sleep(0.02)
+        self._tap(self._keycode(_NAMED_KEYSYMS[key]))
+        for code in reversed(held):
+            xtest.fake_input(dpy, X.KeyRelease, code)
+        dpy.sync()
 
     def release_modifiers(self) -> None:
         if self._dpy is None:

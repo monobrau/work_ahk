@@ -337,6 +337,11 @@ class RuleHandler:
         if keeper is not None:
             keeper.toggle_panel(self)
 
+    def _hk_keeper_ctrl_alt_del(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.send_ctrl_alt_del(self)
+
     def _hk_show_help(self) -> None:
         lines = ["WORK SHORTCUTS — SHORTCUT REFERENCE", ""]
         lines.append("HOTKEYS:")

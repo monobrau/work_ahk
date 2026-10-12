@@ -133,7 +133,9 @@ _NAMED_KEYS = {
     "down": ecodes.KEY_DOWN,
     "left": ecodes.KEY_LEFT,
     "right": ecodes.KEY_RIGHT,
+    "home": ecodes.KEY_HOME,
 }
+_COMBO_MODIFIERS = {"ctrl": ecodes.KEY_LEFTCTRL, "alt": ecodes.KEY_LEFTALT, "shift": ecodes.KEY_LEFTSHIFT}
 
 
 class TextInjector:
@@ -206,6 +208,24 @@ class TextInjector:
         if self._ui is None:
             self.open()
         self._tap(code)
+
+    def tap_combo(self, names: list[str]) -> None:
+        """Hold the modifiers (``ctrl``, ``alt``, ``shift``), tap the last key, then let go."""
+        *mods, key = names
+        if key not in _NAMED_KEYS or any(name not in _COMBO_MODIFIERS for name in mods):
+            raise ValueError(f"Unknown key combination {'+'.join(names)}")
+        if self._ui is None:
+            self.open()
+        assert self._ui is not None
+        held = [_COMBO_MODIFIERS[name] for name in mods]
+        for code in held:
+            self._ui.write(ecodes.EV_KEY, code, 1)
+            self._ui.syn()
+            time.sleep(0.02)
+        self._tap(_NAMED_KEYS[key])
+        for code in reversed(held):
+            self._ui.write(ecodes.EV_KEY, code, 0)
+            self._ui.syn()
 
     def _type(self, text: str, *, secret: bool) -> None:
         if not text:

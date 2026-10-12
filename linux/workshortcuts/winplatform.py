@@ -36,6 +36,7 @@ VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_CAPITAL = 0x14
 VK_SPACE = 0x20
+VK_HOME = 0x24
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN = 0x25, 0x26, 0x27, 0x28
 VK_LWIN, VK_RWIN = 0x5B, 0x5C
 
@@ -47,9 +48,11 @@ NAMED_KEYS = {
     "up": VK_UP,
     "right": VK_RIGHT,
     "down": VK_DOWN,
+    "home": VK_HOME,
 }
-_EXTENDED = {VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN}
+_EXTENDED = {VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN}
 _MODIFIERS = (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)
+_COMBO_MODIFIERS = {"ctrl": VK_CONTROL, "alt": VK_MENU, "shift": VK_SHIFT}
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _SW_RESTORE = 9
@@ -157,6 +160,20 @@ class WinTyper:
         down, up = self._vk_down_up(vk)
         self._send(down)
         self._send(up)
+        self._sleep(self.delay_s)
+
+    def tap_combo(self, names: list[str]) -> None:
+        """Hold the modifiers (``ctrl``, ``alt``, ``shift``), tap the last key, then let go."""
+        *mods, key = names
+        if key not in NAMED_KEYS or any(name not in _COMBO_MODIFIERS for name in mods):
+            raise ValueError(f"Unknown key combination: {'+'.join(names)}")
+        held = [self._vk_down_up(_COMBO_MODIFIERS[name]) for name in mods]
+        for down, _ in held:
+            self._send(down)
+            self._sleep(self.delay_s)
+        self.tap_named(key)
+        for _, up in reversed(held):
+            self._send(up)
         self._sleep(self.delay_s)
 
     def unsupported(self, text: str) -> int:

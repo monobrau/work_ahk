@@ -50,7 +50,7 @@ class WindowInfo:
 
 @dataclass(frozen=True)
 class Step:
-    kind: str  # text, key, delay
+    kind: str  # text, key, combo ("ctrl+alt+home"), delay
     text: str = ""
     seconds: float = 0.0
 

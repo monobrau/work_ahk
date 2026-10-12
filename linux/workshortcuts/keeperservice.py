@@ -285,6 +285,26 @@ class KeeperService:
         finally:
             self._busy.release()
 
+    def send_ctrl_alt_del(self, handler: Any) -> None:
+        """Ctrl+Alt+Del for the remote computer in ScreenConnect, which maps it to Ctrl+Alt+Home.
+        A real Ctrl+Alt+Del cannot be faked, and would go to this computer anyway."""
+        if not self._busy.acquire(blocking=False):
+            return
+        try:
+            self._remember_target(handler)
+            if not is_screenconnect_client(self._window(handler)):
+                _notify("Keeper", "Ctrl+Alt+Del is only sent to ScreenConnect. Click into the session first.")
+                return
+            self._wait_clear(handler)
+            time.sleep(0.2)
+            if self._emit_steps(handler, [Step("combo", "ctrl+alt+home")]):
+                _notify("Keeper", "Sent Ctrl+Alt+Del to the ScreenConnect session")
+        except Exception:
+            log.exception("Sending Ctrl+Alt+Del failed")
+            handler.dialogs.message("Keeper", "Could not send Ctrl+Alt+Del. See the daemon log.", "error")
+        finally:
+            self._busy.release()
+
     def toggle_panel(self, handler: Any) -> None:
         ui = self._ui(handler)
         if ui is not None:
@@ -483,6 +503,8 @@ class KeeperService:
                     typer.tap_named(step.text)
                     if step.text in ("tab", "enter"):
                         time.sleep(gap)
+                elif step.kind == "combo":
+                    typer.tap_combo(step.text.split("+"))
                 else:
                     for start in range(0, len(step.text), _CHUNK):
                         if guard.moved():
