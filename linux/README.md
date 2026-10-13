@@ -8,7 +8,9 @@ Python port of the AutoHotkey Work Shortcuts tool for Wayland on Fedora / KDE Pl
 
 ## Setup
 
-Run these from the repo's `linux/` folder.
+Quickest on Fedora: from the repo, run `./linux/bin/install-fedora.sh` in a terminal. It does steps 1 to 5 in one go: packages and keyboard access (asks for sudo), Python packages, `config.ini` (asks for your name and emails), the services, and Keeper Fill setup. Then log out and back in once.
+
+To do it by hand, run these from the repo's `linux/` folder.
 
 1. Give yourself keyboard access, then log out and back in:
    ```bash

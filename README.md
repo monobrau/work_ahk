@@ -6,6 +6,10 @@ IT support automation: email and ticket text expansion, quick lookups, and Keepe
 
 Needs [AutoHotkey v2.0+](https://www.autohotkey.com/) on Windows 10/11.
 
+Quickest: double-click `install-windows.cmd` in the repo. It installs AutoHotkey and Python with winget if they are missing, installs the Python packages, asks for your name and emails to create `config.ini`, adds a Startup shortcut, and starts the script, which then opens Keeper Fill Setup. Safe to run again.
+
+To do it by hand:
+
 1. Clone this repo.
 2. Copy `config.ini.example` to `config.ini` and fill in your emails, paths, URLs, and name. `config.ini` is gitignored; never commit it.
 3. Run `main.ahk`. To start it at login, put a shortcut to it in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`.
@@ -13,7 +17,7 @@ Needs [AutoHotkey v2.0+](https://www.autohotkey.com/) on Windows 10/11.
 
 ## Install on Linux
 
-See [`linux/README.md`](linux/README.md). On Arch / Omarchy, `./linux/bin/install-omarchy.sh` does the whole install in one step.
+See [`linux/README.md`](linux/README.md). For a one-step install, run `./linux/bin/install-fedora.sh` on Fedora or `./linux/bin/install-omarchy.sh` on Arch / Omarchy.
 
 ```bash
 cd linux
