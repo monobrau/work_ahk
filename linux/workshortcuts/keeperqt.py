@@ -208,6 +208,11 @@ class SearchWindow(QWidget):
         self.raise_()
         self.activateWindow()
         self._input.setFocus()
+        if QGuiApplication.platformName() == "xcb":
+            # KWin keeps focus on the app the hotkey was pressed in unless asked the way a pager asks.
+            from .windowtitle import activate_x_window
+
+            QTimer.singleShot(50, lambda: activate_x_window(os.environ.get("DISPLAY"), int(self.winId())))
         self._check_sync()
         self._sync_poll.start()
 

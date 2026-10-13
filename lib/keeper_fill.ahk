@@ -58,7 +58,7 @@ class KeeperFill {
         }
     }
 
-    static Command(name) {
+    static Command(name, focusTitle := "") {
         code := ""
         try code := RunWait(this.Python " -m workshortcuts.keeper_win send " name, this.Folder, "Hide")
         catch as err {
@@ -68,6 +68,9 @@ class KeeperFill {
         if (code != 0) {
             this.StartDaemon()
             TrayTip("Keeper Fill was not running. It is starting now; try again in a few seconds.", "Keeper Fill", 3)
+        } else if (focusTitle != "" && WinWait(focusTitle, , 2)) {
+            ; Windows stops the background Keeper window taking focus itself; AutoHotkey just had the keypress, so it can.
+            WinActivate(focusTitle)
         }
     }
 }
@@ -250,7 +253,7 @@ class KeeperSetup {
 
 KeeperFill.Init()
 
-^!+k::KeeperFill.Command("search")
+^!+k::KeeperFill.Command("search", "Keeper Fill — search")
 ^!+m::KeeperFill.Command("open")
 ^!+l::KeeperFill.Command("username")
 ^!+p::KeeperFill.Command("password")
