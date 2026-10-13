@@ -57,6 +57,7 @@ class KeeperService:
         self._index_error_until = 0.0
         self._refreshing = False
         self._active: VaultRecord | None = None
+        self._paste_text = ""  # the panel's paste box; memory only, kept across records
         self._target_xid = 0
         # Commander's saved login wins; this email is only used when it has none.
         self._login_user = keeper_email(config)
@@ -250,33 +251,41 @@ class KeeperService:
         try:
             self._remember_target(handler)
             record = self._active
-            if record is None:
-                self._search_and_show(handler)
-                return
-            self._touch()
-            if which == "username":
-                value = record.login
-                label = "username"
-            elif which == "password":
-                value = record.password
-                label = "password"
-            elif which == "totp":
-                try:
-                    value = record.current_totp()
-                except Exception:
-                    log.warning("Could not generate a TOTP code for %s", record.title)
-                    handler.dialogs.message("Keeper", "Could not generate a two-factor code.", "warning")
+            if which == "paste":
+                value = self._paste_text
+                if not value:
+                    handler.dialogs.message("Keeper", "The paste box on the fill panel is empty.", "warning")
                     return
-                label = "two-factor code"
+                done = "Typed the paste box text"
             else:
-                return
-            if not value:
-                handler.dialogs.message("Keeper", f"{record.title} has no {label}.", "warning")
-                return
+                if record is None:
+                    self._search_and_show(handler)
+                    return
+                self._touch()
+                if which == "username":
+                    value = record.login
+                    label = "username"
+                elif which == "password":
+                    value = record.password
+                    label = "password"
+                elif which == "totp":
+                    try:
+                        value = record.current_totp()
+                    except Exception:
+                        log.warning("Could not generate a TOTP code for %s", record.title)
+                        handler.dialogs.message("Keeper", "Could not generate a two-factor code.", "warning")
+                        return
+                    label = "two-factor code"
+                else:
+                    return
+                if not value:
+                    handler.dialogs.message("Keeper", f"{record.title} has no {label}.", "warning")
+                    return
+                done = f"Filled {label} for {record.title}"
             self._wait_clear(handler)
             time.sleep(0.2)
             if self._emit_steps(handler, [Step("text", value)]):
-                _notify("Keeper", f"Filled {label} for {record.title}")
+                _notify("Keeper", done)
         except KeeperError as exc:
             handler.dialogs.message("Keeper", str(exc), "error")
         except Exception:
@@ -355,6 +364,9 @@ class KeeperService:
             return record.current_totp()
         except Exception:
             return ""
+
+    def ui_set_paste(self, text: str) -> None:
+        self._paste_text = text
 
     def ui_touch(self) -> None:
         """The window is being used (an edit is open), so the idle clock restarts."""

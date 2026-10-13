@@ -332,6 +332,11 @@ class RuleHandler:
         if keeper is not None:
             keeper.fill_field(self, "totp")
 
+    def _hk_keeper_fill_paste(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.fill_field(self, "paste")
+
     def _hk_keeper_toggle_panel(self) -> None:
         keeper = self._require_keeper()
         if keeper is not None:

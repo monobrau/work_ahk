@@ -68,7 +68,7 @@ def test_dispatch_runs_the_matching_action_and_rejects_anything_else():
 def test_every_hotkey_command_is_wired():
     keeper = mock.Mock()
     dispatch = make_dispatch(keeper, object())
-    for command in ("search", "open", "username", "password", "totp", "toggle", "ctrlaltdel"):
+    for command in ("search", "open", "username", "password", "totp", "paste", "toggle", "ctrlaltdel"):
         assert dispatch(command) == "ok"
 
 
@@ -163,6 +163,27 @@ def test_ctrl_alt_del_goes_to_screenconnect_as_its_ctrl_alt_home_shortcut_and_no
         service.send_ctrl_alt_del(handler)
         assert handler.injector.combos == [["ctrl", "alt", "home"]]
         assert "Sent Ctrl+Alt+Del" in shown[-1]
+    finally:
+        NotifyHooks.notify = None
+
+
+def test_paste_box_text_is_typed_with_or_without_an_open_record():
+    shown = []
+    NotifyHooks.notify = lambda title, body: shown.append(body)
+    try:
+        service = KeeperService(_Config())
+        handler = _Handler()
+        handler.dialogs = mock.Mock()
+        typed = []
+        service._wait_clear = lambda h: None
+        service._emit_steps = lambda h, steps: typed.append([step.text for step in steps]) or True
+        with mock.patch("workshortcuts.keeperservice.time.sleep"):
+            service.fill_field(handler, "paste")
+            assert typed == [] and "paste box" in handler.dialogs.message.call_args[0][1]
+            service.ui_set_paste(r"msiexec /i C:\Temp\agent.msi /qn")
+            service.fill_field(handler, "paste")  # no record is open
+        assert typed == [[r"msiexec /i C:\Temp\agent.msi /qn"]]
+        assert shown[-1] == "Typed the paste box text"
     finally:
         NotifyHooks.notify = None
 

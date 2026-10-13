@@ -23,7 +23,8 @@ from .paths import LINUX_ROOT
 log = logging.getLogger(__name__)
 
 _MAX_HITS = 200
-_FILL_KINDS = {"username", "password", "totp"}
+_FILL_KINDS = {"username", "password", "totp", "paste"}
+_MAX_PASTE = 4000
 _RESTARTS = 3  # crashes allowed within _RESTART_WINDOW_S before giving up
 _RESTART_WINDOW_S = 600
 
@@ -185,6 +186,9 @@ class KeeperUI:
                 return {"ok": True, "record": record_view(record)}
             if op == "touch":
                 self._service.ui_touch()
+                return {"ok": True}
+            if op == "paste_text":
+                self._service.ui_set_paste(str(request.get("text") or "")[:_MAX_PASTE])
                 return {"ok": True}
             if op == "panel":
                 self.panel_open = bool(request.get("visible"))

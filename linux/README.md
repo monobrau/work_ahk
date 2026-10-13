@@ -98,6 +98,7 @@ Sign-in details:
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
+| `Ctrl+Alt+Shift+V` | Type the text in the panel's paste box (kept across records until Keeper Fill restarts, never saved; Qt window only) |
 | `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays (Qt window only) |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (sent as ScreenConnect's `Ctrl+Alt+Home`) |
 

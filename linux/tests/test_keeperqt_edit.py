@@ -233,3 +233,37 @@ def test_toggle_brings_the_panel_back_when_everything_is_hidden():
     app, shown = _app(False, False)
     keeperqt.KeeperApp.toggle_panel(app)
     assert shown == ["panel"]
+
+
+def test_the_paste_box_stays_across_records_and_fills_with_its_own_button():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel._paste.setText("net use Z: \\\\files\\share")
+    assert bridge.ops("paste_text")[-1] == ("paste_text", {"text": "net use Z: \\\\files\\share"})
+    panel.clear_record()
+    panel.set_record({**RECORD, "uid": "Zyxwvutsrqponmlkji9876", "title": "Other"})
+    assert panel._paste.text() == "net use Z: \\\\files\\share"
+    panel._fill("paste")
+    assert bridge.ops("fill")[-1] == ("fill", {"which": "paste"})
+    assert "V paste" in keeperqt.HOTKEY_HINT and "D Ctrl+Alt+Del" in keeperqt.HOTKEY_HINT
+
+
+def test_the_search_window_shares_the_paste_box_and_fills_it():
+    if keeperqt is None:
+        return
+    app = QApplication.instance() or QApplication([])
+    bridge_class = type("_AppBridge", (_Bridge,), {"closed": mock.Mock(), "on_command": None})
+    with mock.patch.object(keeperqt, "Bridge", bridge_class), mock.patch.object(keeperqt, "QSettings", _MemorySettings):
+        keeper = keeperqt.KeeperApp(app)
+    bridge = keeper.bridge
+    keeper.search.paste.textEdited.emit("ipconfig /all")  # as if typed
+    assert keeper.panel._paste.text() == "ipconfig /all"
+    assert bridge.ops("paste_text") == [("paste_text", {"text": "ipconfig /all"})]
+    keeper.panel._paste.textEdited.emit("whoami")
+    assert keeper.search.paste.text() == "whoami"
+    keeper.search.present()  # a new search starts empty, the paste box does not
+    assert keeper.search.paste.text() == "whoami"
+    keeper.search._fill_paste()
+    assert bridge.ops("fill")[-1] == ("fill", {"which": "paste"})
+    keeper.search.hide()

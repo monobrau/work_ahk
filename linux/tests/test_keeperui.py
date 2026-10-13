@@ -28,6 +28,9 @@ class FakeService:
     def ui_fill(self, handler, which: str) -> None:
         self.filled.append(which)
 
+    def ui_set_paste(self, text: str) -> None:
+        self.paste = text
+
 
 def _ui() -> KeeperUI:
     return KeeperUI(FakeService(), object(), None, None)
@@ -67,6 +70,14 @@ def test_fill_only_accepts_known_kinds_and_panel_state_is_tracked():
     assert ui.panel_open
     assert ui.handle({"op": "totp"})["code"] == "123456"
     assert record_view(VaultRecord("u", "t", "", "", "", "JBSWY3DP", {}, []))["has_totp"] is True
+
+
+def test_the_paste_box_text_reaches_the_daemon_and_can_be_filled():
+    ui = _ui()
+    assert ui.handle({"op": "paste_text", "text": "x" * 5000}) == {"ok": True}
+    assert len(ui._service.paste) == 4000
+    assert ui.handle({"op": "fill", "which": "paste"}) == {"ok": True}
+    assert ui._service.filled == ["paste"]
 
 
 def test_toggle_asks_the_window_to_hide_or_show_the_panel():

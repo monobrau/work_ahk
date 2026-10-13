@@ -22,7 +22,7 @@ cd linux
 
 ## Keeper Fill
 
-Search a Keeper vault and type a login, password, or two-factor code into the focused window. It works on both platforms; setup and usage are in [`linux/README.md`](linux/README.md#keeper-fill). On Windows, `main.ahk` opens a setup window the first time. Hotkeys are `Ctrl+Alt+Shift` + `K` search, `M` matching record, `L` login, `P` password, `T` two-factor code, `H` hide or show the panel.
+Search a Keeper vault and type a login, password, or two-factor code into the focused window. It works on both platforms; setup and usage are in [`linux/README.md`](linux/README.md#keeper-fill). On Windows, `main.ahk` opens a setup window the first time. Hotkeys are `Ctrl+Alt+Shift` + `K` search, `M` matching record, `L` login, `P` password, `T` two-factor code, `V` the panel's paste box, `D` Ctrl+Alt+Del in ScreenConnect, `H` hide or show the panel.
 
 ## Configuration
 

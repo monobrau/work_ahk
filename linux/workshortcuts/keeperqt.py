@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 
 ICON = Path(__file__).resolve().parent.parent / "data" / "icons" / "keeper-fill.svg"
 SETTINGS_URL = "http://127.0.0.1:17865/"
-HOTKEY_HINT = "Ctrl+Alt+Shift +   L login    P password    T token    H hide/show"
+HOTKEY_HINT = "Ctrl+Alt+Shift +  L login  P password  T token  V paste  D Ctrl+Alt+Del  H hide"
 _EDIT_FIELD_NAMES = {
     "title": "title",
     "notes": "notes",
@@ -153,9 +153,19 @@ class SearchWindow(QWidget):
         layout.addWidget(self._input)
         layout.addWidget(self._list, 1)
         bottom = QHBoxLayout()
+        self.paste = QLineEdit()  # same text as the panel's paste box; KeeperApp keeps them together
+        self.paste.setPlaceholderText("Paste box, Ctrl+Alt+Shift+V")
+        self.paste.setClearButtonEnabled(True)
+        self.paste.setToolTip("Kept for every record until Keeper Fill restarts. Never saved to disk")
+        self.paste.setMinimumWidth(200)
+        paste_fill = QPushButton("Fill")
+        paste_fill.setToolTip("Type the paste box text into the app behind this window")
+        paste_fill.clicked.connect(self._fill_paste)
         new_button = QPushButton("New record…")
         new_button.setToolTip("Add a new login to your vault")
         new_button.clicked.connect(self._new_record)
+        bottom.addWidget(self.paste)
+        bottom.addWidget(paste_fill)
         bottom.addWidget(self._status, 1)
         bottom.addWidget(self._syncing)
         bottom.addWidget(new_button)
@@ -211,6 +221,13 @@ class SearchWindow(QWidget):
     def _new_record(self) -> None:
         self.hide()
         self._on_new()
+
+    def _fill_paste(self) -> None:
+        def done(reply: dict[str, Any]) -> None:
+            if not reply.get("ok"):
+                self._status.setText(str(reply.get("error") or "Fill failed"))
+
+        self._bridge.request("fill", done, which="paste")
 
     def _search(self) -> None:
         term = self._input.text().strip()
@@ -277,6 +294,7 @@ class PanelWindow(QWidget):
         self._row_labels: dict[str, QLabel] = {}
         self._fill_buttons: list[QPushButton] = []
         self._show_button: QPushButton | None = None
+        self._typing_paste = False
         self.setWindowTitle("Keeper Fill")
         self.setWindowIcon(QIcon(str(ICON)))
         self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
@@ -332,6 +350,25 @@ class PanelWindow(QWidget):
         self._token = self._row(layout, "Two-factor code", "totp")
         self._countdown = QLabel("")
         layout.addWidget(self._countdown)
+
+        paste_row = QHBoxLayout()
+        paste_name = QLabel("Paste box")
+        paste_name.setMinimumWidth(110)
+        self._paste = QLineEdit()
+        self._paste.setPlaceholderText("Type or paste text here, then Ctrl+Alt+Shift+V")
+        self._paste.setClearButtonEnabled(True)
+        self._paste.setToolTip("Kept for every record until Keeper Fill restarts. Never saved to disk")
+        self._paste.textChanged.connect(lambda text: self._bridge.request("paste_text", text=text))
+        self._paste.returnPressed.connect(self._release_focus)
+        self._paste.installEventFilter(self)
+        paste_fill = QPushButton("Fill")
+        paste_fill.setFocusPolicy(Qt.NoFocus)
+        paste_fill.clicked.connect(lambda: self._fill("paste"))
+        self._fill_buttons.append(paste_fill)
+        paste_row.addWidget(paste_name)
+        paste_row.addWidget(self._paste, 1)
+        paste_row.addWidget(paste_fill)
+        layout.addLayout(paste_row)
 
         layout.addWidget(QLabel("Notes"))
         self._notes = QPlainTextEdit()
@@ -400,6 +437,39 @@ class PanelWindow(QWidget):
         layout.addLayout(row)
         return entry
 
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if obj is self._paste and event.type() == QEvent.MouseButtonPress and not self.editing and not self._typing_paste:
+            QTimer.singleShot(0, self._take_focus)  # not while Qt is still delivering this click
+        return super().eventFilter(obj, event)
+
+    def _take_focus(self) -> None:
+        """The panel never takes focus, so the app behind keeps it. Typing in the paste box needs it."""
+        if self.editing or self._typing_paste or not self.isVisible():
+            return
+        self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, False)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, False)
+        self._typing_paste = True  # after the flag change, whose hide must not undo this
+        self.show()  # changing the window flags hides it
+        self.raise_()
+        self.activateWindow()
+        self._paste.setFocus()
+
+    def _release_focus(self) -> None:
+        if not self._typing_paste or self.editing:
+            return
+        self._typing_paste = False
+        visible = self.isVisible()
+        self._paste.clearFocus()
+        self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        if visible:
+            self.show()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        if event.type() == QEvent.ActivationChange and self._typing_paste and not self.isActiveWindow():
+            QTimer.singleShot(0, self._release_focus)  # clicked back into the app
+        super().changeEvent(event)
+
     def set_record(self, record: dict[str, Any], revision: str = "") -> None:
         self.has_record = True
         self._current_uid = str(record.get("uid") or "")
@@ -421,8 +491,10 @@ class PanelWindow(QWidget):
         self._refresh_token()
 
     def clear_record(self) -> None:
-        """Forget the record: empty every field and hide. The next open starts from search."""
+        """Forget the record: empty every field and hide. The next open starts from search.
+        The paste box is not part of the record, so it keeps its text."""
         self._end_edit()  # unsaved edits go with it, like everything else on the panel
+        self._release_focus()
         self.has_record = False
         self._record = {}
         self._current_uid = self._history_uid = ""
@@ -461,6 +533,7 @@ class PanelWindow(QWidget):
         self._enter_edit("", creating=True)
 
     def _enter_edit(self, totp: str, creating: bool) -> None:
+        self._typing_paste = False  # the edit holds focus now and gives it back when it ends
         self.editing = True
         self._creating = creating
         record = self._record
@@ -675,6 +748,8 @@ class PanelWindow(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802
         self._bridge.request("panel", visible=False)
         self._tick.stop()
+        if self._typing_paste:
+            QTimer.singleShot(0, self._release_focus)  # so it shows without focus next time
         super().hideEvent(event)
 
     def _fill(self, which: str) -> None:
@@ -704,6 +779,9 @@ class KeeperApp:
         self.bridge.closed.connect(app.quit)
         self.panel = PanelWindow(self.bridge)
         self.search = SearchWindow(self.bridge, self.show_record, self.new_record)
+        # One paste text for both windows; the panel's box is the one that tells the daemon.
+        self.search.paste.textEdited.connect(self.panel._paste.setText)
+        self.panel._paste.textEdited.connect(self.search.paste.setText)
         self._notice_token: Any = None
         self._setup_proc: subprocess.Popen | None = None
         self.tray = self._make_tray()

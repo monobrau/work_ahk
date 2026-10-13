@@ -10,6 +10,7 @@
 ;   Ctrl+Alt+Shift+L  type the login          (from the open panel)
 ;   Ctrl+Alt+Shift+P  type the password
 ;   Ctrl+Alt+Shift+T  type the two-factor code
+;   Ctrl+Alt+Shift+V  type the text in the panel's paste box
 ;   Ctrl+Alt+Shift+H  hide or show the fill panel (the record stays open)
 ;   Ctrl+Alt+Shift+D  Ctrl+Alt+Del in the focused ScreenConnect session
 ;
@@ -254,5 +255,6 @@ KeeperFill.Init()
 ^!+l::KeeperFill.Command("username")
 ^!+p::KeeperFill.Command("password")
 ^!+t::KeeperFill.Command("totp")
+^!+v::KeeperFill.Command("paste")
 ^!+h::KeeperFill.Command("toggle")
 ^!+d::KeeperFill.Command("ctrlaltdel")
