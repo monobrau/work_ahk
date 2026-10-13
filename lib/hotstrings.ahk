@@ -1,0 +1,449 @@
+; =============================================================================
+; Shared hotstrings (Windows side)
+; =============================================================================
+; The hotstrings live in JSON shared with the Linux daemon and are edited in the
+; web config GUI (tray menu > Edit Hotstrings). This file loads them, keeps them
+; up to date when the files change, and types what they render to.
+;
+; This machine's copies: %LOCALAPPDATA%\WorkShortcuts\hotstrings.json and
+; phrase_banks.json. Until they exist the repo defaults in linux\data are used.
+; `python -m workshortcuts.rulestore` (run at startup) creates them and copies in
+; entries added to the repo defaults later.
+;
+; Template tokens, as on Linux: {{greeting}} {{user_name}} {{first_name}}
+; {{random:bank}} {{config.Section.key}} {{input.field}} {{weekend_wish}}
+; {{date}} {{iso_date}} {{offline_threshold}} {{clipboard}} {{urlencode:token}}
+; Live AI (type "ai" with AI on) is Linux only; Windows types the fallback text.
+; =============================================================================
+
+class SharedHotstrings {
+    static Folder := EnvGet("LOCALAPPDATA") "\WorkShortcuts"
+    static Defaults := A_ScriptDir "\linux\data"
+    static EditorUrl := "http://127.0.0.1:17865/"
+    static Rules := Map()   ; trigger -> rule
+    static Banks := Map()
+    static Stamp := ""
+
+    static Init() {
+        this.Load()
+        try Run(KeeperFill.FindPython() " -m workshortcuts.rulestore", A_ScriptDir "\linux", "Hide")
+        SetTimer(() => this.CheckForChanges(), 2000)
+    }
+
+    static FilePath(name) => FileExist(this.Folder "\" name) ? this.Folder "\" name : this.Defaults "\" name
+
+    static CurrentStamp() {
+        stamp := ""
+        for name in ["hotstrings.json", "phrase_banks.json"] {
+            path := this.FilePath(name)
+            stamp .= path "|" (FileExist(path) ? FileGetTime(path, "M") FileGetSize(path) : "") "|"
+        }
+        return stamp
+    }
+
+    static CheckForChanges() {
+        if (this.CurrentStamp() != this.Stamp)
+            this.Load()
+    }
+
+    ; A file that is half written or broken keeps the hotstrings that were already loaded.
+    static Load() {
+        stamp := this.CurrentStamp()
+        try {
+            rules := JsonParse(FileRead(this.FilePath("hotstrings.json"), "UTF-8"))["hotstrings"]
+            banks := JsonParse(FileRead(this.FilePath("phrase_banks.json"), "UTF-8"))["banks"]
+        } catch as err {
+            if (this.Stamp != "")
+                TrayTip("Kept the hotstrings already loaded: " err.Message, "Hotstrings not reloaded", "Icon!")
+            this.Stamp := stamp
+            return
+        }
+        wanted := Map()
+        for rule in rules {
+            if !(rule is Map) || !rule.Get("enabled", true)
+                continue
+            trigger := rule.Get("trigger", "")
+            if (trigger != "")
+                wanted[trigger] := rule
+        }
+        for trigger in this.Rules
+            if !wanted.Has(trigger)
+                try Hotstring(":*:" trigger, (hk) => SharedHotstrings.Fire(hk), "Off")
+        rejected := []
+        for trigger in wanted.Clone() {
+            try Hotstring(":*:" trigger, (hk) => SharedHotstrings.Fire(hk), "On")
+            catch as err {
+                rejected.Push(trigger " (" err.Message ")")
+                wanted.Delete(trigger)
+            }
+        }
+        if rejected.Length
+            TrayTip("Not loaded: " StrJoin(rejected, ", "), "Some hotstrings were rejected", "Icon!")
+        this.Rules := wanted
+        this.Banks := banks
+        this.Stamp := stamp
+    }
+
+    static Fire(thisHotkey) {
+        trigger := RegExReplace(thisHotkey, "^:[^:]*:")
+        if !this.Rules.Has(trigger)
+            return
+        rule := this.Rules[trigger]
+        type := rule.Get("type", "static")
+        try {
+            if (type = "image") {
+                url := rule.Get("image_url", "")
+                name := rule.Get("cache_name", "")
+                SplitPath(url, &urlName)
+                PasteImageFromUrl(url, name != "" ? name : urlName, trigger)
+                return
+            }
+            if (type = "action") {
+                this.RunAction(rule.Get("action", ""))
+                return
+            }
+            inputs := this.AskInputs(rule)
+            if !IsObject(inputs)
+                return
+            template := rule.Get("template", "")
+            if (type = "ai")
+                template := rule.Get("fallback_template", "") != "" ? rule["fallback_template"] : template
+            this.Output(this.Render(template, inputs), rule.Get("output", "type"))
+        } catch as err {
+            TrayTip(err.Message, "Hotstring " trigger " failed", "Icon!")
+        }
+    }
+
+    static Output(text, mode) {
+        if (text = "")
+            return
+        if (mode = "paste") {
+            A_Clipboard := text
+            Send("^v")
+        } else if (mode = "paste_lf") {
+            PasteScScript(text)
+        } else {
+            SendText(text)
+        }
+    }
+
+    static RunAction(action) {
+        if (action = "fetch_ip") {
+            ip := FetchIP()
+            if InStr(ip, "Error:")
+                ShowToolTip(ip, Config.Settings["tooltip_long"])
+            else
+                SendText(ip)
+            return
+        }
+        throw Error("Unknown action: " action)
+    }
+
+    ; ---- Rendering (same rules as linux\workshortcuts\template.py) ----
+
+    static Render(template, inputs := Map()) {
+        out := template
+        loop 6 {  ; phrases can hold tokens of their own
+            next := this.RenderPass(out, inputs)
+            if (next == out)
+                break
+            out := next
+        }
+        while InStr(out, "`n`n`n")
+            out := StrReplace(out, "`n`n`n", "`n`n")
+        return out
+    }
+
+    static RenderPass(text, inputs) {
+        result := ""
+        pos := 1
+        while RegExMatch(text, "\{\{([^{}]+)\}\}", &m, pos) {
+            result .= SubStr(text, pos, m.Pos - pos) this.Eval(Trim(m[1]), inputs)
+            pos := m.Pos + m.Len
+        }
+        return result SubStr(text, pos)
+    }
+
+    static Eval(expr, inputs) {
+        if (SubStr(expr, 1, 10) = "urlencode:")
+            return UrlEncode(this.Eval(Trim(SubStr(expr, 11)), inputs))
+        if (SubStr(expr, 1, 7) = "config.") {
+            parts := StrSplit(expr, ".", , 3)
+            return parts.Length = 3 ? Config.Read(parts[2], parts[3], "") : ""
+        }
+        if (SubStr(expr, 1, 7) = "random:")
+            return this.RandomPhrase(Trim(SubStr(expr, 8)))
+        if (SubStr(expr, 1, 6) = "input.") {
+            key := SubStr(expr, 7)
+            return inputs.Has(key) ? inputs[key] : ""
+        }
+        switch expr, true {
+            case "greeting": return GetTimeGreeting()
+            case "weekend_wish": return (A_WDay = 6) ? this.RandomPhrase("weekend") "`n`n" : ""
+            case "date": return FormatTime(, "M/d/yyyy h:mm tt")
+            case "iso_date": return FormatTime(, "yyyy-MM-dd")
+            case "user_name": return Config.GetUserName()
+            case "first_name": return Config.GetFirstName()
+            case "offline_threshold": return Config.Settings["offline_threshold"]
+            case "clipboard": return A_Clipboard
+        }
+        return "{{" expr "}}"
+    }
+
+    static RandomPhrase(bank) {
+        phrases := this.Banks.Get(bank, "")
+        if !(phrases is Array) || !phrases.Length
+            return "[missing phrase bank: " bank "]"
+        return phrases[Random(1, phrases.Length)]
+    }
+
+    ; ---- Questions asked before typing (prompt.form or prompt.fields) ----
+
+    static AskInputs(rule) {
+        prompt := rule.Get("prompt", "")
+        if !(prompt is Map)
+            return Map()
+        form := prompt.Get("form", "")
+        if (form = "scan")
+            inputs := this.ScanForm()
+        else if (form = "schedule")
+            inputs := this.ScheduleForm()
+        else {
+            fields := prompt.Get("fields", [])
+            if !(fields is Array) || !fields.Length
+                return Map()
+            inputs := this.FieldsForm(rule.Get("description", "") != "" ? rule["description"] : rule.Get("id", ""), fields)
+        }
+        if IsObject(inputs)
+            Sleep(150)  ; let focus get back to the window the text goes to
+        return inputs
+    }
+
+    ; Shows `win` until OK (returns its values) or Cancel/Esc/close (returns "").
+    static RunForm(win, values) {
+        state := {result: ""}
+        hwnd := win.Hwnd
+        win.Add("Button", "xm w100 Default", "OK").OnEvent("Click", (*) => (state.result := values(), win.Destroy()))
+        win.Add("Button", "x+10 w100", "Cancel").OnEvent("Click", (*) => win.Destroy())
+        win.OnEvent("Close", (*) => win.Destroy())
+        win.OnEvent("Escape", (*) => win.Destroy())
+        win.Show()
+        WinWaitClose("ahk_id " hwnd)
+        return state.result
+    }
+
+    static FieldsForm(title, fields) {
+        win := Gui("+AlwaysOnTop", title)
+        win.SetFont("s10")
+        edits := Map()
+        for field in fields {
+            if !(field is Map)
+                continue
+            label := field.Get("label", "") != "" ? field["label"] : field.Get("id", "")
+            win.Add("Text", "xm w420", label)
+            edits[field.Get("id", "")] := win.Add("Edit", "xm w420" (field.Get("multiline", false) ? " r5 Multi WantReturn" : ""))
+        }
+        values() {
+            out := Map()
+            for id, edit in edits
+                out[id] := edit.Value
+            return out
+        }
+        return this.RunForm(win, values)
+    }
+
+    static ScanForm() {
+        win := Gui("+AlwaysOnTop", "Disk Scan Results")
+        win.SetFont("s10")
+        win.Add("Text", "xm", "Results of disk scans:")
+        chkdsk := win.Add("Checkbox", "xm", "Did chkdsk pass?")
+        sfc := win.Add("Checkbox", "xm", "Did sfc /scannow pass?")
+        dism := win.Add("Checkbox", "xm", "Did DISM complete successfully?")
+        values() => Map(
+            "chkdsk_status", "CHKDSK Status: " (chkdsk.Value ? "Passed" : "Failed"),
+            "sfc_status", "SFC /scannow Status: " (sfc.Value ? "Passed" : "Failed"),
+            "dism_status", "DISM Status: " (dism.Value ? "Passed" : "Failed"))
+        return this.RunForm(win, values)
+    }
+
+    static ScheduleForm() {
+        fields := [
+            ["urgency", "Urgency of this request (update ticket priority):"],
+            ["hours", "How many hours to schedule (note if unknown):"],
+            ["remote_onsite", "Remote or onsite (note if unknown):"],
+            ["engineer", "Recommended level of engineer (or specific skill set needed):"],
+            ["participants", "Note specific participants needed if appropriate:"],
+            ["confirm", "Should scheduling confirm with client or have you already confirmed? (YES/NO):"],
+            ["downtime", "Downtime involved? YES/NO. If YES, how much, and when? (note if unknown):"],
+        ]
+        win := Gui("+AlwaysOnTop", "Schedule Request Form")
+        win.SetFont("s10")
+        edits := Map()
+        for field in fields {
+            win.Add("Text", "xm w420", field[2])
+            edits[field[1]] := win.Add("Edit", "xm w420")
+        }
+        win.Add("Text", "xm w420", "To-Do:")
+        edits["todo"] := win.Add("Edit", "xm w420 r4 Multi WantReturn")
+        values() {
+            out := Map()
+            for id, edit in edits
+                out[id] := edit.Value
+            return out
+        }
+        return this.RunForm(win, values)
+    }
+
+    ; ---- Config GUI ----
+
+    static OpenEditor(*) {
+        if this.EditorRunning() {
+            Run(this.EditorUrl)
+            return
+        }
+        try Run(KeeperFill.FindPython() " gui\launch.py", A_ScriptDir "\linux", "Hide")
+        catch as err
+            MsgBox("Could not start the hotstring editor:`n" err.Message, "Edit Hotstrings", "Icon!")
+    }
+
+    static EditorRunning() {
+        try {
+            http := ComObject("WinHttp.WinHttpRequest.5.1")
+            http.SetTimeouts(500, 500, 500, 500)
+            http.Open("GET", this.EditorUrl "api/health", false)
+            http.Send()
+            return http.Status = 200
+        }
+        return false
+    }
+
+    ; [Category, Trigger, Description] rows for the shortcuts reference.
+    static CatalogRows() {
+        sorted := Map()  ; a Map enumerates in key order, so this groups by category
+        for trigger, rule in this.Rules {
+            category := rule.Get("category", "") != "" ? rule["category"] : "Other"
+            sorted[category "`t" trigger] := [category, trigger, rule.Get("description", "")]
+        }
+        rows := []
+        for _, row in sorted
+            rows.Push(row)
+        return rows
+    }
+}
+
+StrJoin(items, separator) {
+    out := ""
+    for item in items
+        out .= (A_Index > 1 ? separator : "") item
+    return out
+}
+
+; ---- Minimal JSON reader: objects -> Map, arrays -> Array, true/false -> 1/0, null -> "" ----
+
+JsonParse(text) {
+    pos := 1
+    value := _JsonValue(text, &pos)
+    _JsonSkip(text, &pos)
+    if (pos <= StrLen(text))
+        throw Error("Unexpected text after the JSON at character " pos)
+    return value
+}
+
+_JsonSkip(text, &pos) {
+    while (pos <= StrLen(text) && InStr(" `t`r`n", SubStr(text, pos, 1)))
+        pos++
+}
+
+_JsonValue(text, &pos) {
+    _JsonSkip(text, &pos)
+    ch := SubStr(text, pos, 1)
+    if (ch = "{") {
+        obj := Map()
+        pos++
+        _JsonSkip(text, &pos)
+        if (SubStr(text, pos, 1) = "}") {
+            pos++
+            return obj
+        }
+        loop {
+            _JsonSkip(text, &pos)
+            if (SubStr(text, pos, 1) != '"')
+                throw Error("Expected a key at character " pos)
+            key := _JsonString(text, &pos)
+            _JsonSkip(text, &pos)
+            if (SubStr(text, pos, 1) != ":")
+                throw Error("Expected : at character " pos)
+            pos++
+            obj[key] := _JsonValue(text, &pos)
+            _JsonSkip(text, &pos)
+            ch := SubStr(text, pos++, 1)
+            if (ch = "}")
+                return obj
+            if (ch != ",")
+                throw Error("Expected , or } at character " (pos - 1))
+        }
+    }
+    if (ch = "[") {
+        arr := []
+        pos++
+        _JsonSkip(text, &pos)
+        if (SubStr(text, pos, 1) = "]") {
+            pos++
+            return arr
+        }
+        loop {
+            arr.Push(_JsonValue(text, &pos))
+            _JsonSkip(text, &pos)
+            ch := SubStr(text, pos++, 1)
+            if (ch = "]")
+                return arr
+            if (ch != ",")
+                throw Error("Expected , or ] at character " (pos - 1))
+        }
+    }
+    if (ch = '"')
+        return _JsonString(text, &pos)
+    if RegExMatch(text, "S)\G-?\d+(\.\d+)?([eE][+-]?\d+)?", &m, pos) {
+        pos += m.Len
+        return m[0] + 0
+    }
+    for word, value in Map("true", true, "false", false, "null", "") {
+        if (SubStr(text, pos, StrLen(word)) == word) {
+            pos += StrLen(word)
+            return value
+        }
+    }
+    throw Error("Unexpected character at " pos)
+}
+
+_JsonString(text, &pos) {
+    pos++  ; opening quote
+    out := ""
+    loop {
+        quote := InStr(text, '"', true, pos)
+        slash := InStr(text, "\", true, pos)
+        if !quote
+            throw Error("Unterminated string")
+        if (!slash || quote < slash) {
+            out .= SubStr(text, pos, quote - pos)
+            pos := quote + 1
+            return out
+        }
+        out .= SubStr(text, pos, slash - pos)
+        esc := SubStr(text, slash + 1, 1)
+        pos := slash + 2
+        switch esc, true {
+            case "n": out .= "`n"
+            case "t": out .= "`t"
+            case "r": out .= "`r"
+            case "b": out .= "`b"
+            case "f": out .= "`f"
+            case "u":
+                out .= Chr(Integer("0x" SubStr(text, pos, 4)))
+                pos += 4
+            default: out .= esc  ; \" \\ \/
+        }
+    }
+}
+
+SharedHotstrings.Init()

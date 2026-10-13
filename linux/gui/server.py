@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import random
+import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +15,11 @@ from pydantic import BaseModel, Field
 
 from workshortcuts import ai as ai_mod
 from workshortcuts import conflicts
+from workshortcuts.ahkbuiltins import builtin_hotstrings
 from workshortcuts.config import Config
 from workshortcuts.paths import CONFIG_PATH
-from workshortcuts.rulestore import RuleStore
+from workshortcuts.rulestore import RuleStore, bank_references, rule_texts
+from workshortcuts.template import TemplateEngine, tidy
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -23,16 +28,61 @@ _store = RuleStore()
 _config = Config()
 
 
+_BANK_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+# Sample answers for the preview, matching what the Linux dialogs and AHK forms return.
+_FORM_SAMPLES = {
+    "scan": {
+        "chkdsk_status": "CHKDSK Status: Passed",
+        "sfc_status": "SFC /scannow Status: Passed",
+        "dism_status": "DISM Status: Passed",
+    },
+    "schedule": {
+        key: f"[{key}]"
+        for key in ("urgency", "hours", "remote_onsite", "engineer", "participants", "confirm", "downtime", "todo")
+    },
+}
+
+
 class HotstringPayload(BaseModel):
     rule: dict[str, Any]
+    original_id: str | None = None
+    banks: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class HotkeyPayload(BaseModel):
     rule: dict[str, Any]
+    original_id: str | None = None
 
 
 class PhraseBanksPayload(BaseModel):
     banks: dict[str, list[str]]
+
+
+class BankRenamePayload(BaseModel):
+    old: str
+    new: str
+
+
+class PreviewPayload(BaseModel):
+    rule: dict[str, Any]
+    banks: dict[str, list[str]] = Field(default_factory=dict)
+
+
+def _check_banks(banks: dict[str, list[str]]) -> None:
+    for name in banks:
+        if not _BANK_NAME.match(name):
+            raise HTTPException(400, f"Phrase bank name {name!r} may use only letters, digits, _ . -")
+
+
+def _overlaps_for(rule_id: str, hotstrings: list[dict[str, Any]]) -> list[str]:
+    return [i["message"] for i in conflicts.check_trigger_overlaps(hotstrings, builtin_hotstrings()) if i["id"] == rule_id]
+
+
+def _sample_inputs(rule: dict[str, Any]) -> dict[str, str]:
+    prompt = rule.get("prompt") or {}
+    if prompt.get("form") in _FORM_SAMPLES:
+        return dict(_FORM_SAMPLES[prompt["form"]])
+    return {str(f.get("id")): f"[{f.get('label') or f.get('id')}]" for f in prompt.get("fields") or [] if f.get("id")}
 
 
 class ConfigPayload(BaseModel):
@@ -80,17 +130,57 @@ def put_hotstrings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.post("/api/hotstrings")
-def upsert_hotstring(payload: HotstringPayload) -> dict[str, str]:
+def upsert_hotstring(payload: HotstringPayload) -> dict[str, Any]:
     rule = payload.rule
     if not rule.get("id") or not rule.get("trigger"):
         raise HTTPException(400, "id and trigger are required")
-    tentative = [r for r in _store.hotstrings if r.get("id") != rule["id"]] + [rule]
+    original = payload.original_id or rule["id"]
+    if rule["id"] != original and _store.get_hotstring(rule["id"]):
+        raise HTTPException(400, f"Another hotstring already has the ID {rule['id']!r}")
+    _check_banks(payload.banks)
+    tentative = [r for r in _store.hotstrings if r.get("id") not in {rule["id"], original}] + [rule]
     report = conflicts.check_self_conflicts(tentative, _store.hotkeys)
     errors = [i for i in report if i["severity"] == "error"]
     if errors:
         raise HTTPException(400, detail={"errors": errors})
-    _store.upsert_hotstring(rule)
-    return {"status": "saved"}
+    if payload.banks:
+        _store.update_banks(payload.banks)
+    _store.upsert_hotstring(rule, original_id=original)
+    return {"status": "saved", "warnings": _overlaps_for(rule["id"], tentative)}
+
+
+@app.post("/api/preview")
+def preview(payload: PreviewPayload) -> dict[str, Any]:
+    """Render a hotstring the way the daemon would, with sample answers for any form fields."""
+    rule = payload.rule
+    banks = {**_store.phrase_banks, **payload.banks}
+    _config.reload()
+    engine = TemplateEngine(_config, banks, random.Random())
+    if rule.get("type") == "ai":
+        template = rule.get("fallback_template") or rule.get("template") or ""
+    else:
+        template = rule.get("template") or ""
+    text = tidy(engine.render(template, _sample_inputs(rule), {"clipboard": "[clipboard text]"}))
+    missing = [name for text_ in rule_texts(rule) for name in bank_references(text_) if not banks.get(name)]
+    return {
+        "text": text,
+        "missing_banks": list(dict.fromkeys(missing)),
+        "warnings": _overlaps_for(str(rule.get("id")), [r for r in _store.hotstrings if r.get("id") != rule.get("id")] + [rule]),
+    }
+
+
+@app.get("/api/meta")
+def meta() -> dict[str, Any]:
+    _store.reload()
+    _config.reload()
+    return {
+        "platform": sys.platform,
+        "builtins": builtin_hotstrings(),
+        "categories": sorted({str(r["category"]) for r in _store.hotstrings if r.get("category")}),
+        "config_keys": {section: list(values) for section, values in _config.as_dict().items()},
+        "forms": ["scan", "schedule"],
+        "actions": ["fetch_ip"],
+    }
 
 
 @app.delete("/api/hotstrings/{rule_id}")
@@ -124,12 +214,15 @@ def upsert_hotkey(payload: HotkeyPayload) -> dict[str, str]:
     rule = payload.rule
     if not rule.get("id") or not rule.get("combo"):
         raise HTTPException(400, "id and combo are required")
-    tentative = [r for r in _store.hotkeys if r.get("id") != rule["id"]] + [rule]
+    original = payload.original_id or rule["id"]
+    if rule["id"] != original and _store.get_hotkey(rule["id"]):
+        raise HTTPException(400, f"Another hotkey already has the ID {rule['id']!r}")
+    tentative = [r for r in _store.hotkeys if r.get("id") not in {rule["id"], original}] + [rule]
     report = conflicts.check_self_conflicts(_store.hotstrings, tentative)
     errors = [i for i in report if i["severity"] == "error"]
     if errors:
         raise HTTPException(400, detail={"errors": errors})
-    _store.upsert_hotkey(rule)
+    _store.upsert_hotkey(rule, original_id=original)
     return {"status": "saved"}
 
 
@@ -148,14 +241,33 @@ def get_phrase_banks() -> dict[str, Any]:
 
 @app.put("/api/phrase-banks")
 def put_phrase_banks(payload: PhraseBanksPayload) -> dict[str, str]:
+    _check_banks(payload.banks)
     _store.save_phrase_banks(payload.banks)
     return {"status": "saved"}
+
+
+@app.post("/api/phrase-banks/rename")
+def rename_phrase_bank(payload: BankRenamePayload) -> dict[str, Any]:
+    _check_banks({payload.new: []})
+    if payload.old not in _store.phrase_banks:
+        raise HTTPException(404, "not found")
+    if payload.new != payload.old and payload.new in _store.phrase_banks:
+        raise HTTPException(400, f"A phrase bank named {payload.new!r} already exists")
+    changed = _store.rename_bank(payload.old, payload.new)
+    return {"status": "renamed", "hotstrings_updated": changed}
+
+
+@app.delete("/api/phrase-banks/{name}")
+def delete_phrase_bank(name: str) -> dict[str, str]:
+    if not _store.delete_bank(name):
+        raise HTTPException(404, "not found")
+    return {"status": "deleted"}
 
 
 @app.get("/api/conflicts")
 def get_conflicts() -> dict[str, Any]:
     _store.reload()
-    return conflicts.check_all(_store.hotstrings, _store.hotkeys)
+    return conflicts.check_all(_store.hotstrings, _store.hotkeys, builtin_hotstrings())
 
 
 @app.get("/api/ai/status")

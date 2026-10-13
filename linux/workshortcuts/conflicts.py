@@ -80,6 +80,47 @@ def check_self_conflicts(
     return issues
 
 
+def check_trigger_overlaps(
+    hotstrings: list[dict[str, Any]],
+    builtins: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Warnings for triggers that can never fire or that replace AutoHotkey code on Windows.
+
+    Hotstrings fire as soon as the trigger is typed, so when one trigger starts with another
+    (":sf" and ":sfc") the shorter one always fires first and the longer one never runs.
+    """
+    issues: list[dict[str, Any]] = []
+    enabled = [(hs.get("trigger", ""), hs.get("id", "?")) for hs in hotstrings if hs.get("enabled", True) and hs.get("trigger")]
+    code = [(b["trigger"], f"{b['file']}:{b['line']}") for b in builtins or []]
+    for trig, rid in enabled:
+        for other, where in enabled + code:
+            if other != trig and trig.startswith(other):
+                issues.append({
+                    "severity": "warning",
+                    "kind": "hotstring",
+                    "id": rid,
+                    "message": f"Typing {trig!r} fires {other!r} first ({where}), so {trig!r} never runs",
+                })
+        for other, where in code:
+            if other == trig:
+                issues.append({
+                    "severity": "warning",
+                    "kind": "hotstring",
+                    "id": rid,
+                    "message": f"{trig!r} replaces the AutoHotkey hotstring in {where} on Windows",
+                })
+    for other, where in code:
+        for trig, rid in enabled:
+            if trig != other and other.startswith(trig):
+                issues.append({
+                    "severity": "warning",
+                    "kind": "hotstring",
+                    "id": rid,
+                    "message": f"{trig!r} fires before the AutoHotkey hotstring {other!r} ({where}) can be finished",
+                })
+    return issues
+
+
 def _parse_kde_shortcuts(path: Path) -> list[dict[str, str]]:
     if not path.exists():
         return []
@@ -140,12 +181,14 @@ def check_kde_conflicts(hotkeys: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def check_all(
     hotstrings: list[dict[str, Any]],
     hotkeys: list[dict[str, Any]],
+    builtins: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     self_issues = check_self_conflicts(hotstrings, hotkeys)
     kde_issues = check_kde_conflicts(hotkeys)
+    overlap_issues = check_trigger_overlaps(hotstrings, builtins)
     return {
         "errors": [i for i in self_issues if i["severity"] == "error"],
-        "warnings": [i for i in self_issues if i["severity"] == "warning"] + kde_issues,
+        "warnings": [i for i in self_issues if i["severity"] == "warning"] + overlap_issues + kde_issues,
         "self": self_issues,
         "kde": kde_issues,
     }

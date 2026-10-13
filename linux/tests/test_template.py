@@ -32,6 +32,14 @@ def test_config_and_random():
     assert "Test User" in out
 
 
+def test_date_and_clipboard_render_on_every_platform():
+    eng = TemplateEngine(DummyConfig(), {})
+    out = eng.render("{{date}}|{{clipboard}}", extras={"clipboard": "Germany"})
+    date, clip = out.split("|")
+    assert __import__("re").fullmatch(r"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2} [AP]M", date)
+    assert clip == "Germany"
+
+
 def test_nested_tokens_from_phrase_bank():
     eng = TemplateEngine(
         DummyConfig(),

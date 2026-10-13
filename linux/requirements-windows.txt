@@ -1,3 +1,5 @@
 keepercommander>=17.2
 keepersdk>=1.2
 PySide6>=6.6
+fastapi>=0.110
+uvicorn>=0.27

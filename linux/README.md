@@ -34,7 +34,9 @@ Run these from the repo's `linux/` folder.
 
 ### Arch / Omarchy
 
-Instead of steps 1, 2 and 4, run `./bin/install-arch-deps.sh` once. It installs the packages with pacman, adds you to `input`, and sets up `/dev/uinput`. Log out and back in afterwards. Then do steps 3 and 5; Keeper Fill installs the rest with pip.
+Quickest: from the repo, run `./linux/bin/install-omarchy.sh` in a terminal. It does everything below in one go: packages (asks for sudo), `config.ini` (asks for your name and emails), the services, Keeper Fill setup, and the Hyprland window rules. Then log out and back in once.
+
+To do it by hand: instead of steps 1, 2 and 4, run `./bin/install-arch-deps.sh` once. It installs the packages with pacman, adds you to `input`, and sets up `/dev/uinput`. Log out and back in afterwards. Then do steps 3 and 5; Keeper Fill installs the rest with pip.
 
 Add these to `~/.config/hypr/hyprland.lua` so the Keeper panel floats on every workspace without taking focus (check with `hyprctl reload && hyprctl configerrors`):
 
@@ -55,7 +57,7 @@ The daemon reads local USB keyboards with `evdev` and xrdp/X11 sessions with the
 
 ## Triggers
 
-Most hotstring triggers include a leading colon. The GUI's trigger field is exactly what you type.
+Most hotstring triggers include a leading colon. The GUI's trigger field is exactly what you type. AutoHotkey on Windows uses the same hotstrings, so a trigger added here works there too.
 
 | Type | Expansion |
 |------|-----------|
@@ -63,8 +65,8 @@ Most hotstring triggers include a leading colon. The GUI's trigger field is exac
 | `:soc` | SOC email |
 | `:hi` | time-aware greeting |
 | `:sa` | SOC authorized response (with notes) |
-| `:scan` | disk scan form |
-| `@date` | ISO date (exception: `@` prefix) |
+| `:dscan` | disk scan form |
+| `@iso` | ISO date (exception: `@` prefix) |
 | `ntpconfig` | NTP script (exception: no colon) |
 
 ## Keeper Fill

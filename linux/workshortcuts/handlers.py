@@ -15,12 +15,13 @@ from urllib.request import urlretrieve
 
 from . import ai as ai_mod
 from .clipboard import copy_image_file
+from .clipboard import read_text as read_clipboard_text
 from .config import Config
 from .dialogs import DialogBridge
 from .network import SessionKind, fetch_public_ip, open_path_with_fallback, open_url
 from .rulestore import RuleStore
 from .keeperservice import KeeperService
-from .template import TemplateEngine
+from .template import TemplateEngine, tidy
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ class RuleHandler:
             text = self._compose_text(rule, inputs)
             if text is not None:
                 # Clean up awkward double blank lines from empty optional notes.
-                text = _tidy(text)
+                text = tidy(text)
                 # Dialogs steal focus; give the original window a moment back.
                 if rule.get("prompt"):
                     time.sleep(0.12)
@@ -203,7 +204,8 @@ class RuleHandler:
             template = rule.get("fallback_template") or rule.get("template", "")
 
         # Drop empty notes line artifacts: if notes empty, remove lone blank from {{input.notes}}
-        rendered = self.templates.render(template or "", inputs)
+        extras = {"clipboard": read_clipboard_text()} if "{{clipboard}}" in (template or "") else {}
+        rendered = self.templates.render(template or "", inputs, extras)
         if not (inputs.get("notes") or "").strip():
             rendered = rendered.replace("\n\n\n\n", "\n\n")
         return rendered
@@ -357,9 +359,3 @@ class RuleHandler:
         for hs in self.store.enabled_hotstrings():
             lines.append(f"  {hs.get('trigger')} — {hs.get('description', hs.get('id'))}")
         self.dialogs.message("Keyboard Shortcuts Reference", "\n".join(lines))
-
-
-def _tidy(text: str) -> str:
-    while "\n\n\n" in text:
-        text = text.replace("\n\n\n", "\n\n")
-    return text

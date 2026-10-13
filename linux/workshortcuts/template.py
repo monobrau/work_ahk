@@ -26,6 +26,13 @@ def get_time_greeting(rng: random.Random | None = None) -> str:
     return rng.choice(evening)
 
 
+def tidy(text: str) -> str:
+    """Collapse the blank lines an empty optional token leaves behind."""
+    while "\n\n\n" in text:
+        text = text.replace("\n\n\n", "\n\n")
+    return text
+
+
 def is_friday() -> bool:
     return datetime.now().weekday() == 4
 
@@ -95,7 +102,8 @@ class TemplateEngine:
         if expr == "weekend_wish":
             return (self.random_phrase("weekend") + "\n\n") if is_friday() else ""
         if expr == "date":
-            return datetime.now().strftime("%-m/%-d/%Y %-I:%M %p")
+            now = datetime.now()  # %-m and friends are glibc-only, so no strftime here
+            return f"{now.month}/{now.day}/{now.year} {now.hour % 12 or 12}:{now:%M %p}"
         if expr == "iso_date":
             return datetime.now().strftime("%Y-%m-%d")
         if expr == "user_name":

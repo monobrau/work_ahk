@@ -9,10 +9,11 @@ Needs [AutoHotkey v2.0+](https://www.autohotkey.com/) on Windows 10/11.
 1. Clone this repo.
 2. Copy `config.ini.example` to `config.ini` and fill in your emails, paths, URLs, and name. `config.ini` is gitignored; never commit it.
 3. Run `main.ahk`. To start it at login, put a shortcut to it in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`.
+4. To edit hotstrings, install Python 3 and run `pip install -r linux\requirements-windows.txt`, then choose **Edit Hotstrings…** in the tray menu.
 
 ## Install on Linux
 
-See [`linux/README.md`](linux/README.md).
+See [`linux/README.md`](linux/README.md). On Arch / Omarchy, `./linux/bin/install-omarchy.sh` does the whole install in one step.
 
 ```bash
 cd linux
@@ -70,7 +71,7 @@ tooltip_long=5000
 
 ## Hotstrings
 
-Type the shortcut and it expands.
+Type the shortcut and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Add, edit, or delete them in the **Edit Hotstrings…** web page (tray menu, http://127.0.0.1:17865/). Each machine keeps its own copy in `%LOCALAPPDATA%\WorkShortcuts`, and AutoHotkey reloads it within a couple of seconds of a save. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
 
 | Shortcut | Expands to |
 |----------|------------|
@@ -98,9 +99,10 @@ config.ini.example       settings template
 lib/
   config.ahk             loads config.ini
   utilities.ahk          shared helpers
-  email_shortcuts.ahk    email addresses and replies
-  ticket_responses.ahk   SOC responses, scan and scheduling forms
-  system_tools.ahk       system commands, lookups, hotkeys
+  hotstrings.ahk         loads the shared hotstrings, forms, and Edit Hotstrings
+  email_shortcuts.ahk    :mirror (Teams GIF search)
+  ticket_responses.ahk   :outlookmsg
+  system_tools.ahk       lookups and hotkeys
   subnet_calc.ahk        subnet calculator
   keeper_fill.ahk        Keeper Fill hotkeys and setup window
 linux/                   Python port and Keeper Fill daemon
@@ -110,7 +112,7 @@ linux/                   Python port and Keeper Fill daemon
 
 - **"Configuration file not found":** copy `config.ini.example` to `config.ini` next to `main.ahk`.
 - **Folder paths do not open:** check the paths in `config.ini`. The script falls back to OneDrive, Documents, and profile folders.
-- **Shortcuts do not expand:** check the tray icon to confirm the script is running, and try Notepad first, since some apps block hotstrings. Reload from the tray menu after editing.
+- **Shortcuts do not expand:** check the tray icon to confirm the script is running, and try Notepad first, since some apps block hotstrings. Saved hotstring edits load on their own; after editing `.ahk` files, reload from the tray menu.
 - **Hotkeys do nothing:** another app may own the combination. Try a different program.
 - **IP lookup says "Error":** check your connection and firewall, open https://api.ipify.org in a browser, and raise the timeout in `config.ini` under `[API]`.
 - **More detail:** add `#Warn All` after the `#Requires` line in `main.ahk` and reload.

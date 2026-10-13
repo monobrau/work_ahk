@@ -21,6 +21,20 @@ def copy_text(text: str) -> None:
     )
 
 
+def read_text() -> str:
+    """The clipboard text, or "" when it holds none or no clipboard tool is installed."""
+    for command in (["wl-paste", "--no-newline", "--type", "text/plain"], ["xclip", "-selection", "clipboard", "-o"]):
+        if not shutil.which(command[0]):
+            continue
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            return result.stdout.decode(errors="replace")
+    return ""
+
+
 def copy_image_file(path: Path) -> None:
     if not shutil.which("wl-copy"):
         raise RuntimeError("wl-copy not found; install wl-clipboard")

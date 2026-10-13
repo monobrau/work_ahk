@@ -160,6 +160,154 @@
       "This is a low-severity advisory, but it is worth addressing promptly since unsecured credential files are commonly targeted during post-compromise activity.",
       "Huntress will not be able to verify that these files have been removed, so please confirm cleanup with your team once complete.",
       "If helpful, consider brief user awareness on why password managers are safer than shared documents or desktop files."
+    ],
+    "sc_console_deploy": [
+      "This was deployed via the ScreenConnect command console.",
+      "I ran this through the ScreenConnect command console.",
+      "For reference, this was executed from the ScreenConnect command console.",
+      "Deployment method: ScreenConnect command console."
+    ],
+    "soc_fp_reported": [
+      "I've reported this to the SOC as a false positive.",
+      "This has been reported to the SOC as a false positive.",
+      "I flagged this with the SOC as a false positive.",
+      "I've also marked this as a false positive with the SOC."
+    ],
+    "whrip_intro": [
+      "Attention Gemini Team Member,",
+      "Hello Gemini Team,",
+      "Hi Gemini Team Member,"
+    ],
+    "whrip_request": [
+      "Please log into the firewall and review the SSL-VPN logs. Find the source IP address for this activity, then verify the appropriate RR-Blocking group is included in the negated allow list for SSL-VPN. After that, request the IP address be blocked by R-TIF.",
+      "Could you please check the firewall SSL-VPN logs, locate the source IP for this activity, confirm the RR-Blocking group is properly configured in the negated allow list, and then submit a request to R-TIF for IP blocking?",
+      "Please access the firewall to review SSL-VPN logs, identify the source IP address for this activity, verify the RR-Blocking group configuration in the negated allow list, and coordinate with R-TIF for IP blocking."
+    ],
+    "whrip_signoff": [
+      "Thank you,\n{{first_name}}",
+      "Thanks,\n{{first_name}}",
+      "Appreciate your help,\n{{first_name}}"
+    ],
+    "hptpnote_finding": [
+      "This is a false positive detection of HP Touchpoint Analytics service.",
+      "This alert is a false positive for HP Touchpoint Analytics.",
+      "This is a false positive for the HP Touchpoint Analytics service.",
+      "I've confirmed this is a false positive detection related to HP Touchpoint Analytics.",
+      "The activity flagged here is HP Touchpoint Analytics and is a false positive."
+    ],
+    "hptpnote_value": [
+      "This is an optional HP telemetry/analytics component and is not required for day-to-day work or core device functionality.",
+      "HP Touchpoint Analytics is optional vendor telemetry and does not provide meaningful value for most clients or end users.",
+      "This software is not needed for normal productivity and can be safely removed without impacting business use of the machine.",
+      "It is an HP analytics/telemetry service rather than a business application, so removing it should not affect end-user work."
+    ],
+    "hptpnote_action": [
+      "I've run a script against the tenant in an attempt to reduce such false positives in the future.",
+      "I've run a cleanup script against the tenant to help reduce these false positives going forward.",
+      "I've executed a tenant cleanup script to reduce future false positives of this type.",
+      "I've applied a cleanup script at the tenant level to help cut down on repeat false positives.",
+      "I ran a script against the tenant to remove HP Touchpoint Analytics where present and reduce future noise."
+    ],
+    "hptpnote_soc": [
+      "I've also reported this as a false positive to the SOC.",
+      "I've reported this to the SOC as a false positive as well.",
+      "This has also been reported to the SOC as a false positive.",
+      "I flagged this with the SOC as a false positive."
+    ],
+    "hptpnote_ref": [
+      "Script reference: https://github.com/monobrau/hp-touchpointanalytics-cleanup\nRaw script: https://raw.githubusercontent.com/monobrau/hp-touchpointanalytics-cleanup/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0",
+      "Cleanup script: https://github.com/monobrau/hp-touchpointanalytics-cleanup\nDirect script URL: https://raw.githubusercontent.com/monobrau/hp-touchpointanalytics-cleanup/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0"
+    ],
+    "365secret_tasks": [
+      "Logged into Barracuda XDR portal\nReviewed Microsoft Office 365 integration\nIntegration reported that the Entra application secret had expired\nLogged into Microsoft Entra\nReviewed the secret and confirmed it had expired\nGenerated new secret with description SKOUT\nImplemented new secret in Barracuda XDR portal\nWaited until change propagated\nTested new secret\nTest was successful\nSaved secret in the portal\nAll tasks complete",
+      "Accessed Barracuda XDR portal\nChecked Microsoft Office 365 integration status\nFound that the Entra application secret had expired\nSigned into Microsoft Entra admin center\nConfirmed the expiration of the existing secret\nCreated new secret with SKOUT description\nUpdated the secret in Barracuda XDR portal\nAllowed time for changes to propagate\nVerified new secret functionality\nConfirmed successful operation\nSaved configuration changes\nProcess completed successfully"
+    ],
+    "vsdone_summary": [
+      "-Compiled information for an opportunity\n-Generated Opportunity\n-Compiled remediation items for opportunity\n-All scan tasks complete\n-Next Step: Remediation (new ticket)\n-Closing this ticket",
+      "-Gathered data for opportunity creation\n-Created new opportunity record\n-Assembled remediation task list\n-Vulnerability scanning completed\n-Next Step: Remediation work (separate ticket)\n-Ticket closure proceeding",
+      "-Collected opportunity information\n-Opportunity has been generated\n-Remediation items documented\n-Scanning phase completed\n-Next Step: Remediation implementation (new ticket)\n-This ticket is now being closed"
+    ],
+    "condacc_intro": [
+      "Can you please confirm this was legitimate and authorized activity?",
+      "I need to verify if this sign-in attempt was authorized.",
+      "Could you help me confirm whether this was a legitimate login attempt?"
+    ],
+    "condacc_conclusion": [
+      "If you want this user to be able to sign in from this location I could change your conditional access policy.",
+      "I can adjust the conditional access policy if this location should be allowed.",
+      "Let me know if you'd like me to modify the policy to allow this location."
+    ],
+    "sctempnote_purpose": [
+      "I ran a ScreenConnect temp cleanup on this endpoint to remove leftover ScreenConnect temp folders and old installer files.",
+      "I cleaned stale ScreenConnect temp folders and outdated installer copies from this machine.",
+      "I executed a ScreenConnect temp cleanup to clear leftover session temp folders, old installers, and related package-cache clutter.",
+      "I ran cleanup for leftover ScreenConnect temporary files and superseded installer copies on this endpoint."
+    ],
+    "sctempnote_detail": [
+      "This does not remove the currently installed ScreenConnect client; it targets stale temp/cache copies and older installers only.",
+      "The active ScreenConnect client instance is preserved; only stale temp folders and older installer files are targeted.",
+      "The installed ScreenConnect client remains in place. This only removes leftover temp folders and older installer files that are no longer needed."
+    ],
+    "sctempnote_ref": [
+      "Script reference: https://github.com/monobrau/screenconnect-temp-cleanup\nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0",
+      "Cleanup script: https://github.com/monobrau/screenconnect-temp-cleanup\nDirect script URL: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0"
+    ],
+    "scgponote_purpose": [
+      "I ran a ScreenConnect GPO MSI finder against this environment to identify Group Policy objects that deploy ScreenConnect/Control and related install scripts.",
+      "I checked Active Directory GPOs for ScreenConnect/Control software installation packages and scripts that may install ScreenConnect or CW Automate.",
+      "I ran a GPO discovery script to locate ScreenConnect/Control MSI deployments and any GPO scripts that appear to install ScreenConnect or Automate RMM.",
+      "I searched GPOs for ScreenConnect/Control software installation entries and related logon/startup scripts that may deploy remote access or RMM components."
+    ],
+    "scgponote_detail": [
+      "This is a discovery/reporting script only; it does not modify GPOs or remove software.",
+      "No changes were made by this script. It only reports matching GPOs, MSI paths, and related scripts.",
+      "This was used for inventory/investigation only and does not remediate or uninstall anything by itself."
+    ],
+    "scgponote_ref": [
+      "Script reference: https://github.com/monobrau/screenconnect-gpo-msi-finder\nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1",
+      "GPO finder script: https://github.com/monobrau/screenconnect-gpo-msi-finder\nDirect script URL: https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1"
+    ],
+    "cwcert_finding": [
+      "This is a false positive related to ConnectWise ScreenConnect and the revoked code-signing certificate situation.",
+      "This alert is a false positive triggered by ConnectWise/ScreenConnect binaries associated with the revoked signing certificate.",
+      "I've confirmed this is a false positive tied to ConnectWise ScreenConnect certificate revocation detections, not active compromise.",
+      "The detection here matches known false positives from ConnectWise ScreenConnect after the code-signing certificate revocation."
+    ],
+    "cwcert_detail": [
+      "ConnectWise rotated/revoked shared code-signing certificates used by ScreenConnect; security tools often flag older or residual signed binaries even when the activity is legitimate managed remote access.",
+      "EDR/AV commonly flags leftover or older ScreenConnect installers and related binaries after the ConnectWise certificate revocation, which produces false positives in managed environments.",
+      "This is expected noise from ConnectWise certificate changes affecting ScreenConnect signatures, not evidence of malicious remote-access malware on this host."
+    ],
+    "cwcert_action": [
+      "I've reviewed the host, confirmed this is managed ScreenConnect activity/residuals, and cleaned leftover ScreenConnect installer/temp artifacts where appropriate.",
+      "I verified this against our ScreenConnect deployment and removed leftover installer/temp copies that commonly trigger these false positives.",
+      "I cleaned residual ScreenConnect installer/temp files on the endpoint to reduce repeat false positives from revoked-certificate detections."
+    ],
+    "cwcert_deploy": [
+      "Cleanup was deployed via the ScreenConnect command console.",
+      "I ran cleanup through the ScreenConnect command console.",
+      "For reference, remediation was executed from the ScreenConnect command console.",
+      "Deployment method: ScreenConnect command console."
+    ],
+    "cwcert_ref": [
+      "Related cleanup script: https://github.com/monobrau/screenconnect-temp-cleanup\nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0",
+      "ScreenConnect cleanup reference: https://github.com/monobrau/screenconnect-temp-cleanup"
+    ],
+    "dellrem_finding": [
+      "This is a false positive related to Dell SupportAssist Remediation / SARemediation backup activity.",
+      "This alert is a false positive for Dell SupportAssist Remediation backup behavior on this endpoint.",
+      "I've confirmed this is a false positive tied to Dell SARemediation system-repair/backup components, not malicious activity.",
+      "The detection here matches Dell SupportAssist Remediation backup activity, which we treat as a false positive in these cases."
+    ],
+    "dellrem_detail": [
+      "Dell SupportAssist Remediation can create large local system-repair/backup data under ProgramData and generate noisy process/file activity that security tools flag.",
+      "SARemediation backup/system-repair components are Dell OEM software. They often provide little operational value for managed clients and can trigger unnecessary security alerts.",
+      "This is Dell SupportAssist Remediation backup activity rather than attacker tooling. The local remediation/backup data is not required for normal business use of the machine."
+    ],
+    "dellrem_action": [
+      "I've cleaned up Dell SupportAssist Remediation / SARemediation backup components on this endpoint to reduce disk use and repeat false positives.",
+      "I removed Dell SARemediation backup/remediation residuals from the host and will treat matching alerts as false positives going forward.",
+      "I remediated the Dell SupportAssist Remediation backup data/components on this machine to clear the alert and prevent recurrence where possible."
     ]
   }
 }

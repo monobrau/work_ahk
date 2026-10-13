@@ -4,6 +4,7 @@
       "id": "email_soc",
       "trigger": ":soc",
       "enabled": true,
+      "category": "Email addresses",
       "type": "static",
       "description": "SOC email address",
       "template": "{{config.Emails.soc}}"
@@ -12,6 +13,7 @@
       "id": "email_ckr",
       "trigger": ":ckr",
       "enabled": true,
+      "category": "Email addresses",
       "type": "static",
       "description": "Personal work email",
       "template": "{{config.Emails.personal_riverrun}}"
@@ -20,6 +22,7 @@
       "id": "email_ckg",
       "trigger": ":ckg",
       "enabled": true,
+      "category": "Email addresses",
       "type": "static",
       "description": "Personal Gmail",
       "template": "{{config.Emails.personal_gmail}}"
@@ -28,6 +31,7 @@
       "id": "email_ckk",
       "trigger": ":ckk",
       "enabled": true,
+      "category": "Email addresses",
       "type": "static",
       "description": "Personal Knospe.org email",
       "template": "{{config.Emails.personal_other}}"
@@ -36,6 +40,7 @@
       "id": "email_sup",
       "trigger": ":sup",
       "enabled": true,
+      "category": "Email addresses",
       "type": "static",
       "description": "Support email",
       "template": "{{config.Emails.support}}"
@@ -44,6 +49,7 @@
       "id": "email_lic",
       "trigger": ":lic",
       "enabled": true,
+      "category": "Email addresses",
       "type": "static",
       "description": "Licensing email",
       "template": "{{config.Emails.licensing}}"
@@ -52,6 +58,7 @@
       "id": "hi",
       "trigger": ":hi",
       "enabled": true,
+      "category": "Greetings & sign-offs",
       "type": "template",
       "description": "Time-aware greeting",
       "template": "{{greeting}},\n\n",
@@ -61,14 +68,17 @@
       "id": "bye",
       "trigger": ":bye",
       "enabled": true,
+      "category": "Greetings & sign-offs",
       "type": "template",
       "description": "Sign-off with Friday weekend wish",
-      "template": "{{weekend_wish}}{{random:signoff}}\n\n{{user_name}}"
+      "template": "{{weekend_wish}}{{random:signoff}}\n\n{{user_name}}",
+      "output": "paste"
     },
     {
       "id": "mobilegeo",
       "trigger": ":mobilegeo",
       "enabled": true,
+      "category": "SOC replies",
       "type": "template",
       "description": "Mobile geo-IP explanation",
       "template": "{{random:mobilegeo}}"
@@ -77,6 +87,7 @@
       "id": "sw",
       "trigger": ":sw",
       "enabled": true,
+      "category": "SOC replies",
       "type": "template",
       "description": "Whitelist authorized workstation IP",
       "template": "{{random:sw_intro}}"
@@ -85,22 +96,25 @@
       "id": "sg",
       "trigger": ":sg",
       "enabled": true,
+      "category": "SOC replies",
       "type": "template",
       "description": "Geo-IP false positive whitelist request",
       "template": "{{random:sg_response}}"
     },
     {
       "id": "phish",
-      "trigger": ":phish",
+      "trigger": ":phshnote",
       "enabled": true,
+      "category": "Ticket notes",
       "type": "template",
       "description": "Phishing education template",
-      "template": "{{random:phish_intro}}\n\n- Suspicious Sender Address\nTactic: Attackers spoof legitimate emails, using slight variations\n\n- Fake Links (Hover Before Clicking!)\nTactic: The email contains a malicious link disguised as a legitimate one\n\n- Urgent or Threatening Language\nTactic: Phishing emails create urgency to trick you into acting quickly\n\n- Unexpected Attachments\nTactic: Phishing emails may include malicious attachments containing malware\n\n- Impersonation of Trusted Brands (Brand Spoofing)\nTactic: Attackers mimic official emails from banks, government agencies, or tech companies\n\nSafety Tips:\n- Check the sender's email address for typos\n- Hover over links before clicking\n- Look for urgent or threatening language—be skeptical\n- Avoid opening unexpected attachments\n- Enable two-factor authentication (2FA) for added security"
+      "template": "{{random:phish_intro}}\n\n- Suspicious Sender Address\n🚨 Tactic: Attackers spoof legitimate emails, using slight variations\n\n- Fake Links (Hover Before Clicking!)\n🚨 Tactic: The email contains a malicious link disguised as a legitimate one\n\n- Urgent or Threatening Language\n🚨 Tactic: Phishing emails create urgency to trick you into acting quickly\n\n- Unexpected Attachments\n🚨 Tactic: Phishing emails may include malicious attachments containing malware\n\n- Impersonation of Trusted Brands (Brand Spoofing)\n🚨 Tactic: Attackers mimic official emails from banks, government agencies, or tech companies\n\nSafety Tips:\n✔ Check the sender's email address for typos\n✔ Hover over links before clicking\n✔ Look for urgent or threatening language—be skeptical\n✔ Avoid opening unexpected attachments\n✔ Enable two-factor authentication (2FA) for added security"
     },
     {
       "id": "gribble",
       "trigger": ":gribble",
       "enabled": true,
+      "category": "Images & fun",
       "type": "image",
       "description": "Paste Gribble/Khan image",
       "image_url": "https://example.com/stuff/khan.jpg",
@@ -110,6 +124,7 @@
       "id": "cloud",
       "trigger": ":cloud",
       "enabled": true,
+      "category": "Images & fun",
       "type": "image",
       "description": "Paste cloud image",
       "image_url": "https://example.com/stuff/cloud.png",
@@ -119,6 +134,7 @@
       "id": "sfc",
       "trigger": ":sfc",
       "enabled": true,
+      "category": "Commands",
       "type": "static",
       "description": "System File Checker command",
       "template": "sfc /scannow"
@@ -127,6 +143,7 @@
       "id": "dism",
       "trigger": ":dism",
       "enabled": true,
+      "category": "Commands",
       "type": "static",
       "description": "DISM repair command",
       "template": "DISM /Online /Cleanup-Image /RestoreHealth"
@@ -135,6 +152,7 @@
       "id": "chkscan",
       "trigger": ":chkscan",
       "enabled": true,
+      "category": "Commands",
       "type": "static",
       "description": "Complete disk check sequence",
       "template": "chkdsk c:\nDISM /Online /Cleanup-Image /RestoreHealth\nsfc /scannow"
@@ -143,6 +161,7 @@
       "id": "psone",
       "trigger": ":psone",
       "enabled": true,
+      "category": "Commands",
       "type": "static",
       "description": "PowerShell bypass execution policy",
       "template": "powershell.exe -noprofile -executionpolicy bypass"
@@ -151,6 +170,7 @@
       "id": "s1",
       "trigger": ":s1",
       "enabled": true,
+      "category": "Names, dates & lookups",
       "type": "static",
       "description": "SentinelOne product name",
       "template": "SentinelOne"
@@ -159,6 +179,7 @@
       "id": "xdr",
       "trigger": ":xdr",
       "enabled": true,
+      "category": "Names, dates & lookups",
       "type": "static",
       "description": "Barracuda XDR product name",
       "template": "Barracuda XDR"
@@ -167,22 +188,25 @@
       "id": "date",
       "trigger": ":date",
       "enabled": true,
+      "category": "Names, dates & lookups",
       "type": "template",
       "description": "Current date/time",
       "template": "{{date}}"
     },
     {
       "id": "at_date",
-      "trigger": "@date",
+      "trigger": "@iso",
       "enabled": true,
+      "category": "Names, dates & lookups",
       "type": "template",
-      "description": "ISO date (exception: @ prefix, no leading colon)",
+      "description": "ISO date (no leading colon)",
       "template": "{{iso_date}}"
     },
     {
       "id": "ip",
       "trigger": ":ip",
       "enabled": true,
+      "category": "Names, dates & lookups",
       "type": "action",
       "description": "Fetch and type public IP",
       "action": "fetch_ip"
@@ -191,6 +215,7 @@
       "id": "ntpconfig",
       "trigger": "ntpconfig",
       "enabled": true,
+      "category": "Commands",
       "type": "static",
       "description": "NTP server configuration script (exception: no leading colon)",
       "template": "# Stop W32Time Service\nStop-Service w32time\n\n# Configure NTP Peers (using pool.ntp.org)\nw32tm /config /syncfromflags:manual /manualpeerlist:\"0.pool.ntp.org,0x8 1.pool.ntp.org,0x8 2.pool.ntp.org,0x8 3.pool.ntp.org,0x8\" /reliable:yes /update\n\n# Enable the NTP Server component\nSet-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\TimeProviders\\NtpServer\" -Name Enabled -Value 1\n\n# Start W32Time Service\nStart-Service w32time\n\nWrite-Host \"NTP Server configuration applied. Allow a moment for the service to sync.\"\nWrite-Host \"Run optional check commands manually if needed.\""
@@ -199,6 +224,7 @@
       "id": "soffline",
       "trigger": ":soffline",
       "enabled": true,
+      "category": "SOC replies",
       "type": "ai",
       "description": "Offline workstation Barracuda XDR response",
       "ai": {
@@ -222,6 +248,7 @@
       "id": "sec",
       "trigger": ":sec",
       "enabled": true,
+      "category": "SOC replies",
       "type": "ai",
       "description": "Security firm IP whitelist response",
       "ai": {
@@ -245,6 +272,7 @@
       "id": "pwlist",
       "trigger": ":pwlist",
       "enabled": true,
+      "category": "Ticket notes",
       "type": "ai",
       "description": "Huntress unsecured password file response",
       "ai": {
@@ -258,6 +286,7 @@
       "id": "sa",
       "trigger": ":sa",
       "enabled": true,
+      "category": "SOC replies",
       "type": "ai",
       "description": "SOC authorized activity response",
       "ai": {
@@ -276,12 +305,14 @@
             "multiline": true
           }
         ]
-      }
+      },
+      "output": "paste"
     },
     {
       "id": "st",
       "trigger": ":st",
       "enabled": true,
+      "category": "SOC replies",
       "type": "ai",
       "description": "SOC true positive response",
       "ai": {
@@ -300,12 +331,14 @@
             "multiline": true
           }
         ]
-      }
+      },
+      "output": "paste"
     },
     {
       "id": "sf",
       "trigger": ":sf",
       "enabled": true,
+      "category": "SOC replies",
       "type": "ai",
       "description": "SOC false positive response",
       "ai": {
@@ -324,29 +357,218 @@
             "multiline": true
           }
         ]
-      }
+      },
+      "output": "paste"
     },
     {
       "id": "scan",
-      "trigger": ":scan",
+      "trigger": ":dscan",
       "enabled": true,
+      "category": "Ticket notes",
       "type": "prompt",
       "description": "Disk scan results formatter",
       "prompt": {
         "form": "scan"
       },
-      "template": "{{greeting}},\n\n{{random:review_rmm}}\n\n{{random:disk_intro}}\n\nchkdsk c:\nscreenshot\n{{input.chkdsk_status}}\n\nsfc /scannow\nscreenshot\n{{input.sfc_status}}\n\nDISM /Online /Cleanup-Image /RestoreHealth\nscreenshot\n{{input.dism_status}}\n\n{{random:task_completion}}\n{{weekend_wish}}\n{{random:signoff}}\n\n{{user_name}}"
+      "template": "{{greeting}},\n\n{{random:review_rmm}}\n\n{{random:disk_intro}}\n\nchkdsk c:\nscreenshot\n{{input.chkdsk_status}}\n\nsfc /scannow\nscreenshot\n{{input.sfc_status}}\n\nDISM /Online /Cleanup-Image /RestoreHealth\nscreenshot\n{{input.dism_status}}\n\n{{random:task_completion}}\n{{weekend_wish}}\n{{random:signoff}}\n\n{{user_name}}",
+      "output": "paste"
     },
     {
       "id": "sched",
       "trigger": ":sched",
       "enabled": true,
+      "category": "Ticket notes",
       "type": "prompt",
       "description": "Scheduling request form",
       "prompt": {
         "form": "schedule"
       },
-      "template": "Scheduling\n\nUrgency of this request (update ticket priority):\n{{input.urgency}}\n\nHow many hours to schedule (note if unknown):\n{{input.hours}}\n\nRemote or onsite (note if unknown):\n{{input.remote_onsite}}\n\nRecommended level of engineer (or specific skill set needed):\n{{input.engineer}}\n\nNote specific participants needed if appropriate:\n{{input.participants}}\n\nShould scheduling confirm with client or have you already confirmed? (YES/NO):\n{{input.confirm}}\n\nDowntime involved? YES/NO. If YES, how much, and when? (note if unknown):\n{{input.downtime}}\n\nTo-Do:\n{{input.todo}}"
+      "template": "Scheduling\n\nUrgency of this request (update ticket priority):\n{{input.urgency}}\n\nHow many hours to schedule (note if unknown):\n{{input.hours}}\n\nRemote or onsite (note if unknown):\n{{input.remote_onsite}}\n\nRecommended level of engineer (or specific skill set needed):\n{{input.engineer}}\n\nNote specific participants needed if appropriate:\n{{input.participants}}\n\nShould scheduling confirm with client or have you already confirmed? (YES/NO):\n{{input.confirm}}\n\nDowntime involved? YES/NO. If YES, how much, and when? (note if unknown):\n{{input.downtime}}\n\nTo-Do:\n{{input.todo}}",
+      "output": "paste"
+    },
+    {
+      "id": "ty",
+      "trigger": ":ty",
+      "enabled": true,
+      "category": "Greetings & sign-offs",
+      "type": "template",
+      "description": "Thank you sign-off",
+      "template": "Thank you,\n{{user_name}}"
+    },
+    {
+      "id": "hr",
+      "trigger": ":hr",
+      "enabled": true,
+      "category": "Images & fun",
+      "type": "static",
+      "description": "Carol in HR joke",
+      "template": "I've reported him to my good friend Carol in HR. I expect he'll be fired soon."
+    },
+    {
+      "id": "patsignal",
+      "trigger": ":patsignal",
+      "enabled": true,
+      "category": "Images & fun",
+      "type": "image",
+      "description": "Paste Pat Signal image",
+      "image_url": "https://example.com/stuff/pat-signal.png",
+      "cache_name": "pat-signal.png"
+    },
+    {
+      "id": "rdcanc",
+      "trigger": ":rdcanc",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "Cancelled per standing directive",
+      "template": "\"Cancelled per standing directive on this ticket type.\n\n-{{first_name}}\""
+    },
+    {
+      "id": "vsgood",
+      "trigger": ":vsgood",
+      "enabled": true,
+      "category": "Vulnerability scans",
+      "type": "static",
+      "description": "External vulnerability scan is compliant",
+      "template": "External vulnerability scan is compliant. No action is required."
+    },
+    {
+      "id": "vshand",
+      "trigger": ":vshand",
+      "enabled": true,
+      "category": "Vulnerability scans",
+      "type": "static",
+      "description": "Vulnerability scan CSL handoff title",
+      "template": "Vulnerability Scan Remediation CSL Handoff"
+    },
+    {
+      "id": "vsopp",
+      "trigger": ":vsopp",
+      "enabled": true,
+      "category": "Vulnerability scans",
+      "type": "static",
+      "description": "Vulnerability scan remediation title",
+      "template": "Vulnerability Scan Remediation"
+    },
+    {
+      "id": "vsdone",
+      "trigger": ":vsdone",
+      "enabled": true,
+      "category": "Vulnerability scans",
+      "type": "template",
+      "description": "Vulnerability scan done summary",
+      "template": "{{random:vsdone_summary}}"
+    },
+    {
+      "id": "bold",
+      "trigger": ":bold",
+      "enabled": true,
+      "category": "Vulnerability scans",
+      "type": "static",
+      "description": "Bold = covered by RMIT+",
+      "template": "Bold=Covered by RMIT+"
+    },
+    {
+      "id": "whrip",
+      "trigger": ":whrip",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "Gemini team: SSL-VPN source IP block request",
+      "template": "{{random:whrip_intro}}\n\n{{random:whrip_request}}\n\nhttps://teams.microsoft.com/l/entity/26bc2873-6023-480c-a11b-76b66605ce8c/_djb2_msteams_prefix_2195833552?context=%7B%22channelId%22%3A%2219%3Aeead4c22c0574783b3f790e87f55f6c6%40thread.tacv2%22%7D&tenantId=6517c609-65ce-4f8f-90d4-f382b3c12727\n\n{{random:whrip_signoff}}"
+    },
+    {
+      "id": "hptpnote",
+      "trigger": ":hptpnote",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "HP Touchpoint Analytics false positive note",
+      "template": "{{greeting}},\n\n{{random:hptpnote_finding}} {{random:hptpnote_value}} {{random:hptpnote_action}} {{random:sc_console_deploy}} {{random:hptpnote_soc}}\n\n{{random:hptpnote_ref}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "365secret",
+      "trigger": ":365secret",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "Barracuda XDR: expired Entra app secret steps",
+      "template": "{{random:365secret_tasks}}"
+    },
+    {
+      "id": "condacc",
+      "trigger": ":condacc",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "Conditional access blocked sign-in (country from clipboard)",
+      "template": "{{random:condacc_intro}}\n\nThis user tried to sign in from the country: \n{{clipboard}}\n\nYour conditional access policy blocked this user from signing in from this location.\n\n{{random:condacc_conclusion}}\n\nHowever if this is not legitimate I would recommend changing this users password immediately.\n\nThank you,\n{{user_name}}"
+    },
+    {
+      "id": "sctempnote",
+      "trigger": ":sctempnote",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "ScreenConnect temp cleanup ticket note",
+      "template": "{{greeting}},\n\n{{random:sctempnote_purpose}} {{random:sctempnote_detail}} {{random:sc_console_deploy}}\n\n{{random:sctempnote_ref}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "scgponote",
+      "trigger": ":scgponote",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "ScreenConnect GPO MSI finder ticket note",
+      "template": "{{greeting}},\n\n{{random:scgponote_purpose}} {{random:scgponote_detail}} {{random:sc_console_deploy}}\n\n{{random:scgponote_ref}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "cwcert",
+      "trigger": ":cwcert",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "ConnectWise revoked cert / ScreenConnect FP note",
+      "template": "{{greeting}},\n\n{{random:cwcert_finding}} {{random:cwcert_detail}} {{random:cwcert_action}} {{random:cwcert_deploy}} {{random:soc_fp_reported}}\n\n{{random:cwcert_ref}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "dellrem",
+      "trigger": ":dellrem",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "Dell SA Remediation backup FP note",
+      "template": "{{greeting}},\n\n{{random:dellrem_finding}} {{random:dellrem_detail}} {{random:dellrem_action}} {{random:sc_console_deploy}} {{random:soc_fp_reported}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "hptpdel",
+      "trigger": ":hptpdel",
+      "enabled": true,
+      "category": "ScreenConnect scripts",
+      "type": "static",
+      "description": "SC console: HP Touchpoint cleanup (-Delete)",
+      "template": "#!ps\n#timeout=120000\n#maxlength=100000\n[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n$repo = 'monobrau/hp-touchpointanalytics-cleanup'\n$url = \"https://raw.githubusercontent.com/$repo/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0\"\n$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content\n& ([ScriptBlock]::Create($script)) -Delete",
+      "output": "paste_lf"
+    },
+    {
+      "id": "sctempdel",
+      "trigger": ":sctempdel",
+      "enabled": true,
+      "category": "ScreenConnect scripts",
+      "type": "static",
+      "description": "SC console: ScreenConnect temp cleanup (-Delete)",
+      "template": "#!ps\n#timeout=120000\n#maxlength=100000\n[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n$repo = 'monobrau/screenconnect-temp-cleanup'\n$url = \"https://raw.githubusercontent.com/$repo/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0\"\n$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content\n& ([ScriptBlock]::Create($script)) -Delete",
+      "output": "paste_lf"
+    },
+    {
+      "id": "scgporun",
+      "trigger": ":scgporun",
+      "enabled": true,
+      "category": "ScreenConnect scripts",
+      "type": "static",
+      "description": "SC console: ScreenConnect GPO MSI finder",
+      "template": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$p=Join-Path $env:TEMP 'Find-ScreenConnectGPO.ps1'; Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1' -OutFile $p -UseBasicParsing; $f=@(Get-Content $p -TotalCount 15 | Where-Object { $_.Trim() })[0]; if ($f -match '^\\s*(<!DOCTYPE|<html\\b|<head\\b)') { Write-Error ('Download looks like HTML, not the script (proxy, TLS inspection, or web filter). Path: ' + $p); exit 1 }; & $p\"",
+      "output": "paste_lf"
     }
   ]
 }

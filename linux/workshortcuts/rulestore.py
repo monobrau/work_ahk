@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -14,6 +15,17 @@ from .paths import DATA_DIR, HOTKEYS_PATH, HOTSTRINGS_PATH, PHRASE_BANKS_PATH
 log = logging.getLogger(__name__)
 
 _FILES = (("hotstrings", "hotstrings.json"), ("hotkeys", "hotkeys.json"), ("banks", "phrase_banks.json"))
+_BANK_REF = re.compile(r"\{\{\s*random:\s*([^{}\s]+)\s*\}\}")
+
+
+def bank_references(text: str) -> list[str]:
+    """Phrase banks a template picks from with {{random:name}}, in order of first use."""
+    return list(dict.fromkeys(_BANK_REF.findall(text or "")))
+
+
+def rule_texts(rule: dict[str, Any]) -> list[str]:
+    ai = rule.get("ai") or {}
+    return [str(t) for t in (rule.get("template"), rule.get("fallback_template"), ai.get("system"), ai.get("user")) if t]
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -197,16 +209,58 @@ class RuleStore:
             _write_json(self.phrase_banks_path, {"banks": self.phrase_banks})
             self._mtimes[self.phrase_banks_path] = self._mtime(self.phrase_banks_path)
 
-    def upsert_hotstring(self, rule: dict[str, Any]) -> None:
+    def upsert_hotstring(self, rule: dict[str, Any], original_id: str | None = None) -> None:
+        """Save ``rule``. With ``original_id`` it replaces that rule in place, so a rename keeps no copy."""
         with self._lock:
             rules = list(self.hotstrings)
+            match = original_id or rule.get("id")
             for i, existing in enumerate(rules):
-                if existing.get("id") == rule.get("id"):
+                if existing.get("id") == match:
                     rules[i] = rule
                     break
             else:
                 rules.append(rule)
             self.save_hotstrings(rules)
+
+    def update_banks(self, banks: dict[str, list[str]]) -> None:
+        with self._lock:
+            merged = dict(self.phrase_banks)
+            merged.update(banks)
+            self.save_phrase_banks(merged)
+
+    def rename_bank(self, old: str, new: str) -> int:
+        """Rename a phrase bank and every {{random:old}} that uses it. Returns how many rules changed."""
+
+        def swap(text: str) -> str:
+            return _BANK_REF.sub(lambda m: "{{random:%s}}" % new if m.group(1) == old else m.group(0), text)
+
+        with self._lock:
+            banks = {(new if name == old else name): [swap(p) for p in phrases] for name, phrases in self.phrase_banks.items()}
+            changed = 0
+            rules = []
+            for rule in self.hotstrings:
+                if old not in {ref for text in rule_texts(rule) for ref in bank_references(text)}:
+                    rules.append(rule)
+                    continue
+                rule = json.loads(json.dumps(rule))
+                for key in ("template", "fallback_template"):
+                    if rule.get(key):
+                        rule[key] = swap(rule[key])
+                for key in ("system", "user"):
+                    if (rule.get("ai") or {}).get(key):
+                        rule["ai"][key] = swap(rule["ai"][key])
+                rules.append(rule)
+                changed += 1
+            self.save_phrase_banks(banks)
+            self.save_hotstrings(rules)
+            return changed
+
+    def delete_bank(self, name: str) -> bool:
+        with self._lock:
+            if name not in self.phrase_banks:
+                return False
+            self.save_phrase_banks({k: v for k, v in self.phrase_banks.items() if k != name})
+            return True
 
     def delete_hotstring(self, rule_id: str) -> bool:
         with self._lock:
@@ -217,11 +271,12 @@ class RuleStore:
             self.save_hotstrings(rules)
             return True
 
-    def upsert_hotkey(self, rule: dict[str, Any]) -> None:
+    def upsert_hotkey(self, rule: dict[str, Any], original_id: str | None = None) -> None:
         with self._lock:
             rules = list(self.hotkeys)
+            match = original_id or rule.get("id")
             for i, existing in enumerate(rules):
-                if existing.get("id") == rule.get("id"):
+                if existing.get("id") == match:
                     rules[i] = rule
                     break
             else:
@@ -236,3 +291,9 @@ class RuleStore:
                 return False
             self.save_hotkeys(rules)
             return True
+
+
+if __name__ == "__main__":
+    # AutoHotkey runs this at startup so this machine's files exist and have the newest repo defaults.
+    _store = RuleStore()
+    print(f"{len(_store.hotstrings)} hotstrings, {len(_store.phrase_banks)} phrase banks in {_store.hotstrings_path.parent}")

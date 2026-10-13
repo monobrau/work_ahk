@@ -66,6 +66,28 @@ def test_entries_added_to_the_repo_later_arrive_but_deleted_ones_stay_deleted():
         assert store.phrase_banks == {"greet": ["Hello"], "bye": ["Bye"]}
 
 
+def test_a_rename_replaces_the_rule_in_place():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "a"}])
+        store = _store(root)
+        store.upsert_hotstring({"id": "x", "trigger": ":x"})
+        store.upsert_hotstring({"id": "hello", "trigger": ":hi"}, original_id="hi")
+        assert [r["id"] for r in store.hotstrings] == ["hello", "x"]
+
+
+def test_renaming_a_bank_updates_templates_ai_prompts_and_other_banks():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [], banks={"greet": ["Hello"], "both": ["{{random:greet}} there"]})
+        store = _store(root)
+        store.upsert_hotstring({"id": "hi", "trigger": ":hi", "template": "{{ random:greet }}!", "ai": {"user": "{{random:greet}}"}})
+        assert store.rename_bank("greet", "hello") == 1
+        assert store.get_hotstring("hi")["template"] == "{{random:hello}}!"
+        assert store.get_hotstring("hi")["ai"]["user"] == "{{random:hello}}"
+        assert store.phrase_banks == {"hello": ["Hello"], "both": ["{{random:hello}} there"]}
+
+
 def test_a_pull_that_changes_the_defaults_is_picked_up_by_the_poller():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

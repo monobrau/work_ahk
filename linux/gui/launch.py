@@ -47,6 +47,8 @@ def main() -> int:
         port=args.port,
         reload=False,
         app_dir=str(LINUX_ROOT),
+        # Under pythonw there is no stdout, and uvicorn's default log formatter needs one.
+        log_config=uvicorn.config.LOGGING_CONFIG if sys.stdout else None,
     )
     return 0
 

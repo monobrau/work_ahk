@@ -20,9 +20,9 @@
 ; MODULES:
 ;   - config.ahk: Configuration management
 ;   - utilities.ahk: Helper functions and utilities
-;   - email_shortcuts.ahk: Email addresses and responses
-;   - ticket_responses.ahk: Ticket automation and generators
-;   - system_tools.ahk: System commands and hotkeys
+;   - hotstrings.ahk: Shared hotstrings (JSON, edited in the web config GUI)
+;   - email_shortcuts.ahk, ticket_responses.ahk: Hotstrings that need AHK code
+;   - system_tools.ahk: Quick-access hotkeys
 ;   - subnet_calc.ahk: CIDR / IP+mask calculator (Ctrl+Alt+S)
 ;
 ; =============================================================================
@@ -57,6 +57,7 @@ try {
     #Include lib/system_tools.ahk
     #Include lib/subnet_calc.ahk
     #Include lib/keeper_fill.ahk
+    #Include lib/hotstrings.ahk
 
     ; Startup complete
     TrayTip("Work Shortcuts Ready!", "All modules loaded successfully", 1)
@@ -76,6 +77,7 @@ A_TrayMenu.Add("Work Shortcuts v2.0.0", (*) => ShowAbout())
 A_TrayMenu.Default := "Work Shortcuts v2.0.0"
 A_TrayMenu.Add()
 A_TrayMenu.Add("Shortcuts Reference`tCtrl+Shift+H", (*) => ShowShortcutsReference())
+A_TrayMenu.Add("Edit Hotstrings…", (*) => SharedHotstrings.OpenEditor())
 A_TrayMenu.Add("Open Config File", (*) => EditConfig())
 A_TrayMenu.Add("Open Script Folder", (*) => Run(A_ScriptDir))
 A_TrayMenu.Add("View README", (*) => ViewReadme())
@@ -192,8 +194,8 @@ ShowShortcutsReference(*) {
 }
 
 GetShortcutsCatalog() {
-    ; [Category, Shortcut, Description]
-    return [
+    ; [Category, Shortcut, Description]; the shared hotstrings come from the JSON list
+    catalog := [
         ["Hotkey", "Ctrl+Shift+S", "Open SOC ticket (Barracuda XDR)"],
         ["Hotkey", "Ctrl+Shift+C", "Open ConnectWise ticket"],
         ["Hotkey", "Ctrl+Shift+I", "IP address lookup (AbuseIPDB)"],
@@ -204,52 +206,12 @@ GetShortcutsCatalog() {
         ["Hotkey", "Ctrl+Shift+H", "Open this shortcuts reference"],
         ["Hotkey", "Ctrl+Shift+/", "Open this shortcuts reference (alternate)"],
 
-        ["Email", "::soc", "SOC email address"],
-        ["Email", "::ckr", "Personal work email"],
-        ["Email", "::ckg", "Personal Gmail"],
-        ["Email", "::alt", "Personal Knospe.org email"],
-        ["Email", "::sup", "Support email"],
-        ["Email", "::lic", "Licensing email"],
-        ["Response", "::hi", "Time-based greeting"],
-        ["Response", "::bye", "Sign-off with weekend wish (Fridays)"],
-        ["Response", "::mobilegeo", "Mobile ISP geo-IP inaccuracy explanation"],
-        ["Response", "::sw", "SOC whitelist request for authorized workstation IP"],
-        ["Response", "::sg", "SOC geo-IP false positive whitelist request"],
-        ["Response", "::phshnote", "Phishing education note"],
-
-        ["Ticket", "::sched", "Open scheduling form"],
-        ["Ticket", "::dscan", "Disk scan results formatter"],
-        ["Ticket", "::sa", "SOC authorized activity response"],
-        ["Ticket", "::st", "SOC true positive response"],
-        ["Ticket", "::sf", "SOC false positive response"],
-        ["Ticket", "::soffline", "SOC offline workstation response"],
-        ["Ticket", "::sec", "SOC security firm / whitelist response"],
-        ["Ticket", "::pwlist", "Huntress unsecured password file response"],
-        ["Ticket", "::hptpnote", "HP Touchpoint Analytics false positive note"],
-        ["Ticket", "::cwcert", "ConnectWise revoked cert / ScreenConnect FP note"],
-        ["Ticket", "::dellrem", "Dell SA Remediation backup FP note"],
-        ["Ticket", "::sctempnote", "ScreenConnect temp cleanup ticket note"],
-        ["Ticket", "::scgponote", "ScreenConnect GPO MSI finder ticket note"],
-
-        ["SC Console", "::hptpdel", "HP Touchpoint cleanup (-Delete)"],
-        ["SC Console", "::sctempdel", "Temp cleanup (-Delete)"],
-        ["SC Console", "::scgporun", "GPO MSI finder run"],
-
-        ["System", "::sfc", "System file checker command"],
-        ["System", "::dism", "DISM repair command"],
-        ["System", "::chkscan", "Complete disk check sequence"],
-        ["System", "::psone", "PowerShell bypass execution"],
-        ["System", "::ntpconfig", "NTP server configuration script"],
-        ["System", "::s1", "Insert SentinelOne"],
-        ["System", "::xdr", "Insert Barracuda XDR"],
-
-        ["Utility", "::ip", "Display public IP address"],
-        ["Utility", "::date", "Insert current date/time"],
-        ["Utility", "@iso", "Insert ISO date format"],
-        ["Utility", "::gribble", "Paste gribble image"],
-        ["Utility", "::cloud", "Paste cloud image"],
-        ["Utility", "::patsignal", "Paste Pat Signal image"]
+        ["AHK code", ":mirror", "Teams mirror GIF (Teams GIF search)"],
+        ["AHK code", ":outlookmsg", "New SOC email in Outlook"]
     ]
+    for row in SharedHotstrings.CatalogRows()
+        catalog.Push(row)
+    return catalog
 }
 
 PopulateShortcutsList(lv, catalog, filterText) {
