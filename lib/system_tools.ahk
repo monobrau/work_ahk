@@ -133,15 +133,6 @@
     }
 }
 
-; Ctrl+Alt+E: Connect to Exchange Online
-<^<!e::{
-    try {
-        Run('PowerShell.exe -NoExit -ExecutionPolicy Bypass -Command "Connect-ExchangeOnline"')
-    } catch Error as err {
-        MsgBox("Failed to launch PowerShell: " . err.Message, "PowerShell Error", "Icon!")
-    }
-}
-
 ; Ctrl+Alt+Shift+G: Open General folder
 ^!+g::{
     generalPath := Config.GetPath("general_folder")

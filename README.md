@@ -63,7 +63,6 @@ tooltip_long=5000
 | `Ctrl+Shift+C` | Open a ConnectWise ticket |
 | `Ctrl+Shift+I` | Look up an IP on AbuseIPDB |
 | `Ctrl+Shift+`` ` | Search a CVE on NVD |
-| `Ctrl+Alt+E` | PowerShell with Exchange Online connected |
 | `Ctrl+Alt+S` | Subnet calculator (CIDR, or IP and mask; uses the clipboard if it looks valid) |
 | `Ctrl+Alt+Shift+G` | Open the general folder |
 | `Ctrl+Alt+Shift+A` | Open the AutoHotkey folder |
@@ -94,7 +93,6 @@ Type the shortcut and it expands.
 main.ahk                 entry point
 config.ini               your settings (gitignored)
 config.ini.example       settings template
-work_shortcuts.ahk       original single-file script (legacy)
 lib/
   config.ahk             loads config.ini
   utilities.ahk          shared helpers

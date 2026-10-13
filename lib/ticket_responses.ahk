@@ -5,6 +5,30 @@
 ; =============================================================================
 
 ; =============================================================================
+; QUICK TICKET NOTES
+; =============================================================================
+
+:*::rdcanc::{
+    SendText('"Cancelled per standing directive on this ticket type.`n`n-' . Config.GetFirstName() . '"')
+}
+
+:*::vsgood::{
+    SendText("External vulnerability scan is compliant. No action is required.")
+}
+
+:*::vshand::{
+    SendText("Vulnerability Scan Remediation CSL Handoff")
+}
+
+:*::vsopp::{
+    SendText("Vulnerability Scan Remediation")
+}
+
+:*::bold::{
+    SendText("Bold=Covered by RMIT+")
+}
+
+; =============================================================================
 ; COMPLEX AUTOMATED RESPONSES
 ; =============================================================================
 
@@ -90,6 +114,79 @@
     SendText(message)
 }
 
+:*::whrip::{
+    intros := [
+        "Attention Gemini Team Member,",
+        "Hello Gemini Team,",
+        "Hi Gemini Team Member,"
+    ]
+
+    requests := [
+        "Please log into the firewall and review the SSL-VPN logs. Find the source IP address for this activity, then verify the appropriate RR-Blocking group is included in the negated allow list for SSL-VPN. After that, request the IP address be blocked by R-TIF.",
+        "Could you please check the firewall SSL-VPN logs, locate the source IP for this activity, confirm the RR-Blocking group is properly configured in the negated allow list, and then submit a request to R-TIF for IP blocking?",
+        "Please access the firewall to review SSL-VPN logs, identify the source IP address for this activity, verify the RR-Blocking group configuration in the negated allow list, and coordinate with R-TIF for IP blocking."
+    ]
+
+    signoffs := [
+        "Thank you,`n" . Config.GetFirstName(),
+        "Thanks,`n" . Config.GetFirstName(),
+        "Appreciate your help,`n" . Config.GetFirstName()
+    ]
+
+    intro := intros[Random(1, intros.Length)]
+    request := requests[Random(1, requests.Length)]
+    signoff := signoffs[Random(1, signoffs.Length)]
+
+    message := intro . "`n`n" . request . "`n`nhttps://teams.microsoft.com/l/entity/26bc2873-6023-480c-a11b-76b66605ce8c/_djb2_msteams_prefix_2195833552?context=%7B%22channelId%22%3A%2219%3Aeead4c22c0574783b3f790e87f55f6c6%40thread.tacv2%22%7D&tenantId=6517c609-65ce-4f8f-90d4-f382b3c12727`n`n" . signoff
+
+    SendText(message)
+}
+
+:*::365secret::{
+    tasks := [
+        "Logged into Barracuda XDR portal`nReviewed Microsoft Office 365 integration`nIntegration reported that the Entra application secret had expired`nLogged into Microsoft Entra`nReviewed the secret and confirmed it had expired`nGenerated new secret with description SKOUT`nImplemented new secret in Barracuda XDR portal`nWaited until change propagated`nTested new secret`nTest was successful`nSaved secret in the portal`nAll tasks complete",
+        "Accessed Barracuda XDR portal`nChecked Microsoft Office 365 integration status`nFound that the Entra application secret had expired`nSigned into Microsoft Entra admin center`nConfirmed the expiration of the existing secret`nCreated new secret with SKOUT description`nUpdated the secret in Barracuda XDR portal`nAllowed time for changes to propagate`nVerified new secret functionality`nConfirmed successful operation`nSaved configuration changes`nProcess completed successfully"
+    ]
+
+    task := tasks[Random(1, tasks.Length)]
+    SendText(task)
+}
+
+:*::vsdone::{
+    summaries := [
+        "-Compiled information for an opportunity`n-Generated Opportunity`n-Compiled remediation items for opportunity`n-All scan tasks complete`n-Next Step: Remediation (new ticket)`n-Closing this ticket",
+        "-Gathered data for opportunity creation`n-Created new opportunity record`n-Assembled remediation task list`n-Vulnerability scanning completed`n-Next Step: Remediation work (separate ticket)`n-Ticket closure proceeding",
+        "-Collected opportunity information`n-Opportunity has been generated`n-Remediation items documented`n-Scanning phase completed`n-Next Step: Remediation implementation (new ticket)`n-This ticket is now being closed"
+    ]
+
+    summary := summaries[Random(1, summaries.Length)]
+    SendText(summary)
+}
+
+:*::condacc::{
+    intros := [
+        "Can you please confirm this was legitimate and authorized activity?",
+        "I need to verify if this sign-in attempt was authorized.",
+        "Could you help me confirm whether this was a legitimate login attempt?"
+    ]
+
+    conclusions := [
+        "If you want this user to be able to sign in from this location I could change your conditional access policy.",
+        "I can adjust the conditional access policy if this location should be allowed.",
+        "Let me know if you'd like me to modify the policy to allow this location."
+    ]
+
+    intro := intros[Random(1, intros.Length)]
+    conclusion := conclusions[Random(1, conclusions.Length)]
+
+    oldClip := A_Clipboard
+    SendText(intro . "`n`nThis user tried to sign in from the country: `n")
+    Sleep(100)
+    Send("^v")
+    SendText("`n`nYour conditional access policy blocked this user from signing in from this location.`n`n" . conclusion . "`n`nHowever if this is not legitimate I would recommend changing this users password immediately.`n`nThank you,`n" . Config.GetUserName())
+    A_Clipboard := oldClip
+}
+
 ; =============================================================================
 ; INTELLIGENT SOC RESPONSES
 ; =============================================================================
@@ -135,6 +232,21 @@ SendSOCResponse(messageType) {
 
     A_Clipboard := message
     Send("^v")
+}
+
+:*::outlooksoc::{
+    try {
+        outlook := ComObject("Outlook.Application")
+        mail := outlook.CreateItem(0)
+        mail.Subject := "SOC Alert - Investigation Required"
+        mail.To := Config.GetEmail("soc")
+        mail.Body := "SOC Team,`n`n" . GetTimeGreeting() . "`n`n" . GetRandomPhrase("review") . " " . GetRandomPhrase("investigation") . "`n`nPlease review and respond accordingly.`n`n" . Config.GetUserName()
+        mail.Display()
+        ToolTip("SOC email created in Outlook!")
+        SetTimer(() => ToolTip(), -3000)
+    } catch Error as err {
+        MsgBox("Error: " . err.Message)
+    }
 }
 
 ; =============================================================================

@@ -153,7 +153,6 @@ ViewReadme() {
     Ctrl+Shift+C ........ Open ConnectWise ticket
     Ctrl+Shift+I ........ IP address lookup (AbuseIPDB)
     Ctrl+Shift+` ........ CVE vulnerability search
-    Ctrl+Alt+E .......... Connect to Exchange Online (PowerShell)
     Ctrl+Alt+S .......... Subnet calculator (CIDR or IP + mask)
     Ctrl+Alt+Shift+G .... Open General folder
     Ctrl+Alt+Shift+A .... Open AutoHotkey folder
