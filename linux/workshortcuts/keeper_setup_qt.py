@@ -224,7 +224,8 @@ class SetupWindow(QWidget):
         everything = packages_ok and saved and signed_in
         self._buttons["packages"].setEnabled(idle and not packages_ok)
         self._buttons["email"].setEnabled(idle and self._valid_email() and self.email_edit.text().strip() != self._state["email"])
-        self._buttons["signin"].setEnabled(idle and packages_ok and saved and not signed_in)
+        # Stays on when signed in: Keeper can end a saved session that still looks valid here.
+        self._buttons["signin"].setEnabled(idle and packages_ok and saved)
         self.setup_button.setEnabled(idle and not everything)
         self.setup_button.setText("All set" if everything else "Set up Keeper Fill")
 

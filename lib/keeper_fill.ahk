@@ -177,7 +177,8 @@ class KeeperSetup {
             this.Mark("signin", false, "", "Signing in (see browser and phone)")
         else
             this.Mark("signin", state.signedIn, "Signed in", "Not signed in")
-        this.Ctl["signinBtn"].Enabled := packagesOk && state.email != "" && !state.signedIn && !this.WaitingForSignIn
+        ; Stays on when signed in: Keeper can end a saved session that still looks valid here.
+        this.Ctl["signinBtn"].Enabled := packagesOk && state.email != "" && !this.WaitingForSignIn
         return state
     }
 

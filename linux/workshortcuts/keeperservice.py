@@ -64,7 +64,8 @@ class KeeperService:
         self._worker = KeeperWorker(user=self._login_user)
         self._worker.on_login_required = self._on_login_required
         self._login_lock = threading.Lock()
-        self._login_busy = False
+        self._login_busy = False  # the logged-out alert is showing, or a sign-in is running
+        self._login_running = False  # a sign-in is running
         self._login_quiet_until = 0.0
         self._touched = time.monotonic()
         self._idle_thread: threading.Thread | None = None
@@ -125,7 +126,15 @@ class KeeperService:
             if not clicked:
                 log.info("Keeper sign-in alert closed without a click")
                 return
-            self._sign_in()
+            with self._login_lock:
+                if self._login_running:  # started from the tray menu while the alert was up
+                    return
+                self._login_running = True
+            try:
+                self._sign_in()
+            finally:
+                with self._login_lock:
+                    self._login_running = False
         except Exception:
             log.exception("Keeper sign-in offer failed")
         finally:
@@ -135,9 +144,10 @@ class KeeperService:
     def ui_login(self) -> None:
         """Sign in now, from a menu item, without waiting for an alert to be clicked."""
         with self._login_lock:
-            if self._login_busy:
+            if self._login_running:
+                _notify("Keeper", "Sign-in is already in progress. Finish it in your browser and on your phone.")
                 return
-            self._login_busy = True
+            self._login_busy = self._login_running = True
             self._login_quiet_until = time.monotonic() + _LOGIN_ALERT_QUIET_S
 
         def run() -> None:
@@ -147,7 +157,7 @@ class KeeperService:
                 log.exception("Keeper sign-in failed")
             finally:
                 with self._login_lock:
-                    self._login_busy = False
+                    self._login_busy = self._login_running = False
 
         threading.Thread(target=run, name="keeper-login", daemon=True).start()
 
@@ -597,13 +607,15 @@ class KeeperService:
 
     def _search(self, term: str) -> list[SearchHit]:
         with self._login_lock:
-            signing_in = self._login_busy
+            alert_open, signing_in = self._login_busy, self._login_running
         self._fillers()
         with self._index_lock:
             docs = None if self._search_docs is None else list(self._search_docs)
         if docs is None:
             if signing_in:
                 raise KeeperError("Sign-in is still in progress. Finish the approval on your phone, then search again.")
+            if alert_open:
+                raise KeeperError("Keeper is logged out. Click the Keeper alert, or Sign in to Keeper in the tray menu.")
             return self._vault().search(term)
         hits = [
             SearchHit(uid=doc.uid, title=doc.title or doc.uid, folder=doc.folder)

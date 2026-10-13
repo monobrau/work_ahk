@@ -127,6 +127,17 @@ def test_failed_sign_in_says_why_and_allows_a_retry():
     assert "Approve this device" in window.details.toPlainText()
 
 
+def test_sign_in_stays_available_when_the_saved_session_looks_valid():
+    if keeper_setup_qt is None:
+        return
+    fake = _Fake(missing=(), email="ada@example.com", signed_in=True)
+    app, window = _window(fake, _config("[Keeper]\nemail=ada@example.com\n"))
+    assert window._buttons["signin"].isEnabled()  # Keeper may have ended the session anyway
+    window._buttons["signin"].click()
+    _wait(app, lambda: not window._busy)
+    assert fake.calls[0] == "sign_in ada@example.com"
+
+
 def test_window_rejects_a_bad_email_and_saves_the_startup_choice():
     if keeper_setup_qt is None:
         return

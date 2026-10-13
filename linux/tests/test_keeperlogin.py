@@ -606,6 +606,60 @@ def test_failed_sign_in_reports_and_allows_a_later_alert():
     assert service._login_quiet_until > 0  # quiet period still applies
 
 
+def _search_error(service):
+    with mock.patch.object(service, "_fillers", lambda: []):
+        try:
+            service._search("acme")
+        except KeeperError as exc:
+            return str(exc)
+    return ""
+
+
+def test_search_while_the_alert_waits_for_a_click_says_logged_out_not_in_progress():
+    seen = {}
+
+    def alert(_title, _body):
+        seen["error"] = _search_error(service)
+        return False
+
+    service, _calls, patches = _service_with_alert(clicked=False)
+    patches[0] = mock.patch.object(keeperservice, "_notify_action", alert)
+    _run(patches, service._on_login_required)
+    assert "logged out" in seen["error"] and "in progress" not in seen["error"]
+
+
+def test_tray_sign_in_works_while_the_logged_out_alert_is_showing():
+    def alert(_title, _body):
+        service.ui_login()
+        return False
+
+    service, calls, patches = _service_with_alert(clicked=False)
+    patches[0] = mock.patch.object(keeperservice, "_notify_action", alert)
+    _run(patches, service._on_login_required)
+    assert calls["logins"] == ["me@example.com"]
+
+
+def test_clicking_the_alert_during_a_tray_sign_in_does_not_start_a_second_one():
+    service, calls, patches = _service_with_alert(clicked=True)
+    service._login_running = True
+    _run(patches, service._on_login_required)
+    assert calls["logins"] == []
+    assert service._login_running is True  # still the tray's sign-in
+
+
+def test_search_during_a_sign_in_says_in_progress():
+    seen = {}
+
+    def login(_user, on_notice=None):
+        seen["error"] = _search_error(service)
+        return False, "Timed out"
+
+    service, _calls, patches = _service_with_alert(clicked=True)
+    patches[1] = mock.patch.object(keeperservice, "run_login", login)
+    _run(patches, service._on_login_required)
+    assert "in progress" in seen["error"]
+
+
 def test_code_prompt_falls_back_to_tk_when_kdialog_is_missing():
     from workshortcuts import keeper_login
 
