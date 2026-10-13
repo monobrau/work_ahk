@@ -294,6 +294,41 @@ CheckWindowActive(windowTitle) {
 }
 
 /**
+ * PasteScScript - Paste ScreenConnect console script text without CR
+ * Uses CF_UNICODETEXT with LF-only newlines so SC does not treat CR as Enter.
+ * @param scriptText String - Multi-line or single-line script to paste
+ */
+PasteScScript(scriptText) {
+    scriptText := StrReplace(scriptText, "`r`n", "`n")
+    scriptText := StrReplace(scriptText, "`r", "")
+    scriptText := RTrim(scriptText, "`n")
+
+    if !DllCall("OpenClipboard", "Ptr", A_ScriptHwnd) {
+        A_Clipboard := scriptText
+        ClipWait(0.5)
+        Send("^v")
+        return
+    }
+    DllCall("EmptyClipboard")
+    size := (StrLen(scriptText) + 1) * 2
+    hMem := DllCall("GlobalAlloc", "UInt", 0x0002, "Ptr", size, "Ptr")  ; GMEM_MOVEABLE
+    if !hMem {
+        DllCall("CloseClipboard")
+        A_Clipboard := scriptText
+        ClipWait(0.5)
+        Send("^v")
+        return
+    }
+    pMem := DllCall("GlobalLock", "Ptr", hMem, "Ptr")
+    StrPut(scriptText, pMem, "UTF-16")
+    DllCall("GlobalUnlock", "Ptr", hMem)
+    DllCall("SetClipboardData", "UInt", 13, "Ptr", hMem)  ; CF_UNICODETEXT
+    DllCall("CloseClipboard")
+    ClipWait(0.5)
+    Send("^v")
+}
+
+/**
  * PasteImageFromUrl - Downloads/caches an image and pastes it via clipboard
  * @param url String - Image URL
  * @param cacheFileName String - Filename in A_Temp for cache

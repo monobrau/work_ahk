@@ -142,6 +142,65 @@
     SendText(message)
 }
 
+:*::hptpnote::{
+    Send("{Backspace 9}")  ; Remove the colon and trigger text (":hptpnote")
+    findings := [
+        "This is a false positive detection of HP Touchpoint Analytics service.",
+        "This alert is a false positive for HP Touchpoint Analytics.",
+        "This is a false positive for the HP Touchpoint Analytics service.",
+        "I've confirmed this is a false positive detection related to HP Touchpoint Analytics.",
+        "The activity flagged here is HP Touchpoint Analytics and is a false positive."
+    ]
+
+    valueNotes := [
+        "This is an optional HP telemetry/analytics component and is not required for day-to-day work or core device functionality.",
+        "HP Touchpoint Analytics is optional vendor telemetry and does not provide meaningful value for most clients or end users.",
+        "This software is not needed for normal productivity and can be safely removed without impacting business use of the machine.",
+        "It is an HP analytics/telemetry service rather than a business application, so removing it should not affect end-user work."
+    ]
+
+    actions := [
+        "I've run a script against the tenant in an attempt to reduce such false positives in the future.",
+        "I've run a cleanup script against the tenant to help reduce these false positives going forward.",
+        "I've executed a tenant cleanup script to reduce future false positives of this type.",
+        "I've applied a cleanup script at the tenant level to help cut down on repeat false positives.",
+        "I ran a script against the tenant to remove HP Touchpoint Analytics where present and reduce future noise."
+    ]
+
+    deployNotes := [
+        "This was deployed via the ScreenConnect command console.",
+        "I ran this through the ScreenConnect command console.",
+        "For reference, this was executed from the ScreenConnect command console.",
+        "Deployment method: ScreenConnect command console."
+    ]
+
+    socNotes := [
+        "I've also reported this as a false positive to the SOC.",
+        "I've reported this to the SOC as a false positive as well.",
+        "This has also been reported to the SOC as a false positive.",
+        "I flagged this with the SOC as a false positive."
+    ]
+
+    refs := [
+        "Script reference: https://github.com/monobrau/hp-touchpointanalytics-cleanup`nRaw script: https://raw.githubusercontent.com/monobrau/hp-touchpointanalytics-cleanup/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0",
+        "Cleanup script: https://github.com/monobrau/hp-touchpointanalytics-cleanup`nDirect script URL: https://raw.githubusercontent.com/monobrau/hp-touchpointanalytics-cleanup/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0"
+    ]
+
+    greeting := GetTimeGreeting()
+    finding := findings[Random(1, findings.Length)]
+    valueNote := valueNotes[Random(1, valueNotes.Length)]
+    action := actions[Random(1, actions.Length)]
+    deployNote := deployNotes[Random(1, deployNotes.Length)]
+    socNote := socNotes[Random(1, socNotes.Length)]
+    ref := refs[Random(1, refs.Length)]
+    signoff := GetRandomPhrase("signoff")
+
+    message := Format("{1},`n`n{2} {3} {4} {5} {6}`n`n{7}`n`n{8}`n`n{9}",
+        greeting, finding, valueNote, action, deployNote, socNote, ref, signoff, Config.GetUserName())
+
+    SendText(message)
+}
+
 :*::365secret::{
     tasks := [
         "Logged into Barracuda XDR portal`nReviewed Microsoft Office 365 integration`nIntegration reported that the Entra application secret had expired`nLogged into Microsoft Entra`nReviewed the secret and confirmed it had expired`nGenerated new secret with description SKOUT`nImplemented new secret in Barracuda XDR portal`nWaited until change propagated`nTested new secret`nTest was successful`nSaved secret in the portal`nAll tasks complete",
@@ -185,6 +244,190 @@
     Send("^v")
     SendText("`n`nYour conditional access policy blocked this user from signing in from this location.`n`n" . conclusion . "`n`nHowever if this is not legitimate I would recommend changing this users password immediately.`n`nThank you,`n" . Config.GetUserName())
     A_Clipboard := oldClip
+}
+
+:*::sctempnote::{
+    Send("{Backspace 11}")  ; Remove the colon and trigger text (":sctempnote")
+    purposes := [
+        "I ran a ScreenConnect temp cleanup on this endpoint to remove leftover ScreenConnect temp folders and old installer files.",
+        "I cleaned stale ScreenConnect temp folders and outdated installer copies from this machine.",
+        "I executed a ScreenConnect temp cleanup to clear leftover session temp folders, old installers, and related package-cache clutter.",
+        "I ran cleanup for leftover ScreenConnect temporary files and superseded installer copies on this endpoint."
+    ]
+
+    details := [
+        "This does not remove the currently installed ScreenConnect client; it targets stale temp/cache copies and older installers only.",
+        "The active ScreenConnect client instance is preserved; only stale temp folders and older installer files are targeted.",
+        "The installed ScreenConnect client remains in place. This only removes leftover temp folders and older installer files that are no longer needed."
+    ]
+
+    deployNotes := [
+        "This was deployed via the ScreenConnect command console.",
+        "I ran this through the ScreenConnect command console.",
+        "For reference, this was executed from the ScreenConnect command console.",
+        "Deployment method: ScreenConnect command console."
+    ]
+
+    refs := [
+        "Script reference: https://github.com/monobrau/screenconnect-temp-cleanup`nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0",
+        "Cleanup script: https://github.com/monobrau/screenconnect-temp-cleanup`nDirect script URL: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0"
+    ]
+
+    greeting := GetTimeGreeting()
+    purpose := purposes[Random(1, purposes.Length)]
+    detail := details[Random(1, details.Length)]
+    deployNote := deployNotes[Random(1, deployNotes.Length)]
+    ref := refs[Random(1, refs.Length)]
+    signoff := GetRandomPhrase("signoff")
+
+    message := Format("{1},`n`n{2} {3} {4}`n`n{5}`n`n{6}`n`n{7}",
+        greeting, purpose, detail, deployNote, ref, signoff, Config.GetUserName())
+
+    SendText(message)
+}
+
+:*::scgponote::{
+    Send("{Backspace 10}")  ; Remove the colon and trigger text (":scgponote")
+    purposes := [
+        "I ran a ScreenConnect GPO MSI finder against this environment to identify Group Policy objects that deploy ScreenConnect/Control and related install scripts.",
+        "I checked Active Directory GPOs for ScreenConnect/Control software installation packages and scripts that may install ScreenConnect or CW Automate.",
+        "I ran a GPO discovery script to locate ScreenConnect/Control MSI deployments and any GPO scripts that appear to install ScreenConnect or Automate RMM.",
+        "I searched GPOs for ScreenConnect/Control software installation entries and related logon/startup scripts that may deploy remote access or RMM components."
+    ]
+
+    details := [
+        "This is a discovery/reporting script only; it does not modify GPOs or remove software.",
+        "No changes were made by this script. It only reports matching GPOs, MSI paths, and related scripts.",
+        "This was used for inventory/investigation only and does not remediate or uninstall anything by itself."
+    ]
+
+    deployNotes := [
+        "This was deployed via the ScreenConnect command console.",
+        "I ran this through the ScreenConnect command console.",
+        "For reference, this was executed from the ScreenConnect command console.",
+        "Deployment method: ScreenConnect command console."
+    ]
+
+    refs := [
+        "Script reference: https://github.com/monobrau/screenconnect-gpo-msi-finder`nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1",
+        "GPO finder script: https://github.com/monobrau/screenconnect-gpo-msi-finder`nDirect script URL: https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1"
+    ]
+
+    greeting := GetTimeGreeting()
+    purpose := purposes[Random(1, purposes.Length)]
+    detail := details[Random(1, details.Length)]
+    deployNote := deployNotes[Random(1, deployNotes.Length)]
+    ref := refs[Random(1, refs.Length)]
+    signoff := GetRandomPhrase("signoff")
+
+    message := Format("{1},`n`n{2} {3} {4}`n`n{5}`n`n{6}`n`n{7}",
+        greeting, purpose, detail, deployNote, ref, signoff, Config.GetUserName())
+
+    SendText(message)
+}
+
+:*::cwcert::{
+    Send("{Backspace 7}")  ; Remove the colon and trigger text (":cwcert")
+    findings := [
+        "This is a false positive related to ConnectWise ScreenConnect and the revoked code-signing certificate situation.",
+        "This alert is a false positive triggered by ConnectWise/ScreenConnect binaries associated with the revoked signing certificate.",
+        "I've confirmed this is a false positive tied to ConnectWise ScreenConnect certificate revocation detections, not active compromise.",
+        "The detection here matches known false positives from ConnectWise ScreenConnect after the code-signing certificate revocation."
+    ]
+
+    details := [
+        "ConnectWise rotated/revoked shared code-signing certificates used by ScreenConnect; security tools often flag older or residual signed binaries even when the activity is legitimate managed remote access.",
+        "EDR/AV commonly flags leftover or older ScreenConnect installers and related binaries after the ConnectWise certificate revocation, which produces false positives in managed environments.",
+        "This is expected noise from ConnectWise certificate changes affecting ScreenConnect signatures, not evidence of malicious remote-access malware on this host."
+    ]
+
+    actions := [
+        "I've reviewed the host, confirmed this is managed ScreenConnect activity/residuals, and cleaned leftover ScreenConnect installer/temp artifacts where appropriate.",
+        "I verified this against our ScreenConnect deployment and removed leftover installer/temp copies that commonly trigger these false positives.",
+        "I cleaned residual ScreenConnect installer/temp files on the endpoint to reduce repeat false positives from revoked-certificate detections."
+    ]
+
+    deployNotes := [
+        "Cleanup was deployed via the ScreenConnect command console.",
+        "I ran cleanup through the ScreenConnect command console.",
+        "For reference, remediation was executed from the ScreenConnect command console.",
+        "Deployment method: ScreenConnect command console."
+    ]
+
+    socNotes := [
+        "I've reported this to the SOC as a false positive.",
+        "This has been reported to the SOC as a false positive.",
+        "I flagged this with the SOC as a false positive.",
+        "I've also marked this as a false positive with the SOC."
+    ]
+
+    refs := [
+        "Related cleanup script: https://github.com/monobrau/screenconnect-temp-cleanup`nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0",
+        "ScreenConnect cleanup reference: https://github.com/monobrau/screenconnect-temp-cleanup"
+    ]
+
+    greeting := GetTimeGreeting()
+    finding := findings[Random(1, findings.Length)]
+    detail := details[Random(1, details.Length)]
+    action := actions[Random(1, actions.Length)]
+    deployNote := deployNotes[Random(1, deployNotes.Length)]
+    socNote := socNotes[Random(1, socNotes.Length)]
+    ref := refs[Random(1, refs.Length)]
+    signoff := GetRandomPhrase("signoff")
+
+    message := Format("{1},`n`n{2} {3} {4} {5} {6}`n`n{7}`n`n{8}`n`n{9}",
+        greeting, finding, detail, action, deployNote, socNote, ref, signoff, Config.GetUserName())
+
+    SendText(message)
+}
+
+:*::dellrem::{
+    Send("{Backspace 8}")  ; Remove the colon and trigger text (":dellrem")
+    findings := [
+        "This is a false positive related to Dell SupportAssist Remediation / SARemediation backup activity.",
+        "This alert is a false positive for Dell SupportAssist Remediation backup behavior on this endpoint.",
+        "I've confirmed this is a false positive tied to Dell SARemediation system-repair/backup components, not malicious activity.",
+        "The detection here matches Dell SupportAssist Remediation backup activity, which we treat as a false positive in these cases."
+    ]
+
+    details := [
+        "Dell SupportAssist Remediation can create large local system-repair/backup data under ProgramData and generate noisy process/file activity that security tools flag.",
+        "SARemediation backup/system-repair components are Dell OEM software. They often provide little operational value for managed clients and can trigger unnecessary security alerts.",
+        "This is Dell SupportAssist Remediation backup activity rather than attacker tooling. The local remediation/backup data is not required for normal business use of the machine."
+    ]
+
+    actions := [
+        "I've cleaned up Dell SupportAssist Remediation / SARemediation backup components on this endpoint to reduce disk use and repeat false positives.",
+        "I removed Dell SARemediation backup/remediation residuals from the host and will treat matching alerts as false positives going forward.",
+        "I remediated the Dell SupportAssist Remediation backup data/components on this machine to clear the alert and prevent recurrence where possible."
+    ]
+
+    deployNotes := [
+        "This was deployed via the ScreenConnect command console.",
+        "I ran this through the ScreenConnect command console.",
+        "For reference, this was executed from the ScreenConnect command console.",
+        "Deployment method: ScreenConnect command console."
+    ]
+
+    socNotes := [
+        "I've reported this to the SOC as a false positive.",
+        "This has been reported to the SOC as a false positive.",
+        "I flagged this with the SOC as a false positive.",
+        "I've also marked this as a false positive with the SOC."
+    ]
+
+    greeting := GetTimeGreeting()
+    finding := findings[Random(1, findings.Length)]
+    detail := details[Random(1, details.Length)]
+    action := actions[Random(1, actions.Length)]
+    deployNote := deployNotes[Random(1, deployNotes.Length)]
+    socNote := socNotes[Random(1, socNotes.Length)]
+    signoff := GetRandomPhrase("signoff")
+
+    message := Format("{1},`n`n{2} {3} {4} {5} {6}`n`n{7}`n`n{8}",
+        greeting, finding, detail, action, deployNote, socNote, signoff, Config.GetUserName())
+
+    SendText(message)
 }
 
 ; =============================================================================
@@ -234,7 +477,8 @@ SendSOCResponse(messageType) {
     Send("^v")
 }
 
-:*::outlooksoc::{
+:*::outlookmsg::{
+    Send("{Backspace 11}")  ; Remove the colon and trigger text (":outlookmsg") — avoids :*::soc suffix clash
     try {
         outlook := ComObject("Outlook.Application")
         mail := outlook.CreateItem(0)
@@ -253,7 +497,8 @@ SendSOCResponse(messageType) {
 ; DISK SCAN AUTOMATION
 ; =============================================================================
 
-:*::scan::{
+:*::dscan::{
+    Send("{Backspace 6}")  ; Remove the colon and trigger text (":dscan") — avoids :*::sa prefix clash with "scan"
     results := ShowScanDialog()
 
     statuses := [

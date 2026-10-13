@@ -25,6 +25,28 @@
 }
 
 ; =============================================================================
+; SCREENCONNECT COMMAND CONSOLE SCRIPTS
+; =============================================================================
+
+:*::hptpdel::{
+    Send("{Backspace 8}")  ; Remove the colon and trigger text (":hptpdel")
+    ; Non-dry-run (-Delete) from https://github.com/monobrau/hp-touchpointanalytics-cleanup
+    PasteScScript("#!ps`n#timeout=120000`n#maxlength=100000`n[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12`n$repo = 'monobrau/hp-touchpointanalytics-cleanup'`n$url = `"https://raw.githubusercontent.com/$repo/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0`"`n$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content`n& ([ScriptBlock]::Create($script)) -Delete")
+}
+
+:*::sctempdel::{
+    Send("{Backspace 10}")  ; Remove the colon and trigger text (":sctempdel")
+    ; Non-dry-run (-Delete) from https://github.com/monobrau/screenconnect-temp-cleanup
+    PasteScScript("#!ps`n#timeout=120000`n#maxlength=100000`n[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12`n$repo = 'monobrau/screenconnect-temp-cleanup'`n$url = `"https://raw.githubusercontent.com/$repo/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0`"`n$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content`n& ([ScriptBlock]::Create($script)) -Delete")
+}
+
+:*::scgporun::{
+    Send("{Backspace 9}")  ; Remove the colon and trigger text (":scgporun")
+    ; Standard download-then-run from https://github.com/monobrau/screenconnect-gpo-msi-finder
+    PasteScScript("powershell -NoProfile -ExecutionPolicy Bypass -Command `"$p=Join-Path $env:TEMP 'Find-ScreenConnectGPO.ps1'; Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1' -OutFile $p -UseBasicParsing; $f=@(Get-Content $p -TotalCount 15 | Where-Object { $_.Trim() })[0]; if ($f -match '^\s*(<!DOCTYPE|<html\b|<head\b)') { Write-Error ('Download looks like HTML, not the script (proxy, TLS inspection, or web filter). Path: ' + $p); exit 1 }; & $p`"")
+}
+
+; =============================================================================
 ; PRODUCT NAMES & REFERENCES
 ; =============================================================================
 
@@ -44,7 +66,7 @@
     SendText(FormatTime(, "M/d/yyyy h:mm tt"))
 }
 
-:*:@date::{
+:*:@iso::{
     SendText(FormatTime(, "yyyy-MM-dd"))
 }
 

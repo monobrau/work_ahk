@@ -66,7 +66,7 @@ tooltip_long=5000
 | `Ctrl+Alt+S` | Subnet calculator (CIDR, or IP and mask; uses the clipboard if it looks valid) |
 | `Ctrl+Alt+Shift+G` | Open the general folder |
 | `Ctrl+Alt+Shift+A` | Open the AutoHotkey folder |
-| `Ctrl+Shift+?` | Show the shortcut reference |
+| `Ctrl+Shift+H` | Show the searchable shortcut reference (also in the tray menu) |
 
 ## Hotstrings
 
@@ -77,14 +77,16 @@ Type the shortcut and it expands.
 | `::soc` `::ckr` `::ckg` `::alt` `::sup` `::lic` | SOC, the company, Gmail, example.org, support, and licensing email addresses |
 | `::hi` / `::bye` | Time-appropriate greeting / sign-off (with a weekend wish on Fridays) |
 | `::sa` `::st` `::sf` | SOC authorized activity, true positive, and false positive responses |
-| `::scan` | Form for CHKDSK, SFC, and DISM results; copies a formatted report to the clipboard |
+| `::dscan` | Form for CHKDSK, SFC, and DISM results; copies a formatted report to the clipboard |
+| `::hptpnote` `::cwcert` `::dellrem` `::sctempnote` `::scgponote` | Ticket notes: HP Touchpoint, ConnectWise revoked cert, and Dell SARemediation false positives; ScreenConnect temp cleanup and GPO finder runs |
+| `::hptpdel` `::sctempdel` `::scgporun` | Paste the matching cleanup or finder script into the ScreenConnect command console |
 | `::sched` | Scheduling request form (urgency, time, remote or onsite, engineers, participants, downtime) |
 | `::sfc` `::dism` `::chkscan` | System File Checker, DISM repair, and full disk check commands |
 | `::psone` | PowerShell command that bypasses the execution policy |
 | `::ntpconfig` | NTP server configuration script |
 | `::ip` | Your public IP |
-| `::date` / `@date` | Current date and time / ISO date |
-| `::phish` | Phishing education template |
+| `::date` / `@iso` | Current date and time / ISO date |
+| `::phshnote` | Phishing education template |
 | `::mobilegeo` | Why mobile IP geolocation is inaccurate |
 
 ## Files

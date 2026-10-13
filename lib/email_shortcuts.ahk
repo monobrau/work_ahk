@@ -153,11 +153,16 @@
     }
 }
 
+:*::patsignal::{
+    PasteImageFromUrl("https://example.com/stuff/pat-signal.png", "pat-signal.png", "Pat-Signal Error")
+}
+
 ; =============================================================================
 ; PHISHING EDUCATION
 ; =============================================================================
 
-:*::phish::{
+:*::phshnote::{
+    Send("{Backspace 9}")  ; Remove the colon and trigger text (":phshnote") — avoids :*::hi substring clash with "phish"
     intros := [
         "Cybercriminals use phishing emails to steal personal data, login credentials, or infect systems with malware. Here are the most common tactics:",
         "Phishing attacks are designed to trick you into revealing sensitive information or installing malware. Watch out for these red flags:",
