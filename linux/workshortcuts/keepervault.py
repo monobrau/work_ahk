@@ -113,6 +113,7 @@ def _login_required(text: str) -> bool:
         or "sso login" in lowered
         or "not logged in" in lowered
         or "paste sso token" in lowered
+        or "login --server" in lowered
     )
 
 

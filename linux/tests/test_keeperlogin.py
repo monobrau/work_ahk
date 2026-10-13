@@ -264,6 +264,51 @@ def test_sms_or_security_key_only_stops_with_a_message():
     assert step.sent == [] and "keeper login" in flow.blocked
 
 
+def test_duo_passcode_from_the_phone_is_submitted_off_the_websocket_thread():
+    """The SDK's own handler runs on the socket thread and its errors are discarded there."""
+    from keepersdk.authentication.notifications import FanOut
+
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d")], approves_push=False)
+    pushes = login.push_notifications = FanOut()
+    on_socket = []
+    in_socket = [False]
+
+    def push_handler(event):
+        if in_socket[0]:
+            on_socket.append(True)
+            raise RuntimeError("must not run on the socket")
+        step.send_code(b"d", str(event["passcode"]))
+
+    step.push_handler = push_handler
+    pushes.register_callback(push_handler)
+
+    def send_push(uid, action):
+        step.pushes.append((uid, action))
+
+    step.send_push = send_push
+
+    def send_code(uid, code):
+        step.sent.append((uid, code))
+        step.login.login_step = step.then
+
+    step.send_code = send_code
+    flow = _flow(login, timeout_s=30, push_wait_s=20)
+
+    def sleep(seconds):
+        flow.clock.t += seconds
+        if flow.clock.t >= 2 and not step.sent:
+            in_socket[0] = True
+            try:
+                pushes.push({"event": "received_totp", "passcode": "999111"})
+            finally:
+                in_socket[0] = False
+
+    flow._sleep = sleep
+    assert flow.run() is True
+    assert on_socket == []
+    assert step.sent == [(b"d", "999111")]
+
+
 def test_duo_push_is_sent_and_the_approval_completes_the_sign_in_without_typing():
     login, step = _two_factor([_Channel(TwoFactorChannel.Authenticator, b"t"), _Channel(TwoFactorChannel.DuoSecurity, b"d")])
     flow = _flow(login, codes=["123456"])
@@ -276,6 +321,14 @@ def test_keeper_push_is_preferred_over_duo():
     login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d"), _Channel(TwoFactorChannel.KeeperDNA, b"k")])
     assert _flow(login).run() is True
     assert step.pushes == [(b"k", TwoFactorPushAction.KeeperDna)]
+
+
+def test_a_typed_code_finishes_the_sign_in_when_the_push_never_comes_back():
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d")], approves_push=False)
+    flow = _flow(login, codes=["654 321"], timeout_s=100, push_wait_s=80)
+    assert flow.run() is True
+    assert step.sent == [(b"d", "654321")]
+    assert flow.clock.t >= 45
 
 
 def test_push_that_is_never_approved_times_out_after_one_push():

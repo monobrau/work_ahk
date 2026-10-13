@@ -584,10 +584,14 @@ class KeeperService:
         return max(0, self._config.get_int("Keeper", "field_gap_ms", 250)) / 1000.0
 
     def _search(self, term: str) -> list[SearchHit]:
+        with self._login_lock:
+            signing_in = self._login_busy
         self._fillers()
         with self._index_lock:
             docs = None if self._search_docs is None else list(self._search_docs)
         if docs is None:
+            if signing_in:
+                raise KeeperError("Sign-in is still in progress. Finish the approval on your phone, then search again.")
             return self._vault().search(term)
         hits = [
             SearchHit(uid=doc.uid, title=doc.title or doc.uid, folder=doc.folder)

@@ -128,6 +128,10 @@ class SignIn:
         self._now = now
         self._push_failed: set = set()
         self._pushed_step = None
+        self._push_events: list = []
+        self._sdk_push_handler = None
+        self._push_listening = False
+        self._push_channel_uid = None
         self._code_tries = 0
         self._code_error = ""
         self._opened = False
@@ -227,15 +231,61 @@ class SignIn:
                 print(f"Could not send a {kind.name} push ({_reason(exc)}); trying another method", file=sys.stderr, flush=True)
                 continue
             self._pushed_step = step
+            self._push_channel_uid = channel.channel_uid
+            # The SDK applies the approval inside the websocket thread. Doing the REST call
+            # there throws (and the SDK drops the exception), so the sign-in sits until this
+            # wait times out even though the phone already approved. Take that callback off
+            # the socket and run it here instead.
             pushes = getattr(self._login, "push_notifications", None)
-            if pushes is not None:
-                pushes.register_callback(_log_push_event)
+            handler = getattr(step, "push_handler", None)
+            if pushes is not None and not self._push_listening:
+                if handler is not None:
+                    pushes.remove_callback(handler)
+                    self._sdk_push_handler = handler
+                pushes.register_callback(self._capture_push)
+                self._push_listening = True
             self._notify("Keeper sign-in", "Approve the sign-in push on your phone.")
             return True
         return False
 
+    def _capture_push(self, event) -> bool:
+        _log_push_event(event)
+        if isinstance(event, dict):
+            self._push_events.append(event)
+        return False
+
+    def _apply_push_events(self, step) -> None:
+        handler = self._sdk_push_handler
+        while self._push_events:
+            event = self._push_events.pop(0)
+            if handler is None:
+                continue
+            try:
+                handler(event)
+            except Exception as exc:
+                print(f"Could not apply the push approval ({_reason(exc)})", file=sys.stderr, flush=True)
+                if self._login.login_step is step:
+                    self.blocked = f"Keeper did not accept the push approval ({_reason(exc)})."
+                return
+
     def _wait_for_push(self, step) -> None:
-        self._wait_for_step(step, "Timed out waiting for the push approval on your phone.")
+        self._wait_for_step(step, "Timed out waiting for the push approval on your phone.", ask_code_after=45)
+
+    def _submit_typed_code(self, step) -> None:
+        """The Duo push sometimes never comes back over the socket. A typed code still finishes it."""
+        uid = self._push_channel_uid
+        if not uid:
+            return
+        code = "".join(self._ask_code().split())
+        if not code:
+            return
+        print("Submitting the two-factor code", file=sys.stderr, flush=True)
+        try:
+            step.send_code(uid, code)
+        except Exception as exc:
+            print(f"Keeper did not accept the two-factor code ({_reason(exc)})", file=sys.stderr, flush=True)
+            if self._login.login_step is step:
+                self.blocked = f"Keeper did not accept the two-factor code ({_reason(exc)})."
 
     def _device_approval(self, step) -> None:
         self._approve(
@@ -291,11 +341,20 @@ class SignIn:
         except Exception as exc:
             print(f"Device approval is not finished yet ({_reason(exc)})", file=sys.stderr, flush=True)
 
-    def _wait_for_step(self, step, timeout_message: str) -> None:
+    def _wait_for_step(self, step, timeout_message: str, ask_code_after: float | None = None) -> None:
         deadline = self._now() + self._push_wait_s
+        ask_at = None if ask_code_after is None else self._now() + ask_code_after
         while self._now() < deadline:
             if self._login.login_step is not step:
                 return  # the approval arrived and the SDK moved on
+            self._apply_push_events(step)
+            if self.blocked or self._login.login_step is not step:
+                return
+            if ask_at is not None and self._now() >= ask_at:
+                ask_at = None
+                self._submit_typed_code(step)
+                if self.blocked or self._login.login_step is not step:
+                    return
             self._sleep(self._poll_s)
         self.blocked = timeout_message
 
