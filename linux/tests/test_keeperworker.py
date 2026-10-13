@@ -128,3 +128,28 @@ def test_expired_login_fails_fast_without_printing_the_sso_link():
             else:
                 sys.modules[name] = module
     assert link not in out.getvalue() + err.getvalue()
+
+
+def test_a_saved_session_that_keeper_sends_back_to_sso_asks_the_user_to_sign_in():
+    import types
+    from unittest import mock
+
+    from workshortcuts.keeper_index import LoginRequired, open_session
+
+    def login(params):  # Commander when persistent login is refused and it cannot prompt
+        raise KeyboardInterrupt()
+
+    package = types.ModuleType("keepercommander")
+    package.api = types.SimpleNamespace(login=login)
+    main = types.ModuleType("keepercommander.__main__")
+    main.get_params_from_config = lambda: types.SimpleNamespace(user="a@example.com", config={}, session_token=None)
+    sync = types.ModuleType("keepercommander.sync_down")
+    sync.sync_down = lambda params: None
+    fakes = {"keepercommander": package, "keepercommander.__main__": main, "keepercommander.sync_down": sync}
+    with mock.patch.dict(sys.modules, fakes):
+        try:
+            open_session()
+        except LoginRequired:
+            pass
+        else:
+            raise AssertionError("expected LoginRequired")

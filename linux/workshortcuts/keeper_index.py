@@ -118,7 +118,8 @@ def open_session():
         sys.stdin = io.StringIO("")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             api.login(params)
-    except EOFError as exc:
+    except (EOFError, KeyboardInterrupt) as exc:
+        # Commander raises KeyboardInterrupt when Keeper wants SSO again and nobody can answer.
         raise LoginRequired(LOGIN_MSG) from exc
     except Exception as exc:
         message = str(exc)

@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 
 _MAX_HITS = 200
 _FILL_KINDS = {"username", "password", "totp"}
+_RESTARTS = 3  # crashes allowed within _RESTART_WINDOW_S before giving up
+_RESTART_WINDOW_S = 600
 
 
 def record_view(record: VaultRecord) -> dict[str, Any]:
@@ -45,6 +47,8 @@ class KeeperUI:
         self._display = display
         self._xauthority = xauthority
         self._proc: subprocess.Popen[str] | None = None
+        self._stopping = False
+        self._crashes: list[float] = []
         self._write_lock = threading.Lock()
         self.panel_open = False
         self._notice_lock = threading.Lock()
@@ -97,6 +101,7 @@ class KeeperUI:
         return True
 
     def stop(self) -> None:
+        self._stopping = True
         proc = self._proc
         if proc is None:
             return
@@ -145,7 +150,10 @@ class KeeperUI:
                     "ok": True,
                     "hits": [[hit.uid, hit.title, hit.folder] for hit in hits[:_MAX_HITS]],
                     "truncated": len(hits) > _MAX_HITS,
+                    "syncing": self._service.ui_syncing(),
                 }
+            if op == "status":
+                return {"ok": True, "syncing": self._service.ui_syncing()}
             if op == "open":
                 return {"ok": True, "record": record_view(self._service.ui_open(str(request.get("uid") or "")))}
             if op == "history":
@@ -206,7 +214,22 @@ class KeeperUI:
             if isinstance(request, dict) and "id" in request:
                 threading.Thread(target=self._answer, args=(request,), daemon=True).start()
         self.panel_open = False
-        log.warning("Keeper Fill window exited; falling back to the Tk panel")
+        code = proc.wait()
+        if self._stopping:
+            return
+        if code == 0:
+            # "Hide tray icon" quits the window on purpose.
+            log.warning("Keeper Fill window closed; falling back to the Tk panel")
+            return
+        now = time.monotonic()
+        self._crashes = [t for t in self._crashes if now - t < _RESTART_WINDOW_S] + [now]
+        if len(self._crashes) > _RESTARTS:
+            log.warning("Keeper Fill window keeps stopping (exit code %s); falling back to the Tk panel", code)
+            return
+        log.warning("Keeper Fill window stopped unexpectedly (exit code %s); restarting it", code)
+        time.sleep(2)
+        if not self._stopping and not self.start():
+            log.warning("Could not restart the Keeper Fill window; falling back to the Tk panel")
 
     def _answer(self, request: dict[str, Any]) -> None:
         reply = self.handle(request)

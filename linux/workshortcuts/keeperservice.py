@@ -322,6 +322,9 @@ class KeeperService:
     def ui_search(self, term: str) -> list[SearchHit]:
         return self._search(term)
 
+    def ui_syncing(self) -> bool:
+        return self._refreshing
+
     def ui_open(self, uid: str) -> VaultRecord:
         record = self._vault().get_record(uid)
         self._active = record

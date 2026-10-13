@@ -146,6 +146,10 @@ class SearchWindow(QWidget):
         self._input.setClearButtonEnabled(True)
         self._list = QListWidget()
         self._status = QLabel("")
+        self._syncing = QLabel("⟳ Syncing vault…")
+        self._syncing.setToolTip("Getting the latest records from Keeper. Results may be missing recent changes until it finishes.")
+        self._syncing.setStyleSheet("color: palette(link);")
+        self._syncing.hide()
         layout.addWidget(self._input)
         layout.addWidget(self._list, 1)
         bottom = QHBoxLayout()
@@ -153,8 +157,13 @@ class SearchWindow(QWidget):
         new_button.setToolTip("Add a new login to your vault")
         new_button.clicked.connect(self._new_record)
         bottom.addWidget(self._status, 1)
+        bottom.addWidget(self._syncing)
         bottom.addWidget(new_button)
         layout.addLayout(bottom)
+
+        self._sync_poll = QTimer(self)
+        self._sync_poll.setInterval(1000)
+        self._sync_poll.timeout.connect(self._check_sync)
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -189,6 +198,15 @@ class SearchWindow(QWidget):
         self.raise_()
         self.activateWindow()
         self._input.setFocus()
+        self._check_sync()
+        self._sync_poll.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._sync_poll.stop()
+        super().hideEvent(event)
+
+    def _check_sync(self) -> None:
+        self._bridge.request("status", lambda reply: self._syncing.setVisible(bool(reply.get("syncing"))))
 
     def _new_record(self) -> None:
         self.hide()
@@ -210,6 +228,7 @@ class SearchWindow(QWidget):
             if not reply.get("ok"):
                 self._status.setText(str(reply.get("error") or "Search failed"))
                 return
+            self._syncing.setVisible(bool(reply.get("syncing")))
             rows = reply.get("hits", [])
             self._hits = [(str(row[0]), str(row[1])) for row in rows]
             self._list.clear()

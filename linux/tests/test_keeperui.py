@@ -1,3 +1,5 @@
+from unittest import mock
+
 from workshortcuts.keeperfill import VaultRecord
 from workshortcuts.keeperui import KeeperUI, record_view
 from workshortcuts.keepervault import KeeperError, SearchHit
@@ -6,12 +8,16 @@ from workshortcuts.keepervault import KeeperError, SearchHit
 class FakeService:
     def __init__(self) -> None:
         self.filled: list[str] = []
+        self.syncing = False
         self.hits = [SearchHit(uid="Abcdefghij%03d" % number, title="Record %d" % number) for number in range(250)]
 
     def ui_search(self, term: str):
         if term == "boom":
             raise KeeperError("Keeper is not logged in.")
         return self.hits
+
+    def ui_syncing(self) -> bool:
+        return self.syncing
 
     def ui_open(self, uid: str):
         return VaultRecord(uid, "Zoom", "ada", "hunter2-test", "https://z.example", "", {}, [], notes="note")
@@ -30,6 +36,14 @@ def _ui() -> KeeperUI:
 def test_search_is_capped_and_flags_truncation():
     reply = _ui().handle({"op": "search", "term": "rec"})
     assert reply["ok"] and len(reply["hits"]) == 200 and reply["truncated"]
+
+
+def test_the_search_window_is_told_while_the_vault_is_syncing():
+    ui = _ui()
+    assert ui.handle({"op": "status"}) == {"ok": True, "syncing": False}
+    ui._service.syncing = True
+    assert ui.handle({"op": "status"}) == {"ok": True, "syncing": True}
+    assert ui.handle({"op": "search", "term": "rec"})["syncing"] is True
 
 
 def test_login_errors_reach_the_window_as_text():
@@ -61,3 +75,37 @@ def test_toggle_asks_the_window_to_hide_or_show_the_panel():
     ui._send = sent.append
     ui.toggle_panel()
     assert sent == [{"cmd": "toggle"}]
+
+
+class _ExitedWindow:
+    """A Qt window process that has already exited with ``code``."""
+
+    def __init__(self, code: int) -> None:
+        self.stdout: list[str] = []
+        self.code = code
+
+    def wait(self) -> int:
+        return self.code
+
+
+def _exit_window(ui: KeeperUI, code: int) -> list[str]:
+    restarts: list[str] = []
+    ui.start = lambda: restarts.append("start") or True  # type: ignore[method-assign]
+    ui._proc = _ExitedWindow(code)  # type: ignore[assignment]
+    with mock.patch("workshortcuts.keeperui.time.sleep"):
+        ui._serve()
+    return restarts
+
+
+def test_a_crashed_window_is_restarted_but_a_window_closed_on_purpose_is_not():
+    assert _exit_window(_ui(), 1) == ["start"]
+    assert _exit_window(_ui(), 0) == []  # "Hide tray icon"
+    stopped = _ui()
+    stopped.stop()
+    assert _exit_window(stopped, 1) == []  # the daemon is shutting down
+
+
+def test_a_window_that_keeps_crashing_is_left_on_the_fallback_panel():
+    ui = _ui()
+    results = [_exit_window(ui, 3) for _ in range(5)]
+    assert results == [["start"], ["start"], ["start"], [], []]
