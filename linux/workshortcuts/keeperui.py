@@ -149,7 +149,7 @@ class KeeperUI:
                 hits = self._service.ui_search(term)
                 return {
                     "ok": True,
-                    "hits": [[hit.uid, hit.title, hit.folder] for hit in hits[:_MAX_HITS]],
+                    "hits": [[hit.uid, hit.title, hit.folder, hit.login] for hit in hits[:_MAX_HITS]],
                     "truncated": len(hits) > _MAX_HITS,
                     "syncing": self._service.ui_syncing(),
                 }
@@ -189,6 +189,9 @@ class KeeperUI:
                 return {"ok": True}
             if op == "paste_text":
                 self._service.ui_set_paste(str(request.get("text") or "")[:_MAX_PASTE])
+                return {"ok": True}
+            if op == "paste_mode":
+                self._service.ui_set_paste_mode(bool(request.get("use_box")))
                 return {"ok": True}
             if op == "panel":
                 self.panel_open = bool(request.get("visible"))

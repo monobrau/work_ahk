@@ -31,6 +31,9 @@ class FakeService:
     def ui_set_paste(self, text: str) -> None:
         self.paste = text
 
+    def ui_set_paste_mode(self, use_box: bool) -> None:
+        self.use_box = use_box
+
 
 def _ui() -> KeeperUI:
     return KeeperUI(FakeService(), object(), None, None)
@@ -78,6 +81,8 @@ def test_the_paste_box_text_reaches_the_daemon_and_can_be_filled():
     assert len(ui._service.paste) == 4000
     assert ui.handle({"op": "fill", "which": "paste"}) == {"ok": True}
     assert ui._service.filled == ["paste"]
+    assert ui.handle({"op": "paste_mode", "use_box": True}) == {"ok": True}
+    assert ui._service.use_box is True
 
 
 def test_toggle_asks_the_window_to_hide_or_show_the_panel():

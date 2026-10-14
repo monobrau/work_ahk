@@ -177,6 +177,7 @@ def test_paste_box_text_is_typed_with_or_without_an_open_record():
         typed = []
         service._wait_clear = lambda h: None
         service._emit_steps = lambda h, steps: typed.append([step.text for step in steps]) or True
+        service.ui_set_paste_mode(True)  # unchecked, the paste key types the clipboard instead
         with mock.patch("workshortcuts.keeperservice.time.sleep"):
             service.fill_field(handler, "paste")
             assert typed == [] and "paste box" in handler.dialogs.message.call_args[0][1]
@@ -184,6 +185,34 @@ def test_paste_box_text_is_typed_with_or_without_an_open_record():
             service.fill_field(handler, "paste")  # no record is open
         assert typed == [[r"msiexec /i C:\Temp\agent.msi /qn"]]
         assert shown[-1] == "Typed the paste box text"
+    finally:
+        NotifyHooks.notify = None
+
+
+def test_paste_types_the_clipboard_unless_use_box_is_checked():
+    shown = []
+    NotifyHooks.notify = lambda title, body: shown.append(body)
+    try:
+        service = KeeperService(_Config())
+        handler = _Handler()
+        handler.dialogs = mock.Mock()
+        typed = []
+        service._wait_clear = lambda h: None
+        service._emit_steps = lambda h, steps: typed.append([step.text for step in steps]) or True
+        service.ui_set_paste("from the box")
+        with mock.patch("workshortcuts.keeperservice.time.sleep"):
+            with mock.patch("workshortcuts.keeperservice.read_clipboard_text", return_value=""):
+                service.fill_field(handler, "paste")
+            assert typed == [] and "clipboard" in handler.dialogs.message.call_args[0][1]
+            with mock.patch("workshortcuts.keeperservice.read_clipboard_text", return_value="x" * 4001):
+                service.fill_field(handler, "paste")
+            assert typed == [] and "longer than" in handler.dialogs.message.call_args[0][1]
+            with mock.patch("workshortcuts.keeperservice.read_clipboard_text", return_value="from the clipboard"):
+                service.fill_field(handler, "paste")
+            assert typed == [["from the clipboard"]] and shown[-1] == "Typed the clipboard text"
+            service.ui_set_paste_mode(True)
+            service.fill_field(handler, "paste")
+        assert typed[-1] == ["from the box"] and shown[-1] == "Typed the paste box text"
     finally:
         NotifyHooks.notify = None
 

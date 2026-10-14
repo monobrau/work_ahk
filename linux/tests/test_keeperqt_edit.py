@@ -246,7 +246,7 @@ def test_the_paste_box_stays_across_records_and_fills_with_its_own_button():
     assert panel._paste.text() == "net use Z: \\\\files\\share"
     panel._fill("paste")
     assert bridge.ops("fill")[-1] == ("fill", {"which": "paste"})
-    assert "V paste" in keeperqt.HOTKEY_HINT and "D Ctrl+Alt+Del" in keeperqt.HOTKEY_HINT
+    assert f"{keeperqt.PASTE_KEY} paste" in keeperqt.HOTKEY_HINT and "D Ctrl+Alt+Del" in keeperqt.HOTKEY_HINT
 
 
 def test_the_search_window_shares_the_paste_box_and_fills_it():
@@ -266,4 +266,22 @@ def test_the_search_window_shares_the_paste_box_and_fills_it():
     assert keeper.search.paste.text() == "whoami"
     keeper.search._fill_paste()
     assert bridge.ops("fill")[-1] == ("fill", {"which": "paste"})
+    assert not keeper.search.paste_use.isChecked() and not keeper.panel._paste_use.isChecked()  # clipboard by default
+    keeper.search.paste_use.click()
+    assert keeper.panel._paste_use.isChecked()
+    assert bridge.ops("paste_mode") == [("paste_mode", {"use_box": True})]
+    keeper.panel._paste_use.click()
+    assert not keeper.search.paste_use.isChecked()
+    assert bridge.ops("paste_mode")[-1] == ("paste_mode", {"use_box": False})
     keeper.search.hide()
+
+
+def test_the_tray_restart_asks_systemd_to_restart_the_daemon_service():
+    if keeperqt is None:
+        return
+    app = mock.Mock()
+    with mock.patch.object(keeperqt.subprocess, "Popen") as popen:
+        keeperqt.KeeperApp.restart_service(app)
+    assert popen.call_args.args[0] == ["systemctl", "--user", "--no-block", "restart", "workshortcuts.service"]
+    with mock.patch.object(keeperqt.sys, "platform", "win32"):
+        assert keeperqt._service_is_installed() is False

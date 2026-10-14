@@ -153,3 +153,60 @@ def test_a_saved_session_that_keeper_sends_back_to_sso_asks_the_user_to_sign_in(
             pass
         else:
             raise AssertionError("expected LoginRequired")
+
+
+def _session_with(login, clone_code="SECRET-CLONE-CODE", session_token=None):
+    """Run open_session against a fake Commander; returns (result or exception, what went to stderr)."""
+    import contextlib
+    import io
+    import types
+    from unittest import mock
+
+    from workshortcuts.keeper_index import open_session
+
+    params = types.SimpleNamespace(user="a@example.com", config={}, session_token=session_token, clone_code=clone_code, record_cache={"u": {}})
+    package = types.ModuleType("keepercommander")
+    package.api = types.SimpleNamespace(login=lambda p: login(p))
+    main = types.ModuleType("keepercommander.__main__")
+    main.get_params_from_config = lambda: params
+    sync = types.ModuleType("keepercommander.sync_down")
+    sync.sync_down = lambda p: None
+    fakes = {"keepercommander": package, "keepercommander.__main__": main, "keepercommander.sync_down": sync}
+    err = io.StringIO()
+    with mock.patch.dict(sys.modules, fakes), contextlib.redirect_stderr(err):
+        try:
+            result = open_session()
+        except Exception as exc:  # the caller inspects it
+            result = exc
+    return result, err.getvalue()
+
+
+def test_a_rejected_saved_login_is_logged_with_its_reason_but_no_link_or_secret():
+    def login(params):
+        print("Keeper wants you to sign in again")
+        input("Open https://keeper.example/sso/login?payload=SECRETISH and paste the token: ")
+
+    result, note = _session_with(login)
+    assert type(result).__name__ == "LoginRequired"
+    assert "keeper session: saved login" in note and "was not accepted (EOFError)" in note
+    assert "<link>" in note and "SECRETISH" not in note and "keeper.example" not in note
+    assert "SECRET-CLONE-CODE" not in note
+
+
+def test_a_successful_login_logs_the_saved_login_before_and_after():
+    def login(params):
+        params.session_token = "token"
+        params.clone_code = "NEW-CLONE-CODE"
+
+    result, note = _session_with(login)
+    assert result is not None and not isinstance(result, Exception)
+    before = _fingerprint("SECRET-CLONE-CODE")
+    after = _fingerprint("NEW-CLONE-CODE")
+    assert f"logged in with saved login {before}; the saved login is now {after}" in note
+    assert before != after and "CLONE-CODE" not in note
+
+
+def _fingerprint(value):
+    from workshortcuts.keeper_index import _fingerprint as fingerprint
+
+    return fingerprint(value)

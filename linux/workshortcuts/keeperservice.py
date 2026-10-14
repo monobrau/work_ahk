@@ -19,16 +19,20 @@ from .keeperfill import (
     match_fillers,
     matches_all_terms,
 )
+from .clipboard import read_text as read_clipboard_text
 from .config import keeper_email
+from .keeper_cache import load_search_docs, save_search_docs
 from .keeperworker import KeeperWorker, run_login
 from .keepervault import KeeperError, KeeperVault, SearchHit
 from .kwinwatch import tracker
+from .screenconnect_cad import press_ctrl_alt_del
 from .windowtitle import active_window, activate_x_window, active_x_window, is_screenconnect_client
 
 log = logging.getLogger(__name__)
 
 
 _CHUNK = 6  # characters typed between focus checks
+MAX_PASTE_CHARS = 4000  # the most the paste feature types, from the box or the clipboard
 _LOGIN_ALERT_QUIET_S = 300  # after an alert is dismissed, wait this long before offering again
 
 
@@ -52,12 +56,13 @@ class KeeperService:
         self._busy = threading.Lock()
         self._index_lock = threading.Lock()
         self._index: list[FillerEntry] | None = None
-        self._search_docs: list[SearchDoc] | None = None
+        self._search_docs: list[SearchDoc] | None = load_search_docs()  # last run's copy; refreshed at once
         self._index_at = 0.0
         self._index_error_until = 0.0
         self._refreshing = False
         self._active: VaultRecord | None = None
         self._paste_text = ""  # the panel's paste box; memory only, kept across records
+        self._paste_use_box = False  # unchecked: the paste hotkey types the clipboard instead
         self._target_xid = 0
         # Commander's saved login wins; this email is only used when it has none.
         self._login_user = keeper_email(config)
@@ -210,6 +215,7 @@ class KeeperService:
                 self._index = entries
                 self._search_docs = docs
                 self._index_at = time.monotonic()
+            save_search_docs(docs)
             log.info("Keeper index has %d filler entries and %d records", len(entries), len(docs))
         finally:
             self._refreshing = False
@@ -257,16 +263,29 @@ class KeeperService:
 
     def fill_field(self, handler: Any, which: str) -> None:
         if not self._busy.acquire(blocking=False):
+            log.info("Keeper %s fill skipped: another Keeper action is still running", which)
             return
         try:
             self._remember_target(handler)
             record = self._active
             if which == "paste":
-                value = self._paste_text
-                if not value:
-                    handler.dialogs.message("Keeper", "The paste box on the fill panel is empty.", "warning")
-                    return
-                done = "Typed the paste box text"
+                if self._paste_use_box:
+                    value = self._paste_text
+                    if not value:
+                        handler.dialogs.message("Keeper", "The paste box on the fill panel is empty.", "warning")
+                        return
+                    done = "Typed the paste box text"
+                else:
+                    value = read_clipboard_text()
+                    if not value:
+                        handler.dialogs.message("Keeper", "The clipboard has no text to type.", "warning")
+                        return
+                    if len(value) > MAX_PASTE_CHARS:
+                        handler.dialogs.message(
+                            "Keeper", f"The clipboard text is longer than {MAX_PASTE_CHARS} characters. Nothing was typed.", "warning"
+                        )
+                        return
+                    done = "Typed the clipboard text"
             else:
                 if record is None:
                     self._search_and_show(handler)
@@ -292,10 +311,14 @@ class KeeperService:
                     handler.dialogs.message("Keeper", f"{record.title} has no {label}.", "warning")
                     return
                 done = f"Filled {label} for {record.title}"
+            log.info("Keeper %s fill: typing %d character(s)", which, len(value))
             self._wait_clear(handler)
             time.sleep(0.2)
             if self._emit_steps(handler, [Step("text", value)]):
+                log.info("Keeper %s fill: typed", which)
                 _notify("Keeper", done)
+            else:
+                log.info("Keeper %s fill: nothing was typed", which)
         except KeeperError as exc:
             handler.dialogs.message("Keeper", str(exc), "error")
         except Exception:
@@ -305,14 +328,22 @@ class KeeperService:
             self._busy.release()
 
     def send_ctrl_alt_del(self, handler: Any) -> None:
-        """Ctrl+Alt+Del for the remote computer in ScreenConnect, which maps it to Ctrl+Alt+Home.
+        """Ctrl+Alt+Del for the remote computer in ScreenConnect. The Windows viewer maps it to Ctrl+Alt+Home.
         A real Ctrl+Alt+Del cannot be faked, and would go to this computer anyway."""
         if not self._busy.acquire(blocking=False):
             return
         try:
             self._remember_target(handler)
-            if not is_screenconnect_client(self._window(handler)):
+            window = self._window(handler)
+            if not is_screenconnect_client(window):
                 _notify("Keeper", "Ctrl+Alt+Del is only sent to ScreenConnect. Click into the session first.")
+                return
+            if getattr(handler, "windows", None) is None:
+                # The Linux Java viewer sends every key on, so Ctrl+Alt+Home does nothing there.
+                # Press the viewer's own Ctrl+Alt+Del button instead.
+                done, message = press_ctrl_alt_del(window.pid)
+                log.info("Ctrl+Alt+Del through the ScreenConnect viewer: %s", message)
+                _notify("Keeper", message)
                 return
             self._wait_clear(handler)
             time.sleep(0.2)
@@ -377,6 +408,9 @@ class KeeperService:
 
     def ui_set_paste(self, text: str) -> None:
         self._paste_text = text
+
+    def ui_set_paste_mode(self, use_box: bool) -> None:
+        self._paste_use_box = use_box
 
     def ui_touch(self) -> None:
         """The window is being used (an edit is open), so the idle clock restarts."""
@@ -500,6 +534,7 @@ class KeeperService:
         """
         self._retarget(handler)
         if tracker.running and getattr(handler, "session", "") != "x11" and tracker.current_is_ours():
+            log.warning("Nothing was typed: focus stayed on a Keeper Fill window")
             _notify("Keeper", "Nothing was typed: could not return focus to the app behind the panel.")
             return False
         guard = self._focus_guard(handler)
@@ -608,7 +643,12 @@ class KeeperService:
     def _search(self, term: str) -> list[SearchHit]:
         with self._login_lock:
             alert_open, signing_in = self._login_busy, self._login_running
-        self._fillers()
+        with self._index_lock:
+            cached = self._search_docs is not None
+        if cached:
+            self.refresh_index()  # search the saved copy now; the refresh replaces it when it finishes
+        else:
+            self._fillers()
         with self._index_lock:
             docs = None if self._search_docs is None else list(self._search_docs)
         if docs is None:
@@ -618,7 +658,7 @@ class KeeperService:
                 raise KeeperError("Keeper is logged out. Click the Keeper alert, or Sign in to Keeper in the tray menu.")
             return self._vault().search(term)
         hits = [
-            SearchHit(uid=doc.uid, title=doc.title or doc.uid, folder=doc.folder)
+            SearchHit(uid=doc.uid, title=doc.title or doc.uid, folder=doc.folder, login=doc.login)
             for doc in docs
             if matches_all_terms(doc.text, term)
         ]

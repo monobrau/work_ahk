@@ -7,10 +7,12 @@ the vault access and the typing; this process only shows things and sends reques
 
 from __future__ import annotations
 
+import html
 import itertools
 import json
 import os
 import secrets
+import shutil
 import string
 import subprocess
 import sys
@@ -20,9 +22,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QPalette, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -32,14 +35,24 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
+from . import updatecheck
+
 ICON = Path(__file__).resolve().parent.parent / "data" / "icons" / "keeper-fill.svg"
 SETTINGS_URL = "http://127.0.0.1:17865/"
-HOTKEY_HINT = "Ctrl+Alt+Shift +  L login  P password  T token  V paste  D Ctrl+Alt+Del  H hide"
+SERVICE_UNIT = "workshortcuts.service"
+UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not compete with start-up
+UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+# On Linux the daemon cannot swallow the key, so V would also paste in the app behind; it uses Space.
+PASTE_KEY = "V" if sys.platform == "win32" else "Space"
+HOTKEY_HINT = f"Ctrl+Alt+Shift +  L login  P password  T token  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
 _EDIT_FIELD_NAMES = {
     "title": "title",
     "notes": "notes",
@@ -48,7 +61,15 @@ _EDIT_FIELD_NAMES = {
     "totp": "two-factor secret",
 }
 _PASSWORD_CHARS = string.ascii_letters + string.digits + "!@#$%^&*-_"
+_PASTE_USE_TIP = f"Unchecked: Ctrl+Alt+Shift+{PASTE_KEY} and Fill type what is on the clipboard. Checked: they type the paste box text"
 _EDIT_KEEPALIVE_MS = 20_000  # while an edit is open, tell the daemon the window is in use
+
+
+class _UpdateSignals(QObject):
+    """Carries a background git result back to the window's thread."""
+
+    checked = Signal(object, bool)  # an UpdateStatus or an error message, and whether the user asked
+    updated = Signal(object)  # the changed files, or an error message
 
 
 class Bridge(QObject):
@@ -122,6 +143,55 @@ def _center_on_pointer_screen(window: QWidget) -> None:
     window.move(frame.topLeft())
 
 
+_HIT_PARTS = Qt.UserRole + 1  # (company, title, username) for the delegate
+_COMPANY_COLOR = "#d08a2e"
+_USERNAME_COLOR = "#3aa0a8"
+_COMPANY_COLOR_SELECTED = "#ffd08a"  # lighter, so they still read on the highlight color
+_USERNAME_COLOR_SELECTED = "#9ff0f5"
+
+
+class _HitDelegate(QStyledItemDelegate):
+    """Result row: company, title and username in three colors, lighter ones on the selected row."""
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802
+        parts = index.data(_HIT_PARTS)
+        if not parts:
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+
+        company, title, username = parts
+        selected = bool(opt.state & QStyle.State_Selected)
+        dim = opt.palette.color(QPalette.HighlightedText if selected else QPalette.PlaceholderText).name()
+
+        def span(text: str, color: str | None) -> str:
+            text = html.escape(text)
+            return f'<span style="color:{color}">{text}</span>' if color else text
+
+        pieces = []
+        if company:
+            pieces.append(span(company, _COMPANY_COLOR_SELECTED if selected else _COMPANY_COLOR))
+            pieces.append(span("  ›  ", dim))
+        pieces.append(span(title, None))
+        if username:
+            pieces.append(span("   —   ", dim))
+            pieces.append(span(username, _USERNAME_COLOR_SELECTED if selected else _USERNAME_COLOR))
+        doc = QTextDocument()
+        doc.setDefaultFont(opt.font)
+        text_color = opt.palette.color(QPalette.HighlightedText if selected else QPalette.Text).name()
+        doc.setHtml(f'<span style="color:{text_color}; white-space:pre">{"".join(pieces)}</span>')
+        rect = style.subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
+        painter.save()
+        painter.translate(rect.left(), rect.top() + max(0, (rect.height() - doc.size().height()) / 2))
+        painter.setClipRect(0, 0, rect.width(), rect.height())
+        doc.drawContents(painter)
+        painter.restore()
+
+
 class SearchWindow(QWidget):
     def __init__(
         self,
@@ -145,6 +215,7 @@ class SearchWindow(QWidget):
         self._input.setPlaceholderText("Search vault — every word must match, any order")
         self._input.setClearButtonEnabled(True)
         self._list = QListWidget()
+        self._list.setItemDelegate(_HitDelegate(self._list))
         self._status = QLabel("")
         self._syncing = QLabel("⟳ Syncing vault…")
         self._syncing.setToolTip("Getting the latest records from Keeper. Results may be missing recent changes until it finishes.")
@@ -154,17 +225,20 @@ class SearchWindow(QWidget):
         layout.addWidget(self._list, 1)
         bottom = QHBoxLayout()
         self.paste = QLineEdit()  # same text as the panel's paste box; KeeperApp keeps them together
-        self.paste.setPlaceholderText("Paste box, Ctrl+Alt+Shift+V")
+        self.paste.setPlaceholderText(f"Paste box, Ctrl+Alt+Shift+{PASTE_KEY}")
         self.paste.setClearButtonEnabled(True)
         self.paste.setToolTip("Kept for every record until Keeper Fill restarts. Never saved to disk")
         self.paste.setMinimumWidth(200)
+        self.paste_use = QCheckBox("Use box")  # same state as the panel's; KeeperApp keeps them together
+        self.paste_use.setToolTip(_PASTE_USE_TIP)
         paste_fill = QPushButton("Fill")
-        paste_fill.setToolTip("Type the paste box text into the app behind this window")
+        paste_fill.setToolTip("Type the clipboard, or the paste box text when Use box is checked, into the app behind this window")
         paste_fill.clicked.connect(self._fill_paste)
         new_button = QPushButton("New record…")
         new_button.setToolTip("Add a new login to your vault")
         new_button.clicked.connect(self._new_record)
         bottom.addWidget(self.paste)
+        bottom.addWidget(self.paste_use)
         bottom.addWidget(paste_fill)
         bottom.addWidget(self._status, 1)
         bottom.addWidget(self._syncing)
@@ -209,12 +283,28 @@ class SearchWindow(QWidget):
         self.activateWindow()
         self._input.setFocus()
         if QGuiApplication.platformName() == "xcb":
-            # KWin keeps focus on the app the hotkey was pressed in unless asked the way a pager asks.
-            from .windowtitle import activate_x_window
-
-            QTimer.singleShot(50, lambda: activate_x_window(os.environ.get("DISPLAY"), int(self.winId())))
+            self._grab_focus(0)
         self._check_sync()
         self._sync_poll.start()
+
+    def _grab_focus(self, attempt: int) -> None:
+        """KWin keeps focus on the app the hotkey was pressed in unless asked the way a pager asks.
+        Hyprland may not have mapped the window yet at the first ask, so keep asking until it is active."""
+        if attempt and (not self.isVisible() or self.isActiveWindow()):
+            return
+        if attempt > 5:
+            return
+        from .windowtitle import activate_x_window
+
+        activate_x_window(os.environ.get("DISPLAY"), int(self.winId()))
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            from .hyprwatch import _command
+
+            try:
+                _command("dispatch focuswindow title:^Keeper Fill — search$")
+            except OSError:
+                pass
+        QTimer.singleShot(50 if attempt == 0 else 150, lambda: self._grab_focus(attempt + 1))
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._sync_poll.stop()
@@ -257,7 +347,10 @@ class SearchWindow(QWidget):
             for row in rows:
                 title = str(row[1]) or "(untitled)"
                 folder = str(row[2]) if len(row) > 2 else ""
-                QListWidgetItem(f"{folder}  ›  {title}" if folder else title, self._list)
+                login = str(row[3]) if len(row) > 3 else ""
+                plain = f"{folder}  ›  {title}" if folder else title
+                item = QListWidgetItem(f"{plain}  —  {login}" if login else plain, self._list)
+                item.setData(_HIT_PARTS, (folder, title, login))
             if self._hits:
                 self._list.setCurrentRow(0)
             extra = " (first 200 shown)" if reply.get("truncated") else ""
@@ -360,18 +453,23 @@ class PanelWindow(QWidget):
         paste_name = QLabel("Paste box")
         paste_name.setMinimumWidth(110)
         self._paste = QLineEdit()
-        self._paste.setPlaceholderText("Type or paste text here, then Ctrl+Alt+Shift+V")
+        self._paste.setPlaceholderText(f"Type or paste text here, then Ctrl+Alt+Shift+{PASTE_KEY}")
         self._paste.setClearButtonEnabled(True)
         self._paste.setToolTip("Kept for every record until Keeper Fill restarts. Never saved to disk")
         self._paste.textChanged.connect(lambda text: self._bridge.request("paste_text", text=text))
         self._paste.returnPressed.connect(self._release_focus)
         self._paste.installEventFilter(self)
+        self._paste_use = QCheckBox("Use box")
+        self._paste_use.setFocusPolicy(Qt.NoFocus)
+        self._paste_use.setToolTip(_PASTE_USE_TIP)
+        self._paste_use.clicked.connect(lambda checked: self._bridge.request("paste_mode", use_box=checked))
         paste_fill = QPushButton("Fill")
         paste_fill.setFocusPolicy(Qt.NoFocus)
         paste_fill.clicked.connect(lambda: self._fill("paste"))
         self._fill_buttons.append(paste_fill)
         paste_row.addWidget(paste_name)
         paste_row.addWidget(self._paste, 1)
+        paste_row.addWidget(self._paste_use)
         paste_row.addWidget(paste_fill)
         layout.addLayout(paste_row)
 
@@ -776,6 +874,14 @@ class PanelWindow(QWidget):
         self._bridge.request("totp", done)
 
 
+def _service_is_installed() -> bool:
+    """True when the daemon runs as a systemd user service, so there is something to restart."""
+    if sys.platform == "win32" or not shutil.which("systemctl"):
+        return False
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return (config_home / "systemd" / "user" / SERVICE_UNIT).is_file()
+
+
 class KeeperApp:
     def __init__(self, app: QApplication) -> None:
         self.app = app
@@ -786,9 +892,21 @@ class KeeperApp:
         self.search = SearchWindow(self.bridge, self.show_record, self.new_record)
         # One paste text for both windows; the panel's box is the one that tells the daemon.
         self.search.paste.textEdited.connect(self.panel._paste.setText)
+        self.search.paste_use.clicked.connect(lambda checked: self.panel._paste_use.setChecked(checked))
+        self.search.paste_use.clicked.connect(lambda checked: self.bridge.request("paste_mode", use_box=checked))
+        self.panel._paste_use.clicked.connect(lambda checked: self.search.paste_use.setChecked(checked))
         self.panel._paste.textEdited.connect(self.search.paste.setText)
         self._notice_token: Any = None
         self._setup_proc: subprocess.Popen | None = None
+        self._prefs = QSettings("workshortcuts", "keeper-fill")
+        self._update_signals = _UpdateSignals()
+        self._update_signals.checked.connect(self._update_checked)
+        self._update_signals.updated.connect(self._update_done)
+        self._update_busy = False
+        self._update_status: updatecheck.UpdateStatus | None = None
+        self._update_now: QAction | None = None
+        self._update_timer = QTimer()
+        self._update_timer.timeout.connect(self._scheduled_update_check)
         self.tray = self._make_tray()
 
     def _make_tray(self) -> QSystemTrayIcon | None:
@@ -803,6 +921,17 @@ class KeeperApp:
         menu.addAction("Sign in to Keeper", lambda: self.bridge.request("login"))
         menu.addAction("Keeper setup…", self.open_setup)
         menu.addSeparator()
+        if _service_is_installed():
+            menu.addAction("Restart Keeper Fill and service", self.restart_service)
+        if updatecheck.available():  # a git checkout with an upstream; nothing to check otherwise
+            toggle = menu.addAction("Check for updates")
+            toggle.setCheckable(True)
+            toggle.setChecked(self._updates_enabled())
+            toggle.toggled.connect(self._set_updates_enabled)
+            menu.addAction("Check for updates now", lambda: self.check_for_updates(manual=True))
+            self._update_now = menu.addAction("Update now", self.update_now)
+            self._update_now.setVisible(False)
+            self._apply_update_schedule()
         menu.addAction("Work Shortcuts settings", lambda: QDesktopServices.openUrl(QUrl(SETTINGS_URL)))
         menu.addAction("Hide tray icon", self.app.quit)
         tray.setContextMenu(menu)
@@ -857,6 +986,147 @@ class KeeperApp:
             self.panel.present()
             return
         self.panel.begin_new()
+
+    def restart_service(self) -> None:
+        """Ask systemd to restart the daemon. This window is its child, so it restarts with it."""
+        try:
+            subprocess.Popen(
+                ["systemctl", "--user", "--no-block", "restart", SERVICE_UNIT],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            self._show_notice("Keeper Fill", "Could not restart the service.", None)
+
+    def _updates_enabled(self) -> bool:
+        raw = self._prefs.value("updates/enabled")
+        return raw is None or str(raw).lower() != "false"
+
+    def _set_updates_enabled(self, on: bool) -> None:
+        self._prefs.setValue("updates/enabled", on)
+        self._apply_update_schedule()
+
+    def _apply_update_schedule(self) -> None:
+        if not self._updates_enabled():
+            self._update_timer.stop()
+        elif not self._update_timer.isActive():
+            self._update_timer.start(UPDATE_CHECK_EVERY_MS)
+            QTimer.singleShot(UPDATE_FIRST_CHECK_MS, self._scheduled_update_check)
+
+    def _scheduled_update_check(self) -> None:
+        if self._updates_enabled():
+            self.check_for_updates()
+
+    def check_for_updates(self, manual: bool = False) -> None:
+        """Fetch in the background; a result is announced once per new upstream commit unless asked for."""
+        if self._update_busy:
+            return
+        self._update_busy = True
+
+        def work() -> None:
+            try:
+                result: Any = updatecheck.check()
+            except updatecheck.UpdateError as exc:
+                result = str(exc)
+            except Exception as exc:
+                result = f"Update check failed ({type(exc).__name__})"
+            self._update_signals.checked.emit(result, manual)
+
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def _update_checked(self, result: Any, manual: bool) -> None:
+        self._update_busy = False
+        if isinstance(result, str):
+            if manual:
+                self._show_notice("Keeper Fill updates", f"Could not check for updates: {result}", None)
+            return
+        self._update_status = result
+        if self._update_now is not None:
+            self._update_now.setVisible(bool(result.behind))
+            self._update_now.setText(f"Update now ({result.behind} new)")
+        if not result.behind:
+            if manual:
+                self._show_notice("Keeper Fill updates", "You have the latest version.", None)
+            return
+        if manual or self._prefs.value("updates/notified") != result.head:
+            self._prefs.setValue("updates/notified", result.head)
+            plural = "change" if result.behind == 1 else "changes"
+            newest = f": {result.subjects[0]}" if result.subjects else ""
+            by_hand = " This copy has its own changes too, so updating may need git by hand." if result.ahead else ""
+            self._show_notice(
+                "Keeper Fill update available",
+                f"{result.behind} new {plural}{newest}. Choose Update now in the tray menu.{by_hand}",
+                None,
+            )
+
+    def update_now(self) -> None:
+        status = self._update_status
+        if self._update_busy or status is None or not status.behind:
+            return
+        plural = "change" if status.behind == 1 else "changes"
+        answer = QMessageBox.question(
+            None,
+            "Update Keeper Fill",
+            f"Install {status.behind} new {plural} and restart Keeper Fill?",
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._update_busy = True
+
+        def work() -> None:
+            try:
+                result: Any = updatecheck.apply()
+            except updatecheck.UpdateError as exc:
+                result = str(exc)
+            except Exception as exc:
+                result = f"Update failed ({type(exc).__name__})"
+            self._update_signals.updated.emit(result)
+
+        threading.Thread(target=work, name="update-apply", daemon=True).start()
+
+    def _update_done(self, result: Any) -> None:
+        self._update_busy = False
+        if isinstance(result, str):
+            self._show_notice("Keeper Fill update", result, None)
+            return
+        self._update_status = None
+        if self._update_now is not None:
+            self._update_now.setVisible(False)
+        if not result:
+            self._show_notice("Keeper Fill update", "You already have the latest version.", None)
+            return
+        if sys.platform == "win32":
+            reload_hint = (
+                " Choose Reload Script in the Work Shortcuts tray menu to load the AutoHotkey changes."
+                if updatecheck.autohotkey_changed(result)
+                else ""
+            )
+            self._show_notice("Keeper Fill updated", "Restarting Keeper Fill." + reload_hint, None)
+            QTimer.singleShot(2000, self._restart_windows)
+        elif _service_is_installed():
+            self._show_notice("Keeper Fill updated", "Restarting Keeper Fill and the service.", None)
+            QTimer.singleShot(2000, self.restart_service)
+        else:
+            self._show_notice("Keeper Fill updated", "Restart Keeper Fill to use the new version.", None)
+
+    def _restart_windows(self) -> None:
+        """End the daemon (this window is its child and goes with it) and start it again."""
+        from .paths import LINUX_ROOT
+
+        try:
+            subprocess.Popen(
+                updatecheck.windows_restart_command(os.getppid(), str(LINUX_ROOT)),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError:
+            self._show_notice("Keeper Fill", "Could not restart. Close Keeper Fill and start it again.", None)
 
     def open_setup(self) -> None:
         """The first-run setup window, in its own process: it installs packages and signs in, which

@@ -192,6 +192,7 @@ class SearchDoc:
     title: str
     text: str
     folder: str = ""  # "Client › Sub folder"; the first part is the client
+    login: str = ""  # the username, shown next to the title in results
 
 
 def search_tokens(query: str) -> list[str]:
@@ -248,6 +249,9 @@ def search_index_row(uid: str, data: dict, folders: list[str] | None = None) -> 
         "uid": uid,
         "title": str(data.get("title") or ""),
         "folder": folders[0] if folders else "",
+        "login": _field_value([f for f in (data.get("fields") or []) if isinstance(f, dict)], "login")
+        or _scalar(data.get("login"))
+        or _scalar(data.get("secret1")),  # old v2 records keep the login here
         "text": record_search_text(data, " ".join(folders)),
     }
 

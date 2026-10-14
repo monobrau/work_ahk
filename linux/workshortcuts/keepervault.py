@@ -30,6 +30,7 @@ class SearchHit:
     uid: str
     title: str
     folder: str = ""
+    login: str = ""
 
 
 def resolve_keeper_cli(configured: str) -> str:
@@ -147,6 +148,7 @@ def _search_docs(rows: object) -> list[SearchDoc]:
                 title=str(row.get("title") or ""),
                 text=str(row.get("text") or ""),
                 folder=str(row.get("folder") or ""),
+                login=str(row.get("login") or ""),
             )
         )
     return docs

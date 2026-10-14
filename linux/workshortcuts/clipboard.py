@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -23,6 +24,10 @@ def copy_text(text: str) -> None:
 
 def read_text() -> str:
     """The clipboard text, or "" when it holds none or no clipboard tool is installed."""
+    if sys.platform == "win32":
+        from .keeper_login import _read_tk_clipboard
+
+        return _read_tk_clipboard()
     for command in (["wl-paste", "--no-newline", "--type", "text/plain"], ["xclip", "-selection", "clipboard", "-o"]):
         if not shutil.which(command[0]):
             continue

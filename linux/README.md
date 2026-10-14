@@ -102,9 +102,9 @@ Sign-in details:
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
-| `Ctrl+Alt+Shift+V` | Type the text in the panel's paste box (kept across records until Keeper Fill restarts, never saved; Qt window only) |
+| `Ctrl+Alt+Shift+Space` (`V` on Windows) | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start), type the paste box text instead (kept across records until Keeper Fill restarts, never saved; Qt window only). Up to 4000 characters |
 | `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays (Qt window only) |
-| `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (sent as ScreenConnect's `Ctrl+Alt+Home`) |
+| `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (Windows: sent as ScreenConnect's `Ctrl+Alt+Home`; Linux: presses the Java viewer's own Ctrl+Alt+Del button, which needs a JDK) |
 
 These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so plain `Ctrl+Shift` combinations would collide with browsers, Cursor, and Konsole. Change them in the GUI's **Hotkeys** tab.
 
@@ -113,9 +113,20 @@ These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so plain
 A gold shield icon sits in the system tray. Click it to show the panel (or search if no record is open); right-click for search, the panel, setup, and settings. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) that the daemon starts. The panel is an X11 window on the local XWayland display, so KWin keeps it on top without taking focus from the app you are filling. If PySide6 is missing, the older Tk popup is used instead, as in the xrdp session; it has no History, Hide, or idle clear.
 
 - **Search:** results are grouped by client folder (the top-level shared folder), sub folder, then title, and show the folder path. Folder names are searchable, so `contoso firewall` finds records filed under that client.
+- **Saved search copy:** after each vault refresh, the titles, folders, usernames, and non-secret field text are saved to `~/.config/workshortcuts/keeper_index.json` (readable only by you), so search works right after a restart while the vault reloads. It never holds passwords, two-factor secrets, or macros. Delete the file to turn it off.
 - **History:** in the panel, **History** lists earlier login, password, and token sets with the date, who saved them, and what changed. Click one to type those values instead. The title, notes, and macros stay current, and the vault is never changed. Pick **Current** to switch back.
 - **Matching:** on a record, add a **Native App Filler** field with an application title (comma-separated, matched against the window title or program name) and an auto-type sequence. Matching by screen text or OCR is not implemented.
 - **Typing:** click the username or password field first, including inside ScreenConnect. Keystrokes go through as X11 key events with a short pause between characters and a longer one after Tab and Enter. Tune with `key_delay_ms`, `field_gap_ms`, `focus_guard`, and `panel_idle_minutes` under `[Keeper]` in `config.ini`.
+
+### Updates
+
+When this folder is a git checkout whose branch has an upstream, Keeper Fill checks for new commits a minute after it starts and then every 6 hours. The check only runs `git fetch`; it never changes your files, never prompts for a password, and stays quiet when offline. A tray notice appears once for each new upstream commit. The tray menu has:
+
+- **Check for updates** (ticked by default, remembered): untick it to stop the periodic checks.
+- **Check for updates now**: checks immediately and always answers.
+- **Update now (N new)**: shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. It refuses while tracked files have local changes, and when your copy has commits the remote lacks.
+
+What happens after the pull depends on the system. On Linux with the systemd service it restarts the service; without it, you restart Keeper Fill yourself. On Windows it restarts the Keeper Fill daemon, and if any `.ahk` file changed it tells you to choose **Reload Script** in the Work Shortcuts tray menu, since only AutoHotkey itself can reload those. A folder that is not a git checkout (for example a plain copy) gets none of these menu items.
 
 ### Safety checks
 

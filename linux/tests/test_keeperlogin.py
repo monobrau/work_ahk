@@ -535,8 +535,9 @@ class _Config:
 
 
 def _service_with_alert(clicked, login_result=(True, "")):
-    """A service whose alert and login are fakes; runs the offer inline."""
-    service = KeeperService(_Config())
+    """A service whose alert and login are fakes; runs the offer inline. It starts with no saved search copy."""
+    with mock.patch.object(keeperservice, "load_search_docs", return_value=None):
+        service = KeeperService(_Config())
     calls = {"alerts": 0, "logins": []}
 
     def alert(_title, _body):

@@ -93,9 +93,9 @@
     },
     {
       "id": "keeper_paste",
-      "combo": "ctrl+alt+shift+v",
+      "combo": "ctrl+alt+shift+space",
       "enabled": true,
-      "description": "Keeper: type the text in the fill panel's paste box",
+      "description": "Keeper: type the clipboard, or the fill panel's paste box text when Use box is ticked",
       "action": "keeper_fill_paste"
     },
     {

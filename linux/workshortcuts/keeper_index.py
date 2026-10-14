@@ -6,9 +6,11 @@ Passwords and other secret fields are never part of the rows built here.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
+import re
 import sys
 
 from .keeperfill import filler_index_rows, parse_record, search_index_row
@@ -93,6 +95,21 @@ def rows_from_cache(record_cache: dict) -> list[dict[str, str]]:
     return rows
 
 
+def _fingerprint(secret: object) -> str:
+    """Six hex digits that tell two saved logins apart without revealing either."""
+    return hashlib.sha256(str(secret or "").encode()).hexdigest()[:6] if secret else "none"
+
+
+def _note(message: str) -> None:
+    """One diagnostic line for the daemon log. Never a secret: links are removed and the text is short."""
+    print("keeper session: " + re.sub(r"\S*://\S+", "<link>", message)[:300], file=sys.stderr, flush=True)
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def open_session():
     """Log in with the saved Keeper session and load the vault. Raises SessionError."""
     try:
@@ -109,27 +126,34 @@ def open_session():
         # The daemon passes the user's main email when Commander's own config has no user.
         params.user = os.environ.get("WORKSHORTCUTS_KEEPER_USER", "")
     if not params.user:
+        _note("no user in the Keeper config or the environment")
         raise LoginRequired(LOGIN_MSG)
+    saved = _fingerprint(getattr(params, "clone_code", None))
     real_stdin = sys.stdin
+    shown = io.StringIO()
     try:
         # With no saved session Commander prints an SSO login link and waits for a reply. The link must
         # not reach the daemon log, and the wait must not hang on the worker's request pipe, so the
         # prompt text is discarded and stdin is empty for the login: it fails at once with EOF.
         sys.stdin = io.StringIO("")
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
             api.login(params)
     except (EOFError, KeyboardInterrupt) as exc:
         # Commander raises KeyboardInterrupt when Keeper wants SSO again and nobody can answer.
+        _note(f"saved login {saved} was not accepted ({type(exc).__name__}); Commander said: {_last_line(shown.getvalue())}")
         raise LoginRequired(LOGIN_MSG) from exc
     except Exception as exc:
         message = str(exc)
+        _note(f"login with saved login {saved} failed ({type(exc).__name__}: {message}); Commander said: {_last_line(shown.getvalue())}")
         if "EOF" in message or "SSO" in message:
             raise LoginRequired(LOGIN_MSG) from exc
         raise SessionError("Keeper login failed. Run `keeper login` in a terminal, then try again.") from exc
     finally:
         sys.stdin = real_stdin
     if not getattr(params, "session_token", None):
+        _note(f"login with saved login {saved} gave no session")
         raise LoginRequired(LOGIN_MSG)
+    _note(f"logged in with saved login {saved}; the saved login is now {_fingerprint(getattr(params, 'clone_code', None))}")
     if not (getattr(params, "record_cache", None) or {}):
         try:
             sync_down(params)

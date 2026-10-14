@@ -187,6 +187,16 @@ def test_folder_paths_name_the_client_and_are_searchable():
     assert rows["rec2"]["folder"] == ""
 
 
+def test_search_rows_carry_the_login_of_new_and_old_style_records_without_the_password():
+    from workshortcuts.keeperfill import search_index_row
+
+    new = search_index_row("a", {"title": "T", "fields": [{"type": "login", "value": ["ann"]}, {"type": "password", "value": ["pw-1"]}]})
+    old = search_index_row("b", {"title": "T", "secret1": "bob", "secret2": "pw-2", "link": "https://x"})
+    none = search_index_row("c", {"title": "T", "fields": []})
+    assert (new["login"], old["login"], none["login"]) == ("ann", "bob", "")
+    assert "pw-1" not in str(new) and "pw-2" not in str(old)
+
+
 def test_rfc6238_sha1_vector():
     secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     assert totp_code(secret, now=59, digits=8, period=30) == "94287082"
