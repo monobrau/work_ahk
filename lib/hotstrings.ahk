@@ -28,6 +28,7 @@ class SharedHotstrings {
         this.Load()
         try Run(KeeperFill.FindPython() " -m workshortcuts.rulestore", A_ScriptDir "\linux", "Hide")
         SetTimer(() => this.CheckForChanges(), 2000)
+        SetTimer(() => this.StartEditor(true), -1000)
     }
 
     static FilePath(name) => FileExist(this.Folder "\" name) ? this.Folder "\" name : this.Defaults "\" name
@@ -297,13 +298,27 @@ class SharedHotstrings {
     ; ---- Config GUI ----
 
     static OpenEditor(*) {
-        if this.EditorRunning() {
-            Run(this.EditorUrl)
-            return
+        if !this.EditorRunning() {
+            if !this.StartEditor()
+                return
+            Loop 20
+                Sleep(500)
+            until this.EditorRunning()
         }
-        try Run(KeeperFill.FindPython() " gui\launch.py", A_ScriptDir "\linux", "Hide")
-        catch as err
-            MsgBox("Could not start the hotstring editor:`n" err.Message, "Edit Hotstrings", "Icon!")
+        Run(this.EditorUrl)
+    }
+
+    ; Runs in the background from startup, so the editor page is always reachable.
+    static StartEditor(quiet := false) {
+        if this.EditorRunning()
+            return true
+        try Run(KeeperFill.FindPython() " gui\launch.py --no-browser", A_ScriptDir "\linux", "Hide")
+        catch as err {
+            if !quiet
+                MsgBox("Could not start the hotstring editor:`n" err.Message, "Edit Hotstrings", "Icon!")
+            return false
+        }
+        return true
     }
 
     static EditorRunning() {

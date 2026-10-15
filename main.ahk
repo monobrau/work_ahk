@@ -94,9 +94,9 @@ A_TrayMenu.Add("Quit", (*) => QuitWorkShortcuts())
 ; =============================================================================
 
 RestartWorkShortcuts(*) {
-    ; Keeper Fill is a separate process. A plain reload leaves it running, and the new
-    ; script's start then exits because one is already running.
-    StopBackground(false)
+    ; Keeper Fill and the hotstring editor are separate processes. A plain reload leaves them
+    ; running on the old code, and the new script's start then skips them.
+    StopBackground(true)
     Reload()
 }
 
