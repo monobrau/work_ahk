@@ -20,7 +20,14 @@ from keepersdk.authentication.login_auth import (
 )
 
 from workshortcuts import keeperservice
-from workshortcuts.keeper_login import SignIn, fix_push_shutdown, looks_like_sso_token, prepare_sdk_config, save_session
+from workshortcuts.keeper_login import (
+    SignIn,
+    fix_push_shutdown,
+    looks_like_sso_token,
+    prepare_sdk_config,
+    save_session,
+    stop_push_loop,
+)
 from workshortcuts.keeperservice import KeeperService
 from workshortcuts.keeperworker import KeeperWorker
 from workshortcuts.keepervault import KeeperError, KeeperLoginRequired
@@ -309,6 +316,47 @@ def test_duo_passcode_from_the_phone_is_submitted_off_the_websocket_thread():
     assert step.sent == [(b"d", "999111")]
 
 
+def test_duo_push_that_includes_a_login_token_still_submits_the_passcode():
+    """Keeper sends the code and a token together. Resuming with only the token never finishes two-factor."""
+    from keepersdk import utils
+    from keepersdk.authentication.notifications import FanOut
+
+    login, step = _two_factor([_Channel(TwoFactorChannel.DuoSecurity, b"d")], approves_push=False)
+    step._login_token = b"old-token"
+    step.resumed = False
+    pushes = login.push_notifications = FanOut()
+
+    def sdk_handler(event):
+        if "encryptedLoginToken" in event:
+            step.resumed = True
+            return False
+        step.send_code(b"d", str(event["passcode"]))
+
+    step.push_handler = sdk_handler
+    pushes.register_callback(sdk_handler)
+
+    def send_push(uid, action):
+        step.pushes.append((uid, action))
+
+    step.send_push = send_push
+    flow = _flow(login, timeout_s=30, push_wait_s=20)
+
+    def sleep(seconds):
+        flow.clock.t += seconds
+        if flow.clock.t >= 2 and not step.sent:
+            pushes.push({
+                "event": "received_totp",
+                "passcode": "999111",
+                "encryptedLoginToken": utils.base64_url_encode(b"fresh-token"),
+            })
+
+    flow._sleep = sleep
+    assert flow.run() is True
+    assert step.sent == [(b"d", "999111")]
+    assert step._login_token == b"fresh-token"
+    assert step.resumed is False
+
+
 def test_duo_push_is_sent_and_the_approval_completes_the_sign_in_without_typing():
     login, step = _two_factor([_Channel(TwoFactorChannel.Authenticator, b"t"), _Channel(TwoFactorChannel.DuoSecurity, b"d")])
     flow = _flow(login, codes=["123456"])
@@ -398,6 +446,33 @@ def test_push_shutdown_does_not_wait_on_the_thread_that_runs_it():
     asyncio.run_coroutine_threadsafe(finish_the_sign_in_from_the_websocket_thread(), background.get_loop())
     assert done.wait(3)
     assert pushes.is_completed
+
+
+def test_the_push_loop_is_closed_before_the_process_exits():
+    import asyncio
+    import contextlib
+    import gc
+    import io
+
+    from keepersdk import background
+
+    background.init()
+    started = threading.Event()
+
+    async def stay_open():
+        started.set()
+        await asyncio.Event().wait()
+
+    asyncio.run_coroutine_threadsafe(stay_open(), background.get_loop())
+    assert started.wait(3)
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        stop_push_loop()
+        gc.collect()
+    text = log.getvalue()
+    assert "Task was destroyed" not in text
+    assert "Event loop is closed" not in text
+    assert background._loop is None
 
 
 def test_save_session_replaces_only_the_session_values_in_commanders_config():

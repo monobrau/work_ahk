@@ -258,15 +258,44 @@ class SignIn:
         handler = self._sdk_push_handler
         while self._push_events:
             event = self._push_events.pop(0)
-            if handler is None:
-                continue
+            # A Duo approval carries the one-time code and a login token. The SDK
+            # resumes with the token and never sends the code, so Keeper still
+            # wants two-factor and the sign-in stops.
+            submit_error = None
             try:
-                handler(event)
+                submitted = self._submit_push_passcode(step, event)
             except Exception as exc:
-                print(f"Could not apply the push approval ({_reason(exc)})", file=sys.stderr, flush=True)
+                submitted = False
+                submit_error = exc
+            if submitted:
+                continue
+            if handler is not None:
+                try:
+                    handler(event)
+                    continue
+                except Exception as exc:
+                    submit_error = exc
+            if submit_error is not None:
+                print(f"Could not apply the push approval ({_reason(submit_error)})", file=sys.stderr, flush=True)
                 if self._login.login_step is step:
-                    self.blocked = f"Keeper did not accept the push approval ({_reason(exc)})."
+                    self.blocked = f"Keeper did not accept the push approval ({_reason(submit_error)})."
                 return
+
+    def _submit_push_passcode(self, step, event) -> bool:
+        if not isinstance(event, dict) or event.get("event") != "received_totp":
+            return False
+        code = str(event.get("passcode") or "").strip()
+        uid = self._push_channel_uid
+        if not code or not uid:
+            return False
+        token = event.get("encryptedLoginToken")
+        if isinstance(token, str) and token and hasattr(step, "_login_token"):
+            from keepersdk import utils
+
+            step._login_token = utils.base64_url_decode(token)
+        print("Keeper approved the push; submitting the code", file=sys.stderr, flush=True)
+        step.send_code(uid, code)
+        return True
 
     def _wait_for_push(self, step) -> None:
         self._wait_for_step(step, "Timed out waiting for the push approval on your phone.", ask_code_after=45)
@@ -479,6 +508,42 @@ def fix_push_shutdown() -> None:
     notifications.BasePushNotifications.shutdown = shutdown
 
 
+def stop_push_loop() -> None:
+    """Cancel the SDK's background websocket before this process exits.
+
+    The approval asks that socket to close and does not wait, because waiting on
+    the socket's own thread never returns. Quitting with the socket still open
+    makes Python report the leftover tasks, which looks like the sign-in failed.
+    """
+    import asyncio
+
+    try:
+        from keepersdk import background
+    except Exception:
+        return
+    loop = getattr(background, "_loop", None)
+    thread = getattr(background, "_thread", None)
+    if loop is None or thread is None or not thread.is_alive() or loop.is_closed():
+        return
+
+    async def drain() -> None:
+        current = asyncio.current_task()
+        pending = [task for task in asyncio.all_tasks(loop) if task is not current]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending, timeout=2)
+
+    try:
+        asyncio.run_coroutine_threadsafe(drain(), loop).result(timeout=3)
+    except Exception:
+        pass
+    try:
+        background.stop()
+    except Exception:
+        pass
+
+
 def commander_config_path() -> str:
     """Where Commander keeps its config: the same lookup order as Commander itself.
 
@@ -624,38 +689,45 @@ def main(argv: list[str] | None = None) -> int:
         from keepersdk.authentication import configuration, endpoint, login_auth
 
         fix_push_shutdown()
-        config_path = commander_config_path()
-        user = (read_config(config_path).get("user") or args.user) if os.path.isfile(config_path) else args.user
-        if not user:
-            send({"ok": False, "error": "No Keeper username is configured."})
-            return 2
-
-        os.makedirs(os.path.dirname(config_path), exist_ok=True)
-        sdk_config = prepare_sdk_config(config_path)
-
-        storage = configuration.JsonConfigurationStorage(configuration.JsonFileLoader(sdk_config))
-        login = login_auth.LoginAuth(endpoint.KeeperEndpoint(storage))
-        flow = SignIn(login, open_in_browser, read_wayland_clipboard, ask_code_with_dialog, notify, timeout_s=args.timeout)
         try:
-            login.login(user)
-            ok = flow.run()
-            if ok:
-                auth = login.login_step.take_keeper_auth()
-                try:
-                    stay_logged_in(auth)
-                finally:
-                    auth.close()
+            return _run_sign_in(send, args, login_auth, configuration, endpoint)
         finally:
-            login.close()
-        if not ok:
-            send({"ok": False, "error": flow.blocked or "Keeper sign-in did not finish."})
-            return 1
-        if not save_session(sdk_config, config_path):
-            send({"ok": False, "error": "Signed in, but Keeper did not return a session that can be saved."})
-            return 1
+            stop_push_loop()
     except Exception as exc:
         send({"ok": False, "error": f"Keeper sign-in is not available ({type(exc).__name__}: {str(exc)[:80]})."})
         return 2
+
+
+def _run_sign_in(send, args, login_auth, configuration, endpoint) -> int:
+    config_path = commander_config_path()
+    user = (read_config(config_path).get("user") or args.user) if os.path.isfile(config_path) else args.user
+    if not user:
+        send({"ok": False, "error": "No Keeper username is configured."})
+        return 2
+
+    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    sdk_config = prepare_sdk_config(config_path)
+
+    storage = configuration.JsonConfigurationStorage(configuration.JsonFileLoader(sdk_config))
+    login = login_auth.LoginAuth(endpoint.KeeperEndpoint(storage))
+    flow = SignIn(login, open_in_browser, read_wayland_clipboard, ask_code_with_dialog, notify, timeout_s=args.timeout)
+    try:
+        login.login(user)
+        ok = flow.run()
+        if ok:
+            auth = login.login_step.take_keeper_auth()
+            try:
+                stay_logged_in(auth)
+            finally:
+                auth.close()
+    finally:
+        login.close()
+    if not ok:
+        send({"ok": False, "error": flow.blocked or "Keeper sign-in did not finish."})
+        return 1
+    if not save_session(sdk_config, config_path):
+        send({"ok": False, "error": "Signed in, but Keeper did not return a session that can be saved."})
+        return 1
     send({"ok": True})
     return 0
 
