@@ -981,6 +981,7 @@ class KeeperApp:
             self._apply_update_schedule()
         menu.addAction("Work Shortcuts settings", lambda: QDesktopServices.openUrl(QUrl(SETTINGS_URL)))
         menu.addAction("Hide tray icon", self.app.quit)
+        menu.addAction("Quit", self.quit_everything)
         tray.setContextMenu(menu)
         tray.activated.connect(self._tray_clicked)
         tray.messageClicked.connect(self._notice_clicked)
@@ -1154,6 +1155,38 @@ class KeeperApp:
             QTimer.singleShot(2000, self.restart_service)
         else:
             self._show_notice("Keeper Fill updated", "Restart Keeper Fill to use the new version.", None)
+
+    def quit_everything(self) -> None:
+        """Stop Keeper Fill, the hotkeys, and the hotstring editor. Hide only closes this icon."""
+        if sys.platform == "win32":
+            self._quit_windows()
+            return
+        if _service_is_installed():
+            try:
+                subprocess.Popen(
+                    ["systemctl", "--user", "--no-block", "stop", "workshortcuts.service", "workshortcuts-gui.service"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except OSError:
+                self._show_notice("Work Shortcuts", "Could not stop the services.", None)
+            return
+        self._show_notice("Work Shortcuts", "Stop the daemon in a terminal to quit.", None)
+
+    def _quit_windows(self) -> None:
+        try:
+            _ahk, script = updatecheck.windows_shortcuts()
+            subprocess.Popen(
+                updatecheck.windows_quit_command(os.getppid(), script),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError:
+            self._show_notice("Work Shortcuts", "Could not quit. Close it from the other tray icon.", None)
 
     def _restart_windows(self) -> None:
         """End the daemon (this window is its child and goes with it) and start it again."""

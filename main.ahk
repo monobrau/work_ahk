@@ -87,7 +87,7 @@ A_TrayMenu.Add("Keeper Fill Setup", (*) => KeeperSetup.Show())
 A_TrayMenu.Add()
 A_TrayMenu.Add("Restart", (*) => RestartWorkShortcuts())
 A_TrayMenu.Add("Reload Script", (*) => Reload())
-A_TrayMenu.Add("Exit", (*) => ExitApp())
+A_TrayMenu.Add("Quit", (*) => QuitWorkShortcuts())
 
 ; =============================================================================
 ; TRAY MENU FUNCTIONS
@@ -96,13 +96,26 @@ A_TrayMenu.Add("Exit", (*) => ExitApp())
 RestartWorkShortcuts(*) {
     ; Keeper Fill is a separate process. A plain reload leaves it running, and the new
     ; script's start then exits because one is already running.
+    StopBackground(false)
+    Reload()
+}
+
+QuitWorkShortcuts(*) {
+    StopBackground(true)
+    ExitApp()
+}
+
+StopBackground(includeEditor) {
     try {
         wmi := ComObject("WbemScripting.SWbemLocator").ConnectServer()
-        for proc in wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'python.exe' OR Name = 'pythonw.exe'")
-            if InStr(proc.CommandLine, "workshortcuts.keeper_")
+        for proc in wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'python.exe' OR Name = 'pythonw.exe'") {
+            cmd := proc.CommandLine
+            keeper := InStr(cmd, "workshortcuts.keeper_")
+            editor := includeEditor && (InStr(cmd, "gui\launch.py") || InStr(cmd, "gui/launch.py"))
+            if (keeper || editor)
                 try ProcessClose(proc.ProcessId)
+        }
     }
-    Reload()
 }
 
 ShowAbout() {

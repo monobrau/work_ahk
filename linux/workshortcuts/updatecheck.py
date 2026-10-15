@@ -124,6 +124,33 @@ def windows_shortcuts() -> tuple[str, str]:
     return (found, str(script)) if found else ("", "")
 
 
+_WINDOWS_QUIT = (
+    "import os, subprocess, sys, time\n"
+    "pid, script = sys.argv[1:3]\n"
+    "time.sleep(1)\n"
+    "subprocess.run(['taskkill', '/PID', pid, '/T', '/F'], capture_output=True)\n"
+    "parts = []\n"
+    "if script:\n"
+    "    safe = script.replace(chr(39), chr(39) + chr(39))\n"
+    "    parts.append(\"$c.Contains('\" + safe + \"')\")\n"
+    "parts.append(\"$c.Contains('gui\\\\launch.py')\")\n"
+    "parts.append(\"$c.Contains('gui/launch.py')\")\n"
+    "ps = (\"Get-CimInstance Win32_Process | Where-Object { $c = $_.CommandLine; \"\n"
+    "\"$c -and $_.ProcessId -ne %d -and (\" % os.getpid() + \" -or \".join(parts) +\n"
+    "\") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\")\n"
+    "subprocess.run(['powershell', '-NoProfile', '-Command', ps], capture_output=True, creationflags=0x08000000)\n"
+)
+
+
+def windows_quit_command(daemon_pid: int, script: str = "") -> list[str]:
+    """A detached helper that stops Keeper Fill, Work Shortcuts, and the hotstring editor.
+
+    taskkill /T ends the daemon and the window and worker it started. The helper is not part of
+    that tree, so it can then stop AutoHotkey and the editor. 0x08000000 hides the PowerShell window.
+    """
+    return [sys.executable, "-c", _WINDOWS_QUIT, str(daemon_pid), script]
+
+
 def windows_restart_command(daemon_pid: int, folder: str, ahk: str = "", script: str = "") -> list[str]:
     """A throwaway helper that ends the Keeper Fill daemon, then starts it again.
 

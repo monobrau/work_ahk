@@ -119,6 +119,17 @@ def test_an_unreachable_remote_is_an_error_message_not_a_crash():
             raise AssertionError("expected an error")
 
 
+def test_the_windows_quit_helper_stops_the_daemon_autohotkey_and_the_editor():
+    command = updatecheck.windows_quit_command(99, r"C:\work_ahk\main.ahk")
+    assert command[1] == "-c"
+    assert command[3:] == ["99", r"C:\work_ahk\main.ahk"]
+    script = command[2]
+    assert "'taskkill', '/PID', pid, '/T', '/F'" in script
+    assert "gui\\\\launch.py" in script
+    assert "Stop-Process" in script
+    assert "os.getpid()" in script  # the helper's own command line mentions the script, so it must spare itself
+
+
 def test_the_windows_restart_helper_restarts_autohotkey_and_falls_back_to_the_daemon():
     command = updatecheck.windows_restart_command(
         4321, r"C:\work_ahk\linux", r"C:\AHK\AutoHotkey64.exe", r"C:\work_ahk\main.ahk"
@@ -226,6 +237,17 @@ def test_after_an_update_each_os_restarts_in_its_own_way():
         keeperqt.KeeperApp._update_done(app, "Local changes are in the way (a.py).")
         assert app._show_notice.call_args.args[1].startswith("Local changes")
         later.assert_not_called()
+
+
+def test_quit_on_windows_launches_the_helper_detached():
+    if keeperqt is None:
+        return
+    app = mock.Mock()
+    with mock.patch.object(keeperqt.subprocess, "Popen") as popen, mock.patch.object(keeperqt.os, "getppid", return_value=777):
+        keeperqt.KeeperApp._quit_windows(app)
+    command = popen.call_args.args[0]
+    assert command[3] == "777" and command[0] == keeperqt.sys.executable
+    assert popen.call_args.kwargs["creationflags"] & 0x08000008
 
 
 def test_the_windows_restart_launches_the_helper_detached():
