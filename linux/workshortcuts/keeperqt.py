@@ -21,8 +21,19 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QPalette, QTextDocument
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QCursor,
+    QDesktopServices,
+    QGuiApplication,
+    QIcon,
+    QInputMethodEvent,
+    QPalette,
+    QTextCharFormat,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -63,6 +74,26 @@ _EDIT_FIELD_NAMES = {
 _PASSWORD_CHARS = string.ascii_letters + string.digits + "!@#$%^&*-_"
 _PASTE_USE_TIP = f"Unchecked: Ctrl+Alt+Shift+{PASTE_KEY} and Fill type what is on the clipboard. Checked: they type the paste box text"
 _EDIT_KEEPALIVE_MS = 20_000  # while an edit is open, tell the daemon the window is in use
+_DIGIT_COLOR = QColor("#1565c0")
+_SYMBOL_COLOR = QColor("#c62828")
+
+
+def _color_characters(entry: QLineEdit) -> None:
+    """Numbers blue and symbols red while the text is shown, so 0/O and 1/l/I can be told apart."""
+    attributes = []
+    if entry.echoMode() == QLineEdit.Normal:
+        for index, char in enumerate(entry.text()):
+            if char.isalpha() or char.isspace():
+                continue
+            style = QTextCharFormat()
+            style.setForeground(_DIGIT_COLOR if char.isdigit() else _SYMBOL_COLOR)
+            # Input method formats are placed relative to the cursor.
+            start = index - entry.cursorPosition()
+            attributes.append(QInputMethodEvent.Attribute(QInputMethodEvent.TextFormat, start, 1, style))
+    read_only = entry.isReadOnly()
+    entry.setReadOnly(False)  # a read-only line edit ignores the event that carries the formats
+    QCoreApplication.sendEvent(entry, QInputMethodEvent("", attributes))
+    entry.setReadOnly(read_only)
 
 
 class _UpdateSignals(QObject):
@@ -490,6 +521,8 @@ class PanelWindow(QWidget):
 
         self._login = self._row(layout, "Login", "username")
         self._password = self._row(layout, "Password", "password", secret=True)
+        self._password.textChanged.connect(lambda _text: _color_characters(self._password))
+        self._show_button.toggled.connect(lambda _checked: _color_characters(self._password))
         self._token = self._row(layout, "Two-factor code", "totp")
         self._countdown = QLabel("")
         layout.addWidget(self._countdown)

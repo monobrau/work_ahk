@@ -188,6 +188,32 @@ def test_older_versions_cannot_be_edited():
     assert panel._edit_button.isEnabled()
 
 
+def _password_colors(panel):
+    QApplication.processEvents()
+    image = panel._password.grab().toImage()
+    colors = set()
+    for x in range(image.width()):
+        for y in range(image.height()):
+            pixel = image.pixelColor(x, y)
+            if pixel.red() > 150 and pixel.green() < 90 and pixel.blue() < 90:
+                colors.add("red")
+            elif pixel.blue() > 150 and pixel.red() < 90:
+                colors.add("blue")
+    return colors
+
+
+def test_shown_password_colors_numbers_blue_and_symbols_red():
+    if keeperqt is None:
+        return
+    for password, expected in (("abc", set()), ("123", {"blue"}), ("!#-", {"red"})):
+        panel, _bridge = _panel({**RECORD, "password": password})
+        panel.show()
+        assert _password_colors(panel) == set()  # hidden: only dots
+        panel._show_button.setChecked(True)
+        assert _password_colors(panel) == expected, password
+        panel.hide()
+
+
 def test_generated_passwords_are_long_random_and_shown():
     if keeperqt is None:
         return
