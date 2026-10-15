@@ -86,6 +86,24 @@ def test_worker_rejects_odd_ids_before_running_anything():
     assert handle(object(), {"op": "get", "uid": "../etc/passwd"})["ok"] is False
 
 
+def test_a_record_id_starting_with_a_dash_is_fetched_not_read_as_an_option():
+    from unittest import mock
+
+    from keepercommander.commands import record
+
+    from workshortcuts.keeper_worker import handle
+
+    seen = {}
+
+    def execute(_self, _params, **kwargs):
+        seen["uid"] = kwargs.get("uid")
+        print("{}")
+
+    with mock.patch.object(record.RecordGetUidCommand, "execute", execute):
+        reply = handle(object(), {"op": "get", "uid": "-AbCdEfGhIjKlMnOpQrStUv"})
+    assert reply == {"ok": True, "json": "{}\n"} and seen["uid"] == "-AbCdEfGhIjKlMnOpQrStUv"
+
+
 def test_expired_login_fails_fast_without_printing_the_sso_link():
     import contextlib
     import io

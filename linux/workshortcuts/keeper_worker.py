@@ -35,7 +35,8 @@ def _get_json(params: Any, uid: str) -> str:
     """Run the same code as `keeper get --format=json UID` and return its output."""
     from keepercommander.commands.record import RecordGetUidCommand, get_info_parser
 
-    kwargs = vars(get_info_parser.parse_args(["--format=json", uid]))
+    # Record ids can start with "-"; without "--" the parser reads one as an option and exits the process.
+    kwargs = vars(get_info_parser.parse_args(["--format=json", "--", uid]))
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         RecordGetUidCommand().execute(params, **kwargs)
