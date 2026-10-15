@@ -193,6 +193,32 @@ def test_a_rejected_saved_login_is_logged_with_its_reason_but_no_link_or_secret(
     assert "SECRET-CLONE-CODE" not in note
 
 
+def test_a_session_note_is_skipped_when_pythonw_has_no_console():
+    from workshortcuts.keeper_index import _note
+
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = None
+    try:
+        _note("saved login abc was not accepted (EOFError)")
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def test_the_worker_gets_a_stderr_when_pythonw_has_none():
+    from workshortcuts.keeper_worker import _keep_stdio
+
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = None
+    try:
+        _keep_stdio()
+        assert sys.stderr is not None and sys.stdout is not None
+    finally:
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None and stream is not stdout and stream is not stderr:
+                stream.close()
+        sys.stdout, sys.stderr = stdout, stderr
+
+
 def test_a_successful_login_logs_the_saved_login_before_and_after():
     def login(params):
         params.session_token = "token"

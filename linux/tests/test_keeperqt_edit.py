@@ -276,6 +276,34 @@ def test_the_search_window_shares_the_paste_box_and_fills_it():
     keeper.search.hide()
 
 
+def test_the_search_box_is_asked_for_focus_until_it_has_it():
+    if keeperqt is None:
+        return
+    QApplication.instance() or QApplication([])
+    search = keeperqt.SearchWindow(_Bridge(), lambda _record: None)
+    search.isVisible = lambda: True
+    search.isActiveWindow = lambda: False
+    search.raise_ = mock.Mock()
+    search.activateWindow = mock.Mock()
+    search._input.setFocus = mock.Mock()
+    search.winId = lambda: 42
+    with (
+        mock.patch.object(keeperqt, "_win_set_foreground") as foreground,
+        mock.patch.object(keeperqt.QTimer, "singleShot") as later,
+        mock.patch.object(keeperqt.QApplication, "focusWidget", return_value=None),
+    ):
+        search._grab_focus_windows(0)
+    foreground.assert_called_once_with(42)
+    search._input.setFocus.assert_called_once()
+    later.assert_called_once()
+    search.isActiveWindow = lambda: True
+    search._input.hasFocus = lambda: True
+    with mock.patch.object(keeperqt, "_win_set_foreground") as foreground:
+        search._grab_focus_windows(1)  # it already has the keyboard, so it stops asking
+    foreground.assert_not_called()
+    search.deleteLater()
+
+
 def test_the_tray_restart_asks_systemd_to_restart_the_daemon_service():
     if keeperqt is None:
         return

@@ -10,31 +10,22 @@
       "template": "{{config.Emails.soc}}"
     },
     {
-      "id": "email_ckr",
-      "trigger": ":ckr",
+      "id": "email_work",
+      "trigger": ":work",
       "enabled": true,
       "category": "Email addresses",
       "type": "static",
-      "description": "Personal work email",
+      "description": "Your work email",
       "template": "{{config.Emails.personal_riverrun}}"
     },
     {
-      "id": "email_ckg",
-      "trigger": ":ckg",
+      "id": "email_gmail",
+      "trigger": ":gmail",
       "enabled": true,
       "category": "Email addresses",
       "type": "static",
-      "description": "Personal Gmail",
+      "description": "Your personal Gmail",
       "template": "{{config.Emails.personal_gmail}}"
-    },
-    {
-      "id": "email_ckk",
-      "trigger": ":ckk",
-      "enabled": true,
-      "category": "Email addresses",
-      "type": "static",
-      "description": "Personal Knospe.org email",
-      "template": "{{config.Emails.personal_other}}"
     },
     {
       "id": "email_sup",
@@ -109,26 +100,6 @@
       "type": "template",
       "description": "Phishing education template",
       "template": "{{random:phish_intro}}\n\n- Suspicious Sender Address\n🚨 Tactic: Attackers spoof legitimate emails, using slight variations\n\n- Fake Links (Hover Before Clicking!)\n🚨 Tactic: The email contains a malicious link disguised as a legitimate one\n\n- Urgent or Threatening Language\n🚨 Tactic: Phishing emails create urgency to trick you into acting quickly\n\n- Unexpected Attachments\n🚨 Tactic: Phishing emails may include malicious attachments containing malware\n\n- Impersonation of Trusted Brands (Brand Spoofing)\n🚨 Tactic: Attackers mimic official emails from banks, government agencies, or tech companies\n\nSafety Tips:\n✔ Check the sender's email address for typos\n✔ Hover over links before clicking\n✔ Look for urgent or threatening language—be skeptical\n✔ Avoid opening unexpected attachments\n✔ Enable two-factor authentication (2FA) for added security"
-    },
-    {
-      "id": "gribble",
-      "trigger": ":gribble",
-      "enabled": true,
-      "category": "Images & fun",
-      "type": "image",
-      "description": "Paste Gribble/Khan image",
-      "image_url": "https://example.com/stuff/khan.jpg",
-      "cache_name": "gribble_khan.jpg"
-    },
-    {
-      "id": "cloud",
-      "trigger": ":cloud",
-      "enabled": true,
-      "category": "Images & fun",
-      "type": "image",
-      "description": "Paste cloud image",
-      "image_url": "https://example.com/stuff/cloud.png",
-      "cache_name": "cloud.png"
     },
     {
       "id": "sfc",
@@ -396,25 +367,6 @@
       "template": "Thank you,\n{{user_name}}"
     },
     {
-      "id": "hr",
-      "trigger": ":hr",
-      "enabled": true,
-      "category": "Images & fun",
-      "type": "static",
-      "description": "Carol in HR joke",
-      "template": "I've reported him to my good friend Carol in HR. I expect he'll be fired soon."
-    },
-    {
-      "id": "patsignal",
-      "trigger": ":patsignal",
-      "enabled": true,
-      "category": "Images & fun",
-      "type": "image",
-      "description": "Paste Pat Signal image",
-      "image_url": "https://example.com/stuff/pat-signal.png",
-      "cache_name": "pat-signal.png"
-    },
-    {
       "id": "rdcanc",
       "trigger": ":rdcanc",
       "enabled": true,
@@ -475,7 +427,7 @@
       "category": "SOC replies",
       "type": "template",
       "description": "Gemini team: SSL-VPN source IP block request",
-      "template": "{{random:whrip_intro}}\n\n{{random:whrip_request}}\n\nhttps://teams.microsoft.com/l/entity/26bc2873-6023-480c-a11b-76b66605ce8c/_djb2_msteams_prefix_2195833552?context=%7B%22channelId%22%3A%2219%3Aeead4c22c0574783b3f790e87f55f6c6%40thread.tacv2%22%7D&tenantId=6517c609-65ce-4f8f-90d4-f382b3c12727\n\n{{random:whrip_signoff}}"
+      "template": "{{random:whrip_intro}}\n\n{{random:whrip_request}}\n\n{{config.URLs.teams_channel_url}}\n\n{{random:whrip_signoff}}"
     },
     {
       "id": "hptpnote",

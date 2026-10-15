@@ -27,7 +27,7 @@ cd linux
 
 ## Keeper Fill
 
-Search a Keeper vault and type a login, password, or two-factor code into the focused window. It works on both platforms; setup and usage are in [`linux/README.md`](linux/README.md#keeper-fill). On Windows, `main.ahk` opens a setup window the first time. Hotkeys are `Ctrl+Alt+Shift` + `K` search, `M` matching record, `L` login, `P` password, `T` two-factor code, `V` the panel's paste box, `D` Ctrl+Alt+Del in ScreenConnect, `H` hide or show the panel.
+Search a Keeper vault and type a login, password, or two-factor code into the focused window. It works on both platforms; setup and usage are in [`linux/README.md`](linux/README.md#keeper-fill). On Windows, `main.ahk` opens a setup window the first time. Hotkeys are `Ctrl+Alt+Shift` + `K` search, `M` matching record, `L` login, `P` password, `T` two-factor code, `Space` the clipboard (or the paste box when Use box is ticked), `D` Ctrl+Alt+Del in ScreenConnect, `H` hide or show the panel.
 
 ## Configuration
 
@@ -71,7 +71,9 @@ tooltip_long=5000
 | `Ctrl+Alt+S` | Subnet calculator (CIDR, or IP and mask; uses the clipboard if it looks valid) |
 | `Ctrl+Alt+Shift+G` | Open the general folder |
 | `Ctrl+Alt+Shift+A` | Open the AutoHotkey folder |
-| `Ctrl+Shift+H` | Show the searchable shortcut reference (also in the tray menu) |
+| `Ctrl+Shift+H` | Show the searchable shortcut reference (also `Ctrl+Shift+/`, and the tray menu) |
+
+Windows registers these from `hotkeys.json` (Hotkeys tab in Edit Hotstrings). A save applies within a couple of seconds. `Ctrl+Alt+E` (Exchange Online) is in that list and turned off. `Ctrl+Alt+S` (subnet calculator) stays in the script.
 
 ## Hotstrings
 
@@ -79,7 +81,7 @@ Type the shortcut and it expands. Windows and Linux share one list, defaulting t
 
 | Shortcut | Expands to |
 |----------|------------|
-| `::soc` `::ckr` `::ckg` `::alt` `::sup` `::lic` | SOC, the company, Gmail, example.org, support, and licensing email addresses |
+| `::soc` `::work` `::gmail` `::sup` `::lic` | SOC, your work email, your Gmail, support, and licensing. The work and Gmail addresses come from `config.ini` |
 | `::hi` / `::bye` | Time-appropriate greeting / sign-off (with a weekend wish on Fridays) |
 | `::sa` `::st` `::sf` | SOC authorized activity, true positive, and false positive responses |
 | `::dscan` | Form for CHKDSK, SFC, and DISM results; copies a formatted report to the clipboard |
@@ -106,9 +108,10 @@ lib/
   hotstrings.ahk         loads the shared hotstrings, forms, and Edit Hotstrings
   email_shortcuts.ahk    :mirror (Teams GIF search)
   ticket_responses.ahk   :outlookmsg
-  system_tools.ahk       lookups and hotkeys
+  system_tools.ahk       what the shared hotkeys do
+  hotkeys.ahk            registers hotkeys.json on Windows
   subnet_calc.ahk        subnet calculator
-  keeper_fill.ahk        Keeper Fill hotkeys and setup window
+  keeper_fill.ahk        Keeper Fill commands and setup window
 linux/                   Python port and Keeper Fill daemon
 ```
 

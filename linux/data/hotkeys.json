@@ -31,7 +31,7 @@
     {
       "id": "exchange_online",
       "combo": "ctrl+alt+e",
-      "enabled": true,
+      "enabled": false,
       "description": "Launch PowerShell Connect-ExchangeOnline",
       "action": "launch_exchange"
     },
@@ -51,7 +51,7 @@
     },
     {
       "id": "help",
-      "combo": "ctrl+shift+slash",
+      "combo": "ctrl+shift+h",
       "enabled": true,
       "description": "Show keyboard shortcuts help",
       "action": "show_help"

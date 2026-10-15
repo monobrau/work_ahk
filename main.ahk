@@ -22,7 +22,8 @@
 ;   - utilities.ahk: Helper functions and utilities
 ;   - hotstrings.ahk: Shared hotstrings (JSON, edited in the web config GUI)
 ;   - email_shortcuts.ahk, ticket_responses.ahk: Hotstrings that need AHK code
-;   - system_tools.ahk: Quick-access hotkeys
+;   - system_tools.ahk: What the shared hotkeys do on Windows
+;   - hotkeys.ahk: Registers hotkeys.json (same list as Linux)
 ;   - subnet_calc.ahk: CIDR / IP+mask calculator (Ctrl+Alt+S)
 ;
 ; =============================================================================
@@ -58,6 +59,7 @@ try {
     #Include lib/subnet_calc.ahk
     #Include lib/keeper_fill.ahk
     #Include lib/hotstrings.ahk
+    #Include lib/hotkeys.ahk
 
     ; Startup complete
     TrayTip("Work Shortcuts Ready!", "All modules loaded successfully", 1)
@@ -83,12 +85,25 @@ A_TrayMenu.Add("Open Script Folder", (*) => Run(A_ScriptDir))
 A_TrayMenu.Add("View README", (*) => ViewReadme())
 A_TrayMenu.Add("Keeper Fill Setup", (*) => KeeperSetup.Show())
 A_TrayMenu.Add()
+A_TrayMenu.Add("Restart", (*) => RestartWorkShortcuts())
 A_TrayMenu.Add("Reload Script", (*) => Reload())
 A_TrayMenu.Add("Exit", (*) => ExitApp())
 
 ; =============================================================================
 ; TRAY MENU FUNCTIONS
 ; =============================================================================
+
+RestartWorkShortcuts(*) {
+    ; Keeper Fill is a separate process. A plain reload leaves it running, and the new
+    ; script's start then exits because one is already running.
+    try {
+        wmi := ComObject("WbemScripting.SWbemLocator").ConnectServer()
+        for proc in wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'python.exe' OR Name = 'pythonw.exe'")
+            if InStr(proc.CommandLine, "workshortcuts.keeper_")
+                try ProcessClose(proc.ProcessId)
+    }
+    Reload()
+}
 
 ShowAbout() {
     aboutText := "
@@ -140,12 +155,11 @@ ViewReadme() {
 }
 
 ; =============================================================================
-; SHORTCUTS REFERENCE (Ctrl+Shift+H or tray menu)
+; SHORTCUTS REFERENCE (help hotkey or tray menu)
 ; =============================================================================
-; Prefer Ctrl+Shift+H — Ctrl+Shift+? / Ctrl+Shift+/ are unreliable on some layouts.
-
-^+h::ShowShortcutsReference()
-^+/::ShowShortcutsReference()
+; The help hotkey comes from hotkeys.json. When that key is Ctrl+Shift+H or
+; Ctrl+Shift+/, the other one opens this window too. Slash is unreliable on
+; some layouts, so the shared default is Ctrl+Shift+H.
 
 ShowShortcutsReference(*) {
     static helpGui := 0
@@ -194,21 +208,11 @@ ShowShortcutsReference(*) {
 }
 
 GetShortcutsCatalog() {
-    ; [Category, Shortcut, Description]; the shared hotstrings come from the JSON list
-    catalog := [
-        ["Hotkey", "Ctrl+Shift+S", "Open SOC ticket (Barracuda XDR)"],
-        ["Hotkey", "Ctrl+Shift+C", "Open ConnectWise ticket"],
-        ["Hotkey", "Ctrl+Shift+I", "IP address lookup (AbuseIPDB)"],
-        ["Hotkey", "Ctrl+Shift+``", "CVE vulnerability search"],
-        ["Hotkey", "Ctrl+Alt+S", "Subnet calculator (CIDR or IP + mask)"],
-        ["Hotkey", "Ctrl+Alt+Shift+G", "Open General folder"],
-        ["Hotkey", "Ctrl+Alt+Shift+A", "Open AutoHotkey folder"],
-        ["Hotkey", "Ctrl+Shift+H", "Open this shortcuts reference"],
-        ["Hotkey", "Ctrl+Shift+/", "Open this shortcuts reference (alternate)"],
-
-        ["AHK code", ":mirror", "Teams mirror GIF (Teams GIF search)"],
-        ["AHK code", ":outlookmsg", "New SOC email in Outlook"]
-    ]
+    ; Hotkeys come from hotkeys.json. Subnet calc and the two code hotstrings do not.
+    catalog := SharedHotkeys.CatalogRows()
+    catalog.Push(["Hotkey", "Ctrl+Alt+S", "Subnet calculator (CIDR or IP + mask)"])
+    catalog.Push(["AHK code", ":mirror", "Teams mirror GIF (Teams GIF search)"])
+    catalog.Push(["AHK code", ":outlookmsg", "New SOC email in Outlook"])
     for row in SharedHotstrings.CatalogRows()
         catalog.Push(row)
     return catalog

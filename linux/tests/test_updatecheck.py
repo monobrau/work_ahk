@@ -119,12 +119,16 @@ def test_an_unreachable_remote_is_an_error_message_not_a_crash():
             raise AssertionError("expected an error")
 
 
-def test_the_windows_restart_helper_ends_only_the_daemon_and_starts_it_again_from_the_folder():
-    command = updatecheck.windows_restart_command(4321, r"C:\work_ahk\linux")
-    assert command[1] == "-c" and command[3:] == ["4321", command[0], r"C:\work_ahk\linux"]
+def test_the_windows_restart_helper_restarts_autohotkey_and_falls_back_to_the_daemon():
+    command = updatecheck.windows_restart_command(
+        4321, r"C:\work_ahk\linux", r"C:\AHK\AutoHotkey64.exe", r"C:\work_ahk\main.ahk"
+    )
+    assert command[1] == "-c"
+    assert command[3:] == ["4321", command[0], r"C:\work_ahk\linux", r"C:\AHK\AutoHotkey64.exe", r"C:\work_ahk\main.ahk"]
     script = command[2]
-    assert "'taskkill', '/PID', pid, '/F'" in script and "/T" not in script  # the helper is not in the daemon's tree
-    assert "workshortcuts.keeper_win" in script
+    assert "'taskkill', '/PID', pid, '/T', '/F'" in script  # the window and worker; the helper is detached
+    assert "[ahk, '/restart', script]" in script
+    assert "workshortcuts.keeper_win" in script  # when AutoHotkey itself cannot be found
 
 
 class _Prefs(dict):
@@ -199,13 +203,13 @@ def test_after_an_update_each_os_restarts_in_its_own_way():
         app = _app()
         with mock.patch.object(keeperqt.sys, "platform", "win32"):
             keeperqt.KeeperApp._update_done(app, ["lib/keeper_fill.ahk", "linux/x.py"])
-        assert "Reload Script" in app._show_notice.call_args.args[1]
+        assert "Work Shortcuts" in app._show_notice.call_args.args[1]
         later.assert_called_with(2000, app._restart_windows)
 
         app = _app()
         with mock.patch.object(keeperqt.sys, "platform", "win32"):
             keeperqt.KeeperApp._update_done(app, ["linux/x.py"])
-        assert "Reload Script" not in app._show_notice.call_args.args[1]
+        assert "Work Shortcuts" in app._show_notice.call_args.args[1]
 
         app = _app()
         with mock.patch.object(keeperqt.sys, "platform", "linux"), mock.patch.object(keeperqt, "_service_is_installed", return_value=True):

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -150,8 +151,17 @@ def _hide_child_consoles() -> None:
     subprocess.Popen.__init__ = init  # type: ignore[method-assign]
 
 
+def _keep_stdio() -> None:
+    """pythonw starts with no console, so stdout and stderr are None and a later print would kill the process."""
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = sys.stderr
+
+
 def main() -> int:
     _hide_child_consoles()
+    _keep_stdio()
     protocol = sys.stdout
     sys.stdout = sys.stderr  # Commander prints progress text; stdout is only for the protocol
 

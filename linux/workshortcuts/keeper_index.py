@@ -101,8 +101,14 @@ def _fingerprint(secret: object) -> str:
 
 
 def _note(message: str) -> None:
-    """One diagnostic line for the daemon log. Never a secret: links are removed and the text is short."""
-    print("keeper session: " + re.sub(r"\S*://\S+", "<link>", message)[:300], file=sys.stderr, flush=True)
+    """One diagnostic line for the daemon log. Never a secret: links are removed and the text is short.
+
+    pythonw has no console, so both streams can be None. Losing the note must not hide the login result.
+    """
+    stream = sys.stderr or sys.stdout
+    if stream is None:
+        return
+    print("keeper session: " + re.sub(r"\S*://\S+", "<link>", message)[:300], file=stream, flush=True)
 
 
 def _last_line(text: str) -> str:

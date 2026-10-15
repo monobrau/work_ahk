@@ -50,8 +50,8 @@ SETTINGS_URL = "http://127.0.0.1:17865/"
 SERVICE_UNIT = "workshortcuts.service"
 UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not compete with start-up
 UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
-# On Linux the daemon cannot swallow the key, so V would also paste in the app behind; it uses Space.
-PASTE_KEY = "V" if sys.platform == "win32" else "Space"
+# Space, not V: on Linux the daemon cannot swallow the key, so V would also paste in the app behind.
+PASTE_KEY = "Space"
 HOTKEY_HINT = f"Ctrl+Alt+Shift +  L login  P password  T token  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
 _EDIT_FIELD_NAMES = {
     "title": "title",
@@ -133,6 +133,34 @@ def _revision_text(row: dict[str, Any], short: bool = False) -> str:
     by = f" by {row['by']}" if row.get("by") else ""
     note = f"  ·  {changed} changed" if changed else ""
     return f"{version}  ·  {stamp}{by}{note}"
+
+
+def _win_set_foreground(hwnd: int) -> None:
+    """Take the keyboard from whatever is in front. Windows refuses this from a background process
+    unless that process's thread is briefly joined to the foreground thread."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    foreground = user32.GetForegroundWindow()
+    fg_thread = user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+    this_thread = kernel32.GetCurrentThreadId()
+    attached = bool(fg_thread and fg_thread != this_thread and user32.AttachThreadInput(this_thread, fg_thread, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(this_thread, fg_thread, False)
 
 
 def _center_on_pointer_screen(window: QWidget) -> None:
@@ -282,10 +310,27 @@ class SearchWindow(QWidget):
         self.raise_()
         self.activateWindow()
         self._input.setFocus()
-        if QGuiApplication.platformName() == "xcb":
+        if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
+            self._grab_focus_windows(0)  # a background process is not allowed to take the keyboard on the first ask
+        elif QGuiApplication.platformName() == "xcb":
             self._grab_focus(0)
         self._check_sync()
         self._sync_poll.start()
+
+    def _grab_focus_windows(self, attempt: int) -> None:
+        """Keep asking until the search box has the keyboard. Stop if it was closed or the user moved on."""
+        if not self.isVisible() or attempt > 8:
+            return
+        if self.isActiveWindow() and self._input.hasFocus():
+            return
+        focused = QApplication.focusWidget()
+        if attempt and focused not in (None, self._input) and self.isAncestorOf(focused):
+            return
+        _win_set_foreground(int(self.winId()))
+        self.raise_()
+        self.activateWindow()
+        self._input.setFocus()
+        QTimer.singleShot(60, lambda: self._grab_focus_windows(attempt + 1))
 
     def _grab_focus(self, attempt: int) -> None:
         """KWin keeps focus on the app the hotkey was pressed in unless asked the way a pager asks.
@@ -921,7 +966,9 @@ class KeeperApp:
         menu.addAction("Sign in to Keeper", lambda: self.bridge.request("login"))
         menu.addAction("Keeper setup…", self.open_setup)
         menu.addSeparator()
-        if _service_is_installed():
+        if sys.platform == "win32":
+            menu.addAction("Restart Keeper Fill and Work Shortcuts", self._restart_windows)
+        elif _service_is_installed():
             menu.addAction("Restart Keeper Fill and service", self.restart_service)
         if updatecheck.available():  # a git checkout with an upstream; nothing to check otherwise
             toggle = menu.addAction("Check for updates")
@@ -1100,12 +1147,7 @@ class KeeperApp:
             self._show_notice("Keeper Fill update", "You already have the latest version.", None)
             return
         if sys.platform == "win32":
-            reload_hint = (
-                " Choose Reload Script in the Work Shortcuts tray menu to load the AutoHotkey changes."
-                if updatecheck.autohotkey_changed(result)
-                else ""
-            )
-            self._show_notice("Keeper Fill updated", "Restarting Keeper Fill." + reload_hint, None)
+            self._show_notice("Keeper Fill updated", "Restarting Keeper Fill and Work Shortcuts.", None)
             QTimer.singleShot(2000, self._restart_windows)
         elif _service_is_installed():
             self._show_notice("Keeper Fill updated", "Restarting Keeper Fill and the service.", None)
@@ -1118,8 +1160,9 @@ class KeeperApp:
         from .paths import LINUX_ROOT
 
         try:
+            ahk, script = updatecheck.windows_shortcuts()
             subprocess.Popen(
-                updatecheck.windows_restart_command(os.getppid(), str(LINUX_ROOT)),
+                updatecheck.windows_restart_command(os.getppid(), str(LINUX_ROOT), ahk, script),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -7,9 +7,9 @@
 
 [Emails]
 soc=soc@example.com
+; Your own addresses. :work inserts personal_riverrun, :gmail inserts personal_gmail.
 personal_riverrun=your_email@example.com
 personal_gmail=your_email@gmail.com
-personal_other=your_email@example.org
 support=support@example.com
 licensing=licensing@example.com
 

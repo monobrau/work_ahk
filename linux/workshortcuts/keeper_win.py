@@ -7,7 +7,7 @@ daemon over a named pipe. Typing happens inside the daemon, so passwords never p
 AutoHotkey.
 
 Commands: ``search`` (Ctrl+Alt+Shift+K), ``open`` (M), ``username`` (L), ``password`` (P),
-``totp`` (T), ``paste`` (V, the panel's paste box), ``toggle`` (H, hide or show the panel),
+``totp`` (T), ``paste`` (Space; the clipboard, or the paste box when Use box is ticked), ``toggle`` (H, hide or show the panel),
 ``ctrlaltdel`` (D, Ctrl+Alt+Del in ScreenConnect), and ``login`` (from the setup window).
 
 The pipe is protected by a random key stored in the user's profile, so only this user's

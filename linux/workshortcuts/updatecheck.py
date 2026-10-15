@@ -97,19 +97,38 @@ def autohotkey_changed(files: list[str]) -> bool:
 
 _WINDOWS_RESTART = (
     "import subprocess, sys, time\n"
-    "pid, python, folder = sys.argv[1:4]\n"
+    "pid, python, folder, ahk, script = sys.argv[1:6]\n"
     "time.sleep(1)\n"
-    "subprocess.run(['taskkill', '/PID', pid, '/F'], capture_output=True)\n"
-    "time.sleep(3)\n"
-    "subprocess.Popen([python, '-m', 'workshortcuts.keeper_win'], cwd=folder, creationflags=0x08000008)\n"
+    "subprocess.run(['taskkill', '/PID', pid, '/T', '/F'], capture_output=True)\n"
+    "time.sleep(2)\n"
+    "if ahk and script:\n"
+    "    subprocess.Popen([ahk, '/restart', script], creationflags=0x08000008)\n"
+    "else:\n"
+    "    subprocess.Popen([python, '-m', 'workshortcuts.keeper_win'], cwd=folder, creationflags=0x08000008)\n"
 )
 
 
-def windows_restart_command(daemon_pid: int, folder: str) -> list[str]:
-    """A throwaway helper that ends the Keeper Fill daemon, then starts it again from ``folder``.
+def windows_shortcuts() -> tuple[str, str]:
+    """AutoHotkey v2 and this repo's main script. ("", "") when either is not on this machine."""
+    script = REPO_ROOT / "main.ahk"
+    if sys.platform != "win32" or not script.is_file():
+        return "", ""
+    candidates = [Path(os.environ.get("LOCALAPPDATA") or "") / "Programs/AutoHotkey/v2/AutoHotkey64.exe"]
+    program_files = os.environ.get("ProgramFiles")
+    if program_files:
+        candidates.append(Path(program_files) / "AutoHotkey/v2/AutoHotkey64.exe")
+    for path in candidates:
+        if path.is_file():
+            return str(path), str(script)
+    found = shutil.which("AutoHotkey64.exe")
+    return (found, str(script)) if found else ("", "")
 
-    The Keeper Fill window is the daemon's child and exits when the daemon does. The helper is not
-    killed with the daemon (only that one process is ended), and 0x08000008 is
-    DETACHED_PROCESS | CREATE_NO_WINDOW for the new daemon.
+
+def windows_restart_command(daemon_pid: int, folder: str, ahk: str = "", script: str = "") -> list[str]:
+    """A throwaway helper that ends the Keeper Fill daemon, then starts it again.
+
+    With ``ahk`` and ``script`` it restarts AutoHotkey instead, and that script starts the daemon,
+    so the hotkeys and the service come back together. The helper is detached, so taskkill /T
+    (the daemon's window and worker) does not kill it. 0x08000008 is DETACHED_PROCESS | CREATE_NO_WINDOW.
     """
-    return [sys.executable, "-c", _WINDOWS_RESTART, str(daemon_pid), sys.executable, folder]
+    return [sys.executable, "-c", _WINDOWS_RESTART, str(daemon_pid), sys.executable, folder, ahk, script]

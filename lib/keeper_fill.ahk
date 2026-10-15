@@ -5,14 +5,9 @@
 ; (linux\workshortcuts\keeper_win.py). These hotkeys only tell it what to do, so
 ; passwords never pass through AutoHotkey.
 ;
-;   Ctrl+Alt+Shift+K  search the vault and open the fill panel
-;   Ctrl+Alt+Shift+M  open the fill panel for the matching record
-;   Ctrl+Alt+Shift+L  type the login          (from the open panel)
-;   Ctrl+Alt+Shift+P  type the password
-;   Ctrl+Alt+Shift+T  type the two-factor code
-;   Ctrl+Alt+Shift+V  type the text in the panel's paste box
-;   Ctrl+Alt+Shift+H  hide or show the fill panel (the record stays open)
-;   Ctrl+Alt+Shift+D  Ctrl+Alt+Del in the focused ScreenConnect session
+; The hotkeys are in hotkeys.json (lib\hotkeys.ahk), not hardcoded here.
+; Defaults: Ctrl+Alt+Shift+K search, M fill, L username, P password, T code,
+; Space paste, H hide, D Ctrl+Alt+Del.
 ;
 ; Needs Python 3 and: pip install keepercommander keepersdk PySide6
 ; The Keeper Fill Setup window (tray menu) installs these and signs in; it opens
@@ -253,12 +248,3 @@ class KeeperSetup {
 }
 
 KeeperFill.Init()
-
-^!+k::KeeperFill.Command("search", "Keeper Fill — search")
-^!+m::KeeperFill.Command("open")
-^!+l::KeeperFill.Command("username")
-^!+p::KeeperFill.Command("password")
-^!+t::KeeperFill.Command("totp")
-^!+v::KeeperFill.Command("paste")
-^!+h::KeeperFill.Command("toggle")
-^!+d::KeeperFill.Command("ctrlaltdel")

@@ -4,7 +4,7 @@ Python port of the AutoHotkey Work Shortcuts tool for Wayland on Fedora / KDE Pl
 
 - **Daemon:** reads the keyboard with `evdev` and types with `/dev/uinput`.
 - **Config GUI:** a local web app for hotstrings, hotkeys, phrase banks, `config.ini`, and the Claude API key. It also shows shortcut conflicts.
-- **Seed data:** mirrors the AHK triggers, including the leading `:` (type `:ckr`, not `ckr`).
+- **Seed data:** mirrors the AHK triggers, including the leading `:` (type `:work`, not `work`).
 
 ## Setup
 
@@ -63,7 +63,7 @@ Most hotstring triggers include a leading colon. The GUI's trigger field is exac
 
 | Type | Expansion |
 |------|-----------|
-| `:ckr` | your work email from config |
+| `:work` | your work email from config (`personal_riverrun`) |
 | `:soc` | SOC email |
 | `:hi` | time-aware greeting |
 | `:sa` | SOC authorized response (with notes) |
@@ -102,7 +102,7 @@ Sign-in details:
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
-| `Ctrl+Alt+Shift+Space` (`V` on Windows) | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start), type the paste box text instead (kept across records until Keeper Fill restarts, never saved; Qt window only). Up to 4000 characters |
+| `Ctrl+Alt+Shift+Space` | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start), type the paste box text instead (kept across records until Keeper Fill restarts, never saved; Qt window only). Up to 4000 characters |
 | `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays (Qt window only) |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (Windows: sent as ScreenConnect's `Ctrl+Alt+Home`; Linux: presses the Java viewer's own Ctrl+Alt+Del button, which needs a JDK) |
 
@@ -126,7 +126,7 @@ When this folder is a git checkout whose branch has an upstream, Keeper Fill che
 - **Check for updates now**: checks immediately and always answers.
 - **Update now (N new)**: shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. It refuses while tracked files have local changes, and when your copy has commits the remote lacks.
 
-What happens after the pull depends on the system. On Linux with the systemd service it restarts the service; without it, you restart Keeper Fill yourself. On Windows it restarts the Keeper Fill daemon, and if any `.ahk` file changed it tells you to choose **Reload Script** in the Work Shortcuts tray menu, since only AutoHotkey itself can reload those. A folder that is not a git checkout (for example a plain copy) gets none of these menu items.
+What happens after the pull depends on the system. On Linux with the systemd service it restarts the service; without it, you restart Keeper Fill yourself. On Windows it restarts Keeper Fill and Work Shortcuts together. The same **Restart Keeper Fill and Work Shortcuts** item is always on the Keeper Fill tray menu, and **Restart** on the Work Shortcuts tray menu does it from the other icon. A folder that is not a git checkout (for example a plain copy) gets none of the update items.
 
 ### Safety checks
 

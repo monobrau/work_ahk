@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -132,6 +133,7 @@ class KeeperWorker:
                 env=_child_env(self._user),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
                 creationflags=_NO_WINDOW,
@@ -140,6 +142,7 @@ class KeeperWorker:
             raise KeeperError("Could not start the Keeper session") from exc
         self._lines = queue.Queue()
         threading.Thread(target=self._pump, args=(self._proc, self._lines), daemon=True).start()
+        threading.Thread(target=self._log_stderr, args=(self._proc,), daemon=True).start()
         started = time.monotonic()
         hello = self._next_reply(started + _START_TIMEOUT_S)
         if not hello.get("ready"):
@@ -151,6 +154,16 @@ class KeeperWorker:
                 raise KeeperLoginRequired(message)
             raise KeeperError(message)
         log.info("Keeper session ready in %.1fs", time.monotonic() - started)
+
+    @staticmethod
+    def _log_stderr(proc: subprocess.Popen[str]) -> None:
+        """The worker's own notes (why a saved login was refused). An unread pipe would stall it."""
+        if proc.stderr is None:
+            return
+        for line in proc.stderr:
+            text = re.sub(r"\S*://\S+", "<link>", line.strip())
+            if text:
+                log.info("%s", text[:300])
 
     @staticmethod
     def _pump(proc: subprocess.Popen[str], lines: queue.Queue[str | None]) -> None:

@@ -1,16 +1,12 @@
 ; =============================================================================
 ; System Tools & Hotkeys Module
 ; =============================================================================
-; Quick-access hotkeys. The command, script and date hotstrings are in the
-; shared hotstring list (lib\hotstrings.ahk, edited in the web config GUI).
+; The hotkeys themselves are registered from hotkeys.json (lib\hotkeys.ahk),
+; the same list Linux uses and the web config GUI edits. The functions here
+; are what those actions do on Windows.
 ; =============================================================================
 
-; =============================================================================
-; HOTKEYS - QUICK ACCESS
-; =============================================================================
-
-; Ctrl+Shift+S: Open SOC ticket
-^+s::{
+OpenSocTicket(*) {
     result := InputBox("Please enter the SOC ticket number (leave blank to go to main dashboard):", "Enter Barracuda XDR Ticket #")
     if (result.Result != "Cancel") {
         if (result.Value != "") {
@@ -27,8 +23,7 @@
     }
 }
 
-; Ctrl+Shift+C: Open ConnectWise ticket
-^+c::{
+OpenCwTicket(*) {
     result := InputBox("Please enter the ConnectWise ticket number:", "Enter Manage Ticket #")
     if (result.Result != "Cancel" && result.Value != "") {
         url := Config.GetURL("connectwise_base") . UrlEncode(result.Value)
@@ -41,8 +36,7 @@
     }
 }
 
-; Ctrl+Shift+I: IP lookup
-^+i::{
+OpenIpLookup(*) {
     result := InputBox("Please enter the IP address:", "Enter IP")
     if (result.Result != "Cancel" && result.Value != "") {
         url := Config.GetURL("abuseipdb_base") . UrlEncode(result.Value)
@@ -55,8 +49,7 @@
     }
 }
 
-; Ctrl+Shift+`: CVE search
-^+`::{
+OpenCveSearch(*) {
     result := InputBox("Enter CVE:", "CVE Search")
     if (result.Result != "Cancel" && result.Value != "") {
         url := Config.GetURL("nvd_cve_base") . UrlEncode(result.Value)
@@ -69,11 +62,9 @@
     }
 }
 
-; Ctrl+Alt+Shift+G: Open General folder
-^!+g::{
+OpenGeneralFolder(*) {
     generalPath := Config.GetPath("general_folder")
 
-    ; Try primary path and fallbacks
     fallbackPaths := [
         A_MyDocuments "\OneDrive - Your Company\General",
         EnvGet("USERPROFILE") "\OneDrive - Your Company\General",
@@ -85,11 +76,9 @@
     }
 }
 
-; Ctrl+Alt+Shift+A: Open AutoHotkey folder
-^!+a::{
+OpenAhkFolder(*) {
     ahkPath := Config.GetPath("ahk_folder")
 
-    ; Try primary path and fallbacks
     fallbackPaths := [
         A_MyDocuments "\OneDrive - Your Company\Documents\AutoHotkey",
         EnvGet("USERPROFILE") "\OneDrive - Your Company\Documents\AutoHotkey",
@@ -100,4 +89,10 @@
     if !OpenPathWithFallback(ahkPath, fallbackPaths) {
         MsgBox("Could not find AutoHotkey folder. Please check your configuration.", "Folder Not Found", "Icon!")
     }
+}
+
+LaunchExchangeOnline(*) {
+    try Run("powershell.exe -NoExit -Command Connect-ExchangeOnline")
+    catch Error as err
+        MsgBox("Could not start PowerShell: " . err.Message, "Exchange Online", "Icon!")
 }
