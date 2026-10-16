@@ -1494,8 +1494,32 @@ class KeeperApp:
             self._show_notice(str(payload.get("title") or ""), str(payload.get("body") or ""), payload.get("token"))
 
 
+def _desktop_prefers_dark() -> bool:
+    """True when the desktop asked for a dark theme.
+
+    Qt's own scheme stays Light on Hyprland: the gtk theme name is Adwaita, and the
+    separate "prefer dark" setting is what the rest of the desktop follows.
+    """
+    if QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+        return True
+    try:
+        done = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "prefer-dark" in done.stdout
+
+
 def main() -> int:
     app = QApplication(sys.argv)
+    if _desktop_prefers_dark():
+        app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Keeper Fill")
     app.setWindowIcon(_tray_icon())

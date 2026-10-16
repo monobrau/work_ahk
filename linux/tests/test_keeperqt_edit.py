@@ -436,6 +436,31 @@ def test_the_search_box_is_asked_for_focus_until_it_has_it():
     search.deleteLater()
 
 
+def test_a_desktop_that_prefers_dark_is_not_left_on_the_light_palette():
+    if keeperqt is None:
+        return
+    hints = mock.Mock()
+    hints.colorScheme.return_value = keeperqt.Qt.ColorScheme.Light
+    with (
+        mock.patch.object(keeperqt.QGuiApplication, "styleHints", return_value=hints),
+        mock.patch.object(keeperqt.subprocess, "run", return_value=mock.Mock(stdout="'prefer-dark'\n")) as run,
+    ):
+        assert keeperqt._desktop_prefers_dark() is True
+    run.assert_called_once()
+    hints.colorScheme.return_value = keeperqt.Qt.ColorScheme.Dark
+    with mock.patch.object(keeperqt.QGuiApplication, "styleHints", return_value=hints), mock.patch.object(
+        keeperqt.subprocess, "run"
+    ) as run:
+        assert keeperqt._desktop_prefers_dark() is True
+    run.assert_not_called()
+    hints.colorScheme.return_value = keeperqt.Qt.ColorScheme.Light
+    with (
+        mock.patch.object(keeperqt.QGuiApplication, "styleHints", return_value=hints),
+        mock.patch.object(keeperqt.subprocess, "run", return_value=mock.Mock(stdout="'default'\n")),
+    ):
+        assert keeperqt._desktop_prefers_dark() is False
+
+
 def test_a_narrow_result_row_keeps_the_login_and_shortens_the_title():
     if keeperqt is None:
         return
