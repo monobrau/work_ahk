@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -236,6 +236,15 @@ def _place_on_hyprland_monitor(title: str) -> bool:
     )
     return True
 
+
+def _placed_on_a_screen(pos: QPoint, size: QSize) -> bool:
+    """A spot saved while another monitor was attached can sit completely off the screens in use now."""
+    rect = QRect(pos, QSize(max(size.width(), 440), max(size.height(), 200)))
+    for screen in QGuiApplication.screens():
+        overlap = rect.intersected(screen.availableGeometry())
+        if overlap.width() >= 80 and overlap.height() >= 40:
+            return True
+    return False
 
 
 _HIT_PARTS = Qt.UserRole + 1  # (company, title, username) for the delegate
@@ -986,12 +995,12 @@ class PanelWindow(QWidget):
         self._bridge.request("revision", done, index=int(entry.get("index", 0)))
 
     def present(self) -> None:
-        if not self.isVisible():
-            saved = self._settings.value("panel/pos")
-            if isinstance(saved, QPoint):
-                self.move(saved)
-            else:
-                _center_on_pointer_screen(self)
+        saved = self.pos() if self.isVisible() else self._settings.value("panel/pos")
+        if not isinstance(saved, QPoint) or not _placed_on_a_screen(saved, self.size()):
+            _center_on_pointer_screen(self)
+            self._settings.setValue("panel/pos", self.pos())
+        elif not self.isVisible():
+            self.move(saved)
         self.show()
         self.raise_()
 

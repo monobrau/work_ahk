@@ -302,6 +302,59 @@ def test_the_search_window_shares_the_paste_box_and_fills_it():
     keeper.search.hide()
 
 
+def test_a_panel_saved_off_the_current_screens_is_brought_back():
+    if keeperqt is None:
+        return
+    panel, _bridge = _panel()
+    panel.hide()
+    written = []
+
+    class _Offscreen:
+        def value(self, key):
+            return keeperqt.QPoint(4183, 1036) if key == "panel/pos" else None
+
+        def setValue(self, key, value):
+            written.append((key, value))
+
+    panel._settings = _Offscreen()
+    screen = mock.Mock()
+    screen.availableGeometry.return_value = keeperqt.QRect(0, 0, 1536, 960)
+    with (
+        mock.patch.object(keeperqt.QGuiApplication, "screens", return_value=[screen]),
+        mock.patch.object(keeperqt, "_center_on_pointer_screen") as center,
+    ):
+        panel.present()
+    center.assert_called_once_with(panel)
+    assert written and written[0][0] == "panel/pos"
+    panel.hide()
+
+
+def test_a_panel_position_on_a_connected_screen_is_kept():
+    if keeperqt is None:
+        return
+    panel, _bridge = _panel()
+    panel.hide()
+
+    class _Onscreen:
+        def value(self, _key):
+            return keeperqt.QPoint(100, 80)
+
+        def setValue(self, *_args):
+            raise AssertionError("a position that is on a screen should be left alone")
+
+    panel._settings = _Onscreen()
+    screen = mock.Mock()
+    screen.availableGeometry.return_value = keeperqt.QRect(0, 0, 1536, 960)
+    with (
+        mock.patch.object(keeperqt.QGuiApplication, "screens", return_value=[screen]),
+        mock.patch.object(keeperqt, "_center_on_pointer_screen") as center,
+    ):
+        panel.present()
+    center.assert_not_called()
+    assert panel.pos() == keeperqt.QPoint(100, 80)
+    panel.hide()
+
+
 def test_the_search_box_is_asked_for_focus_until_it_has_it():
     if keeperqt is None:
         return
