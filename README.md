@@ -1,37 +1,180 @@
 # Work Shortcuts
 
-IT support automation: email and ticket text expansion, quick lookups, and Keeper Fill for typing logins from a Keeper vault. It runs on Windows with AutoHotkey v2 and on Linux (Fedora / KDE / Wayland) as a Python daemon, from one shared `config.ini`.
+IT support automation: email and ticket text expansion, one-key lookups, and Keeper Fill for typing logins from a Keeper vault. It runs on Windows with AutoHotkey v2 and on Linux (Fedora / KDE Plasma, and Arch / Omarchy) as a Python daemon, from one shared `config.ini`.
 
-## Install on Windows
+## What you get
 
-Needs [AutoHotkey v2.0+](https://www.autohotkey.com/) on Windows 10/11.
+- **Hotstrings:** type a short trigger such as `:hi` or `:sa` and it expands into an email address, a greeting, a ticket response, or a form. Windows and Linux share one list that you edit in a web page.
+- **Lookup hotkeys:** open a SOC or ConnectWise ticket, look up an IP on AbuseIPDB or a CVE on NVD, and open your General and AutoHotkey folders, each with one key combination.
+- **Keeper Fill:** search your Keeper vault and type a login, password, or two-factor code into the focused window, including inside ScreenConnect. Values are typed as keystrokes and never copied to the clipboard or written to disk.
+- **Settings page:** a local web page for hotstrings, hotkeys, phrase banks, and `config.ini` (Linux also shows shortcut conflicts).
+- **Update check:** Keeper Fill looks for new versions of this repo in the background and can install them from its tray menu.
 
-Quickest: double-click `install-windows.cmd` in the repo. It installs AutoHotkey and Python with winget if they are missing, installs the Python packages, asks for your name and emails to create `config.ini`, adds a Startup shortcut, and starts the script, which then opens Keeper Fill Setup. Safe to run again.
+## Get started
 
-To do it by hand:
+Whichever system you use, you need:
 
-1. Clone this repo.
-2. Copy `config.ini.example` to `config.ini` and fill in your emails, paths, URLs, and name. `config.ini` is gitignored; never commit it.
-3. Run `main.ahk`. To start it at login, put a shortcut to it in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`.
-4. To edit hotstrings, install Python 3 and run `pip install -r linux\requirements-windows.txt`, then choose **Edit Hotstrings…** in the tray menu.
+- **Git**, to clone this repo. Cloning, not downloading a ZIP, is what lets the [update check](#keeping-it-up-to-date) work.
+- **Your Keeper account and your phone.** The first sign-in needs a browser and an approval on your phone.
+- **The repo in a folder you will keep.** The installers set things up to run from where the repo is, so do not move it afterwards. If you do, run the installer again.
 
-## Install on Linux
+Every installer is safe to run again.
 
-See [`linux/README.md`](linux/README.md). For a one-step install, run `./linux/bin/install-fedora.sh` on Fedora or `./linux/bin/install-omarchy.sh` on Arch / Omarchy.
+### Windows 10 / 11
 
-```bash
-cd linux
-./bin/install-systemd-user.sh    # daemon and config GUI as user services
-# config GUI: http://127.0.0.1:17865/
-```
+1. If Git is missing, install it: `winget install -e --id Git.Git`. Then clone the repo, for example into `Documents\GitHub`.
+2. Double-click **`install-windows.cmd`** in the repo. It:
+   - installs AutoHotkey v2 and Python 3 with winget if they are missing,
+   - installs the Python packages (Keeper Fill and the hotstring editor),
+   - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`,
+   - adds a **Work Shortcuts** shortcut to your Startup folder so it starts at login, and
+   - starts Work Shortcuts.
+3. A few seconds later the **Keeper Fill Setup** window opens. Follow [Sign in to Keeper](#sign-in-to-keeper-all-systems) below.
+4. [Check that it works](#check-that-it-works).
 
-## Keeper Fill
+To install by hand instead: copy `config.ini.example` to `config.ini` and fill it in (it is gitignored; never commit it), run `main.ahk`, put a shortcut to it in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, and run `pip install -r linux\requirements-windows.txt`.
 
-Search a Keeper vault and type a login, password, or two-factor code into the focused window. It works on both platforms; setup and usage are in [`linux/README.md`](linux/README.md#keeper-fill). On Windows, `main.ahk` opens a setup window the first time. Hotkeys are `Ctrl+Alt+Shift` + `K` search, `M` matching record, `L` login, `P` password, `T` two-factor code, `Space` the clipboard (or the paste box when Use box is ticked), `D` Ctrl+Alt+Del in ScreenConnect, `H` hide or show the panel.
+### Fedora (KDE Plasma, Wayland)
+
+1. Install Git if needed (`sudo dnf install git`), clone the repo, and open a terminal in it.
+2. Run the installer as your normal user, not root:
+   ```bash
+   ./linux/bin/install-fedora.sh
+   ```
+   It asks for your password once, then:
+   - installs the system packages, adds you to the `input` group, and sets up `/dev/uinput` so the daemon can read the keyboard and type,
+   - installs the Python packages,
+   - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`, and
+   - installs and starts the daemon and the settings page as systemd user services, then offers Keeper Fill setup.
+3. **Log out and back in once.** The new `input` group only applies to a new session, so hotkeys and hotstrings will not work until you do.
+4. Sign in to Keeper. If you skipped it at the end of the installer, run `./linux/bin/setup-keeper.sh` or choose **Keeper setup…** from the tray icon. See [Sign in to Keeper](#sign-in-to-keeper-all-systems).
+5. [Check that it works](#check-that-it-works).
+
+### Arch / Omarchy (Hyprland)
+
+1. Install Git if needed (`sudo pacman -S git`), clone the repo, and open a terminal in it.
+2. Run the installer as your normal user, not root:
+   ```bash
+   ./linux/bin/install-omarchy.sh
+   ```
+   It asks for your password once, then does the same as the Fedora installer (using pacman), and also adds window rules to `~/.config/hypr/hyprland.lua` so the Keeper panel floats on every workspace without taking focus. It backs the file up first and puts it back if Hyprland rejects the rules.
+3. **Log out and back in once**, for the `input` group.
+4. Sign in to Keeper, as above.
+5. [Check that it works](#check-that-it-works).
+
+### Linux extras
+
+- **Ctrl+Alt+Del in ScreenConnect** (the `D` hotkey) presses the Java viewer's own menu item, so it needs a JDK, not only a Java runtime. Install one: `sudo pacman -S jdk-openjdk` on Arch, or `sudo dnf install java-latest-openjdk-devel` on Fedora. The first use builds a small helper into `~/.cache/workshortcuts`.
+- **Running without the services:** `./linux/bin/run-daemon.sh` (add `-v` for verbose output) and `./linux/bin/run-gui.sh`.
+- **Logs:** `journalctl --user -u workshortcuts.service -f`.
+- Everything else about Linux, including the settings page, is in [`linux/README.md`](linux/README.md).
+
+### Sign in to Keeper (all systems)
+
+The **Keeper Fill Setup** window opens by itself while Keeper is not signed in (on Linux it also opens from the tray icon, **Keeper setup…**, or `./linux/bin/setup-keeper.sh`).
+
+1. Click **Set up Keeper Fill**. It installs anything still missing, confirms your Keeper email, and starts the sign-in.
+2. In the browser that opens, sign in and click **Copy login token** once.
+3. Approve the newest push on your phone. Ignore older ones from earlier attempts.
+4. A new computer also needs device approval. Approve it in the Keeper app, or ask a Keeper admin to approve it under Admin Console → Devices. Keeper also emails an approval link after about a minute.
+
+Each step turns green when done, and the window finishes by itself. It turns on Keeper's persistent login (30 days) so a restart does not normally ask again. If Keeper does get signed out later, you get a notification: click it, or choose **Sign in to Keeper** from the tray icon. Master-password, SMS, and security-key logins are not automated; use `keeper login` in a terminal for those.
+
+### Check that it works
+
+1. **Hotstrings:** click into a text field (Notepad, a ticket note, a browser box) and type `:hi`. It should turn into a greeting.
+2. **Keeper Fill:** press `Ctrl+Alt+Shift+K`. The search window opens with the cursor in the search box. Type part of a record name, choose it, and the fill panel opens.
+3. **Settings:** open http://127.0.0.1:17865/ (Linux), or choose **Edit Hotstrings…** from the tray icon (Windows).
+
+If something does nothing, see [Troubleshooting](#troubleshooting).
+
+## Using it
+
+### Hotstrings
+
+Type the trigger and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Triggers start with a colon, the same on both systems: type `:soc`, not `soc`. The exceptions are `@iso` and `ntpconfig`. Add, edit, or delete them in the settings web page (**Edit Hotstrings…** in the Windows tray menu, or http://127.0.0.1:17865/ on Linux). Each machine keeps its own copy (`%LOCALAPPDATA%\WorkShortcuts` on Windows, `~/.config/workshortcuts` on Linux), so edits never change the repo, and a saved edit takes effect within a couple of seconds. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
+
+| Shortcut | Expands to |
+|----------|------------|
+| `:soc` `:work` `:gmail` `:sup` `:lic` | SOC, your work email, your Gmail, support, and licensing. The work and Gmail addresses come from `config.ini` |
+| `:hi` / `:bye` | Time-appropriate greeting / sign-off (with a weekend wish on Fridays) |
+| `:sa` `:st` `:sf` | SOC authorized activity, true positive, and false positive responses |
+| `:dscan` | Form for CHKDSK, SFC, and DISM results; copies a formatted report to the clipboard |
+| `:hptpnote` `:cwcert` `:dellrem` `:sctempnote` `:scgponote` | Ticket notes: HP Touchpoint, ConnectWise revoked cert, and Dell SARemediation false positives; ScreenConnect temp cleanup and GPO finder runs |
+| `:hptpdel` `:sctempdel` `:scgporun` | Paste the matching cleanup or finder script into the ScreenConnect command console |
+| `:sched` | Scheduling request form (urgency, time, remote or onsite, engineers, participants, downtime) |
+| `:sfc` `:dism` `:chkscan` | System File Checker, DISM repair, and full disk check commands |
+| `:psone` | PowerShell command that bypasses the execution policy |
+| `ntpconfig` | NTP server configuration script |
+| `:ip` | Your public IP |
+| `:date` / `@iso` | Current date and time / ISO date |
+| `:phshnote` | Phishing education template |
+| `:mobilegeo` | Why mobile IP geolocation is inaccurate |
+
+### Lookup and folder hotkeys
+
+| Hotkey | Action | Where |
+|--------|--------|-------|
+| `Ctrl+Shift+S` | Open the SOC ticket (Barracuda XDR) or dashboard | both |
+| `Ctrl+Shift+C` | Open a ConnectWise ticket | both |
+| `Ctrl+Shift+I` | Look up an IP on AbuseIPDB | both |
+| `Ctrl+Shift+`` ` | Search a CVE on NVD | both |
+| `Ctrl+Alt+Shift+G` | Open the general folder | both |
+| `Ctrl+Alt+Shift+A` | Open the AutoHotkey folder | both |
+| `Ctrl+Alt+S` | Subnet calculator (CIDR, or IP and mask; uses the clipboard if it looks valid) | Windows |
+| `Ctrl+Alt+E` | Start PowerShell with Connect-ExchangeOnline | Linux |
+| `Ctrl+Shift+H` | Searchable shortcut reference (also in the tray menu) | Windows |
+| `Ctrl+Shift+/` | Shortcut help | Linux |
+
+On Linux, change any of these in the settings page's **Hotkeys** tab.
+
+### Keeper Fill
+
+A gold shield sits in the system tray. Click it to show the fill panel (or search, if no record is open); right-click it for the menu.
+
+**The usual routine:**
+
+1. Press `Ctrl+Alt+Shift+K` and search. Results show the client folder, the record title, and the login, in three colors. Folder names are searchable, so `contoso firewall` finds records filed under that client.
+2. Choose a record. The fill panel opens and stays on top without taking focus from the app you are filling.
+3. Click into the username or password field first, including inside ScreenConnect, then press a fill key.
+
+| Hotkey | Action |
+|--------|--------|
+| `Ctrl+Alt+Shift+K` | Search the vault and open the fill panel |
+| `Ctrl+Alt+Shift+M` | Open the panel for the record matching the focused window |
+| `Ctrl+Alt+Shift+L` | Type the login |
+| `Ctrl+Alt+Shift+P` | Type the password |
+| `Ctrl+Alt+Shift+T` | Type the current two-factor code |
+| `Ctrl+Alt+Shift+Space` | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start) it types the paste box text instead, up to 4000 characters |
+| `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays |
+| `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session |
+
+Paste is `Space` on both systems. On Linux the daemon cannot swallow a key, so `V` would also paste in the app behind.
+
+More you can do:
+
+- **History:** in the panel, **History** lists earlier login, password, and token sets with the date and what changed. Click one to type those values instead. The vault is never changed. Pick **Current** to switch back.
+- **Edit and create:** the panel can edit a record, and the tray menu has **New record…**.
+- **Matching:** on a record, add a **Native App Filler** field with an application title and an auto-type sequence, and `Ctrl+Alt+Shift+M` finds it by the focused window.
+- **Saved search copy:** the titles, folders, usernames, and non-secret field text are saved to `~/.config/workshortcuts/keeper_index.json` on Linux (readable only by you), so search works right after a restart while the vault reloads. It never holds passwords, two-factor secrets, or macros. Delete the file to turn it off.
+
+**Safety checks:** if another window takes focus while typing, typing stops and a notification says so. If a value has a character the keyboard path cannot type, nothing is typed at all, so you never get a partial password. After 5 idle minutes the open record is dropped and the panel hides.
+
+**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, the settings page, **Quit**, and the update items below. On Linux it also has **Restart Keeper Fill and service**. On Windows it has **Restart Keeper Fill and Work Shortcuts**.
+
+### Keeping it up to date
+
+When this folder is a git checkout whose branch has an upstream, Keeper Fill checks for new commits a minute after it starts and then every 6 hours. The check only fetches; it never changes your files, never prompts for a password, and stays quiet when offline. A tray notice appears once for each new upstream commit. The tray menu has:
+
+- **Check for updates:** ticked by default and remembered. Untick it to stop the periodic checks.
+- **Check for updates now:** checks immediately and always answers.
+- **Update now (N new):** shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. It refuses while tracked files have local changes, or when your copy has commits the remote lacks.
+
+After the pull, Linux with the systemd service restarts the service; without it, restart Keeper Fill yourself. Windows restarts Keeper Fill and Work Shortcuts together. A folder that is not a git checkout gets none of these menu items.
 
 ## Configuration
 
-`config.ini` sections:
+`config.ini` is created by the installers and is gitignored. Edit it with **Open Config File** in the Windows tray menu, or in the **Config** tab of the Linux settings page. Sections:
 
 ```ini
 [Emails]
@@ -58,48 +201,13 @@ tooltip_medium=3000
 tooltip_long=5000
 ```
 
-`config.ini.example` also documents the `[Keeper]` options.
-
-## Hotkeys
-
-| Hotkey | Action |
-|--------|--------|
-| `Ctrl+Shift+S` | Open the SOC ticket (Barracuda XDR) or dashboard |
-| `Ctrl+Shift+C` | Open a ConnectWise ticket |
-| `Ctrl+Shift+I` | Look up an IP on AbuseIPDB |
-| `Ctrl+Shift+`` ` | Search a CVE on NVD |
-| `Ctrl+Alt+S` | Subnet calculator (CIDR, or IP and mask; uses the clipboard if it looks valid) |
-| `Ctrl+Alt+Shift+G` | Open the general folder |
-| `Ctrl+Alt+Shift+A` | Open the AutoHotkey folder |
-| `Ctrl+Shift+H` | Show the searchable shortcut reference (also `Ctrl+Shift+/`, and the tray menu) |
-
-Windows registers these from `hotkeys.json` (Hotkeys tab in Edit Hotstrings). A save applies within a couple of seconds. `Ctrl+Alt+E` (Exchange Online) is in that list and turned off. `Ctrl+Alt+S` (subnet calculator) stays in the script.
-
-## Hotstrings
-
-Type the shortcut and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Add, edit, or delete them in the **Edit Hotstrings…** web page (tray menu, http://127.0.0.1:17865/). Each machine keeps its own copy in `%LOCALAPPDATA%\WorkShortcuts`, and AutoHotkey reloads it within a couple of seconds of a save. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
-
-| Shortcut | Expands to |
-|----------|------------|
-| `::soc` `::work` `::gmail` `::sup` `::lic` | SOC, your work email, your Gmail, support, and licensing. The work and Gmail addresses come from `config.ini` |
-| `::hi` / `::bye` | Time-appropriate greeting / sign-off (with a weekend wish on Fridays) |
-| `::sa` `::st` `::sf` | SOC authorized activity, true positive, and false positive responses |
-| `::dscan` | Form for CHKDSK, SFC, and DISM results; copies a formatted report to the clipboard |
-| `::hptpnote` `::cwcert` `::dellrem` `::sctempnote` `::scgponote` | Ticket notes: HP Touchpoint, ConnectWise revoked cert, and Dell SARemediation false positives; ScreenConnect temp cleanup and GPO finder runs |
-| `::hptpdel` `::sctempdel` `::scgporun` | Paste the matching cleanup or finder script into the ScreenConnect command console |
-| `::sched` | Scheduling request form (urgency, time, remote or onsite, engineers, participants, downtime) |
-| `::sfc` `::dism` `::chkscan` | System File Checker, DISM repair, and full disk check commands |
-| `::psone` | PowerShell command that bypasses the execution policy |
-| `::ntpconfig` | NTP server configuration script |
-| `::ip` | Your public IP |
-| `::date` / `@iso` | Current date and time / ISO date |
-| `::phshnote` | Phishing education template |
-| `::mobilegeo` | Why mobile IP geolocation is inaccurate |
+`config.ini.example` also documents the `[Keeper]` options: typing speed, the focus guard, the idle clear, and the sign-in email.
 
 ## Files
 
 ```
 main.ahk                 entry point
+install-windows.cmd      one-step Windows install (runs install-windows.ps1)
 config.ini               your settings (gitignored)
 config.ini.example       settings template
 lib/
@@ -112,17 +220,21 @@ lib/
   hotkeys.ahk            registers hotkeys.json on Windows
   subnet_calc.ahk        subnet calculator
   keeper_fill.ahk        Keeper Fill commands and setup window
-linux/                   Python port and Keeper Fill daemon
+linux/                   Python daemon, Keeper Fill, settings page, Linux installers
 ```
 
 ## Troubleshooting
 
 - **"Configuration file not found":** copy `config.ini.example` to `config.ini` next to `main.ahk`.
 - **Folder paths do not open:** check the paths in `config.ini`. The script falls back to OneDrive, Documents, and profile folders.
-- **Shortcuts do not expand:** check the tray icon to confirm the script is running, and try Notepad first, since some apps block hotstrings. Saved hotstring edits load on their own; after editing `.ahk` files, reload from the tray menu.
+- **Shortcuts do not expand:** confirm Work Shortcuts is running (Windows: the tray icon; Linux: `systemctl --user status workshortcuts.service`), and try Notepad first, since some apps block hotstrings. Saved hotstring edits load on their own; after editing `.ahk` files, reload from the tray menu.
+- **Linux: nothing happens at all:** you probably have not logged out and back in since the install, so the `input` group is not active. Run `./linux/bin/smoke-test-env.sh` to check keyboard and `/dev/uinput` access.
 - **Hotkeys do nothing:** another app may own the combination. Try a different program.
+- **Keeper says it is logged out:** click the notification, or choose **Sign in to Keeper** from the tray icon. Right after a start, Keeper takes up to a minute to connect; search uses the saved copy meanwhile.
+- **Keeper Fill types nothing:** a notification says why. On Windows, an app running as administrator blocks typing unless Keeper Fill does too.
+- **Ctrl+Alt+Del in ScreenConnect does nothing on Linux:** you need a JDK (see [Linux extras](#linux-extras)); `journalctl` shows the reason.
 - **IP lookup says "Error":** check your connection and firewall, open https://api.ipify.org in a browser, and raise the timeout in `config.ini` under `[API]`.
-- **More detail:** add `#Warn All` after the `#Requires` line in `main.ahk` and reload.
+- **More detail:** on Windows, add `#Warn All` after the `#Requires` line in `main.ahk` and reload. Keeper Fill's log is `%LOCALAPPDATA%\WorkShortcuts\keeper.log` on Windows and `journalctl --user -u workshortcuts.service` on Linux.
 
 ## License
 

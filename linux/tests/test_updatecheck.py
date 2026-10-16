@@ -234,9 +234,10 @@ def test_after_an_update_each_os_restarts_in_its_own_way():
         later.assert_not_called()
         assert "Restart Keeper Fill" in app._show_notice.call_args.args[1]
 
+        later.reset_mock()
         keeperqt.KeeperApp._update_done(app, "Local changes are in the way (a.py).")
         assert app._show_notice.call_args.args[1].startswith("Local changes")
-        later.assert_not_called()
+        assert later.call_args.args[0] == 0  # the reason stays on screen; nothing restarts
 
 
 def test_quit_on_windows_launches_the_helper_detached():

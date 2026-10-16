@@ -2,6 +2,8 @@
 
 Python port of the AutoHotkey Work Shortcuts tool for Wayland on Fedora / KDE Plasma and Arch / Omarchy (Hyprland).
 
+For the recommended install on each system and an overview of using the app, start with the [main README](../README.md#get-started). This file is the Linux reference.
+
 - **Daemon:** reads the keyboard with `evdev` and types with `/dev/uinput`.
 - **Config GUI:** a local web app for hotstrings, hotkeys, phrase banks, `config.ini`, and the Claude API key. It also shows shortcut conflicts.
 - **Seed data:** mirrors the AHK triggers, including the leading `:` (type `:work`, not `work`).
@@ -110,7 +112,7 @@ These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so plain
 
 ### Using it
 
-A gold shield icon sits in the system tray. Click it to show the panel (or search if no record is open); right-click for search, the panel, setup, and settings. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) that the daemon starts. The panel is an X11 window on the local XWayland display, so KWin keeps it on top without taking focus from the app you are filling. If PySide6 is missing, the older Tk popup is used instead, as in the xrdp session; it has no History, Hide, or idle clear.
+A gold shield icon sits in the system tray. Click it to show the panel (or search if no record is open); right-click for search, the panel, setup, and settings. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) that the daemon starts. On KDE the panel is an X11 window, so KWin keeps it on top without taking focus from the app you are filling. On Hyprland it is a Wayland window, which is what lets the tray icon join the bar. If PySide6 is missing, the older Tk popup is used instead, as in the xrdp session; it has no History, Hide, or idle clear.
 
 - **Search:** results are grouped by client folder (the top-level shared folder), sub folder, then title, and show the folder path. Folder names are searchable, so `contoso firewall` finds records filed under that client.
 - **Saved search copy:** after each vault refresh, the titles, folders, usernames, and non-secret field text are saved to `~/.config/workshortcuts/keeper_index.json` (readable only by you), so search works right after a restart while the vault reloads. It never holds passwords, two-factor secrets, or macros. Delete the file to turn it off.
@@ -120,13 +122,7 @@ A gold shield icon sits in the system tray. Click it to show the panel (or searc
 
 ### Updates
 
-When this folder is a git checkout whose branch has an upstream, Keeper Fill checks for new commits a minute after it starts and then every 6 hours. The check only runs `git fetch`; it never changes your files, never prompts for a password, and stays quiet when offline. A tray notice appears once for each new upstream commit. The tray menu has:
-
-- **Check for updates** (ticked by default, remembered): untick it to stop the periodic checks.
-- **Check for updates now**: checks immediately and always answers.
-- **Update now (N new)**: shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. It refuses while tracked files have local changes, and when your copy has commits the remote lacks.
-
-What happens after the pull depends on the system. On Linux with the systemd service it restarts the service; without it, you restart Keeper Fill yourself. On Windows it restarts Keeper Fill and Work Shortcuts together. The same **Restart Keeper Fill and Work Shortcuts** item is always on the Keeper Fill tray menu, and **Restart** on the Work Shortcuts tray menu does it from the other icon. A folder that is not a git checkout (for example a plain copy) gets none of the update items.
+Keeper Fill checks this repo for new versions every 6 hours, and the tray menu can check now or install them. Turn the periodic check off with **Check for updates** in the tray menu. See [Keeping it up to date](../README.md#keeping-it-up-to-date).
 
 ### Safety checks
 

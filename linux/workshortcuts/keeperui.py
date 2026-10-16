@@ -41,6 +41,25 @@ def record_view(record: VaultRecord) -> dict[str, Any]:
     }
 
 
+def _qt_platform(env: dict[str, str], display: str | None, xauthority: str | None) -> None:
+    """Choose the Qt platform for the tray icon and the windows.
+
+    On Hyprland the bar shows StatusNotifier icons, and Qt only registers one when it is a
+    Wayland client. Forcing X11 leaves the icon with no tray to join. KDE still uses X11,
+    because KWin keeps an X11 window on top and out of the way, and does not do that for Wayland.
+    """
+    if sys.platform == "win32":
+        return
+    if env.get("HYPRLAND_INSTANCE_SIGNATURE") and env.get("WAYLAND_DISPLAY"):
+        env["QT_QPA_PLATFORM"] = "wayland"
+        return
+    env["QT_QPA_PLATFORM"] = "xcb"
+    if display:
+        env["DISPLAY"] = display
+    if xauthority:
+        env["XAUTHORITY"] = xauthority
+
+
 class KeeperUI:
     def __init__(self, service: Any, handler: Any, display: str | None, xauthority: str | None) -> None:
         self._service = service
@@ -72,13 +91,7 @@ class KeeperUI:
             return False
         env = os.environ.copy()
         env["PYTHONPATH"] = str(LINUX_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        if sys.platform != "win32":
-            # KWin honors stay-on-top and no-focus hints for X11 windows, not for Wayland ones.
-            env["QT_QPA_PLATFORM"] = "xcb"
-            if self._display:
-                env["DISPLAY"] = self._display
-            if self._xauthority:
-                env["XAUTHORITY"] = self._xauthority
+        _qt_platform(env, self._display, self._xauthority)
         try:
             self._proc = subprocess.Popen(
                 [sys.executable, "-m", "workshortcuts.keeperqt"],

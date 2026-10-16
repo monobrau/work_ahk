@@ -1,7 +1,7 @@
 from unittest import mock
 
 from workshortcuts.keeperfill import VaultRecord
-from workshortcuts.keeperui import KeeperUI, record_view
+from workshortcuts.keeperui import KeeperUI, _qt_platform, record_view
 from workshortcuts.keepervault import KeeperError, SearchHit
 
 
@@ -119,6 +119,18 @@ def test_a_crashed_window_is_restarted_but_a_window_closed_on_purpose_is_not():
     stopped = _ui()
     stopped.stop()
     assert _exit_window(stopped, 1) == []  # the daemon is shutting down
+
+
+def test_hyprland_uses_wayland_so_the_tray_icon_can_register():
+    env = {"HYPRLAND_INSTANCE_SIGNATURE": "abc", "WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0"}
+    with mock.patch("workshortcuts.keeperui.sys.platform", "linux"):
+        _qt_platform(env, ":0", "/tmp/xauth")
+    assert env["QT_QPA_PLATFORM"] == "wayland"
+    assert "XAUTHORITY" not in env
+    kde = {"DISPLAY": ":0"}
+    with mock.patch("workshortcuts.keeperui.sys.platform", "linux"):
+        _qt_platform(kde, ":1", "/tmp/xauth")
+    assert kde["QT_QPA_PLATFORM"] == "xcb" and kde["DISPLAY"] == ":1" and kde["XAUTHORITY"] == "/tmp/xauth"
 
 
 def test_a_window_that_keeps_crashing_is_left_on_the_fallback_panel():

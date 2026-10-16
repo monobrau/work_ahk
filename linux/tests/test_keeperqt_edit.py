@@ -330,6 +330,53 @@ def test_the_search_box_is_asked_for_focus_until_it_has_it():
     search.deleteLater()
 
 
+def test_a_narrow_result_row_keeps_the_login_and_shortens_the_title():
+    if keeperqt is None:
+        return
+    from PySide6.QtGui import QFontMetrics
+
+    app = QApplication.instance() or QApplication([])
+    metrics = QFontMetrics(app.font())
+    login = "ada@example.com"
+    full = metrics.horizontalAdvance(f"Acme  ›  A very long record title  —  {login}")
+    pieces = keeperqt._fit_hit_line(metrics, full - 30, "Acme", "A very long record title", login)
+    text = "".join(part for part, _role in pieces)
+    assert login in text
+    assert "…" in text
+    roles = [role for _part, role in pieces]
+    assert roles[-1] == "login"
+
+
+def test_hyprland_centering_uses_the_monitor_under_the_cursor():
+    if keeperqt is None:
+        return
+    import json
+
+    title = "Keeper Fill — search"
+    monitors = [
+        {"name": "DP-2", "x": 0, "y": 0, "width": 2560, "height": 1440},
+        {"name": "DP-3", "x": 2560, "y": 0, "width": 2560, "height": 1440},
+    ]
+    clients = [{"title": title, "size": [608, 420], "at": [5000, 510]}]
+    sent = []
+
+    def fake(text):
+        sent.append(text)
+        if text == "j/clients":
+            return json.dumps(clients)
+        if text == "j/monitors":
+            return json.dumps(monitors)
+        if text == "cursorpos":
+            return "3000, 100"  # the right monitor
+        return "ok"
+
+    with mock.patch("workshortcuts.hyprwatch._command", fake):
+        assert keeperqt._place_on_hyprland_monitor(title) is True
+    assert "x = 3536" in sent[-1] and "y = 510" in sent[-1]
+    with mock.patch("workshortcuts.hyprwatch._command", lambda text: "[]" if text == "j/clients" else "ok"):
+        assert keeperqt._place_on_hyprland_monitor(title) is False
+
+
 def test_the_tray_restart_asks_systemd_to_restart_the_daemon_service():
     if keeperqt is None:
         return

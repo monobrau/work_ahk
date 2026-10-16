@@ -7,7 +7,6 @@ the vault access and the typing; this process only shows things and sends reques
 
 from __future__ import annotations
 
-import html
 import itertools
 import json
 import os
@@ -27,12 +26,12 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QDesktopServices,
+    QFontMetrics,
     QGuiApplication,
     QIcon,
     QInputMethodEvent,
     QPalette,
     QTextCharFormat,
-    QTextDocument,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -72,10 +71,8 @@ _EDIT_FIELD_NAMES = {
     "totp": "two-factor secret",
 }
 _PASSWORD_CHARS = string.ascii_letters + string.digits + "!@#$%^&*-_"
-_PASTE_USE_TIP = f"Unchecked: Ctrl+Alt+Shift+{PASTE_KEY} and Fill type what is on the clipboard. Checked: they type the paste box text"
-_EDIT_KEEPALIVE_MS = 20_000  # while an edit is open, tell the daemon the window is in use
-_DIGIT_COLOR = QColor("#1565c0")
-_SYMBOL_COLOR = QColor("#c62828")
+_DIGIT_COLOR = QColor("#1565c0")  # same blue as the Windows panel
+_SYMBOL_COLOR = QColor("#c62828")  # same red as the Windows panel
 
 
 def _color_characters(entry: QLineEdit) -> None:
@@ -94,6 +91,10 @@ def _color_characters(entry: QLineEdit) -> None:
     entry.setReadOnly(False)  # a read-only line edit ignores the event that carries the formats
     QCoreApplication.sendEvent(entry, QInputMethodEvent("", attributes))
     entry.setReadOnly(read_only)
+
+
+_PASTE_USE_TIP = f"Unchecked: Ctrl+Alt+Shift+{PASTE_KEY} and Fill type what is on the clipboard. Checked: they type the paste box text"
+_EDIT_KEEPALIVE_MS = 20_000  # while an edit is open, tell the daemon the window is in use
 
 
 class _UpdateSignals(QObject):
@@ -202,11 +203,78 @@ def _center_on_pointer_screen(window: QWidget) -> None:
     window.move(frame.topLeft())
 
 
+def _place_on_hyprland_monitor(title: str) -> bool:
+    """Center ``title`` on the monitor under the cursor, in Hyprland's coordinates.
+
+    Qt's screen list can disagree with Hyprland when a monitor is rotated, which puts
+    the window off the real screens. Returns False when the window is not mapped yet.
+    """
+    from .hyprwatch import _command
+
+    clients = json.loads(_command("j/clients"))
+    window = next((client for client in clients if client.get("title") == title), None)
+    if not window:
+        return False
+    width, height = (int(n) for n in (window.get("size") or [560, 420])[:2])
+    monitors = json.loads(_command("j/monitors"))
+    cx, cy = (int(n) for n in _command("cursorpos").replace(" ", "").split(","))
+    monitor = next(
+        (
+            one
+            for one in monitors
+            if one["x"] <= cx < one["x"] + one["width"] and one["y"] <= cy < one["y"] + one["height"]
+        ),
+        monitors[0] if monitors else None,
+    )
+    if monitor is None:
+        return False
+    x = int(monitor["x"] + max(0, (monitor["width"] - width) // 2))
+    y = int(monitor["y"] + max(0, (monitor["height"] - height) // 2))
+    safe = title.replace("\\", "\\\\").replace('"', '\\"')
+    _command(
+        "eval hl.dispatch(hl.dsp.window.move({ x = %d, y = %d, window = \"title:^%s$\" }))" % (x, y, safe)
+    )
+    return True
+
+
+
 _HIT_PARTS = Qt.UserRole + 1  # (company, title, username) for the delegate
 _COMPANY_COLOR = "#d08a2e"
 _USERNAME_COLOR = "#3aa0a8"
 _COMPANY_COLOR_SELECTED = "#ffd08a"  # lighter, so they still read on the highlight color
 _USERNAME_COLOR_SELECTED = "#9ff0f5"
+
+
+def _fit_hit_line(metrics: QFontMetrics, width: int, company: str, title: str, username: str) -> list[tuple[str, str]]:
+    """One result row, as (text, role) pieces that fit in ``width`` pixels.
+
+    The login stays whole. The record title gives up space first, then the company.
+    """
+    pieces: list[tuple[str, str]] = []
+    if company:
+        pieces.append((company, "company"))
+        pieces.append(("  ›  ", "dim"))
+    pieces.append((title or "(untitled)", "title"))
+    login: list[tuple[str, str]] = [("  —  ", "dim"), (username, "login")] if username else []
+
+    def width_of(parts: list[tuple[str, str]]) -> int:
+        return sum(metrics.horizontalAdvance(text) for text, _role in parts)
+
+    def elide(parts: list[tuple[str, str]], budget: int) -> list[tuple[str, str]]:
+        if not parts or budget <= 0:
+            return []
+        if width_of(parts) <= budget:
+            return parts
+        room = budget - width_of(parts[:-1])
+        if room > 0:
+            shortened = metrics.elidedText(parts[-1][0], Qt.ElideRight, room)
+            return parts[:-1] + [(shortened, parts[-1][1])] if shortened else parts[:-1]
+        return elide(parts[:-1], budget)
+
+    login_w = width_of(login)
+    if login and login_w >= width:
+        return elide(login, width)
+    return elide(pieces, width - login_w) + login
 
 
 class _HitDelegate(QStyledItemDelegate):
@@ -223,31 +291,25 @@ class _HitDelegate(QStyledItemDelegate):
         style = opt.widget.style() if opt.widget else QApplication.style()
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
 
-        company, title, username = parts
+        company, title, username = (str(part) for part in parts)
         selected = bool(opt.state & QStyle.State_Selected)
-        dim = opt.palette.color(QPalette.HighlightedText if selected else QPalette.PlaceholderText).name()
-
-        def span(text: str, color: str | None) -> str:
-            text = html.escape(text)
-            return f'<span style="color:{color}">{text}</span>' if color else text
-
-        pieces = []
-        if company:
-            pieces.append(span(company, _COMPANY_COLOR_SELECTED if selected else _COMPANY_COLOR))
-            pieces.append(span("  ›  ", dim))
-        pieces.append(span(title, None))
-        if username:
-            pieces.append(span("   —   ", dim))
-            pieces.append(span(username, _USERNAME_COLOR_SELECTED if selected else _USERNAME_COLOR))
-        doc = QTextDocument()
-        doc.setDefaultFont(opt.font)
-        text_color = opt.palette.color(QPalette.HighlightedText if selected else QPalette.Text).name()
-        doc.setHtml(f'<span style="color:{text_color}; white-space:pre">{"".join(pieces)}</span>')
+        colors = {
+            "company": QColor(_COMPANY_COLOR_SELECTED if selected else _COMPANY_COLOR),
+            "title": opt.palette.color(QPalette.HighlightedText if selected else QPalette.Text),
+            "login": QColor(_USERNAME_COLOR_SELECTED if selected else _USERNAME_COLOR),
+            "dim": opt.palette.color(QPalette.HighlightedText if selected else QPalette.PlaceholderText),
+        }
+        metrics = QFontMetrics(opt.font)
         rect = style.subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
+        baseline = rect.top() + (rect.height() + metrics.ascent() - metrics.descent()) // 2
         painter.save()
-        painter.translate(rect.left(), rect.top() + max(0, (rect.height() - doc.size().height()) / 2))
-        painter.setClipRect(0, 0, rect.width(), rect.height())
-        doc.drawContents(painter)
+        painter.setFont(opt.font)
+        painter.setClipRect(rect)
+        x = rect.left()
+        for text, role in _fit_hit_line(metrics, rect.width(), company, title, username):
+            painter.setPen(colors[role])
+            painter.drawText(x, baseline, text)
+            x += metrics.horizontalAdvance(text)
         painter.restore()
 
 
@@ -267,7 +329,7 @@ class SearchWindow(QWidget):
         self.setWindowTitle("Keeper Fill — search")
         self.setWindowIcon(QIcon(str(ICON)))
         self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
-        self.resize(560, 420)
+        self.resize(980, 620)
 
         layout = QVBoxLayout(self)
         self._input = QLineEdit()
@@ -336,15 +398,20 @@ class SearchWindow(QWidget):
         self._input.clear()
         self._list.clear()
         self._status.setText("")
-        _center_on_pointer_screen(self)
+        # Hyprland places the window itself. Qt's screen geometry is the XWayland layout, which
+        # disagrees with Hyprland when a monitor is rotated, and that puts the window offscreen.
+        if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            _center_on_pointer_screen(self)
         self.show()
         self.raise_()
         self.activateWindow()
         self._input.setFocus()
         if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
             self._grab_focus_windows(0)  # a background process is not allowed to take the keyboard on the first ask
-        elif QGuiApplication.platformName() == "xcb":
+        elif QGuiApplication.platformName() == "xcb" or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             self._grab_focus(0)
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            QTimer.singleShot(50, lambda: self._place_hyprland(0))
         self._check_sync()
         self._sync_poll.start()
 
@@ -363,6 +430,16 @@ class SearchWindow(QWidget):
         self._input.setFocus()
         QTimer.singleShot(60, lambda: self._grab_focus_windows(attempt + 1))
 
+    def _place_hyprland(self, attempt: int) -> None:
+        if not self.isVisible() or attempt > 5:
+            return
+        try:
+            placed = _place_on_hyprland_monitor(self.windowTitle())
+        except (OSError, ValueError, json.JSONDecodeError):
+            return
+        if not placed:
+            QTimer.singleShot(150, lambda: self._place_hyprland(attempt + 1))
+
     def _grab_focus(self, attempt: int) -> None:
         """KWin keeps focus on the app the hotkey was pressed in unless asked the way a pager asks.
         Hyprland may not have mapped the window yet at the first ask, so keep asking until it is active."""
@@ -370,14 +447,15 @@ class SearchWindow(QWidget):
             return
         if attempt > 5:
             return
-        from .windowtitle import activate_x_window
+        if QGuiApplication.platformName() == "xcb":
+            from .windowtitle import activate_x_window
 
-        activate_x_window(os.environ.get("DISPLAY"), int(self.winId()))
+            activate_x_window(os.environ.get("DISPLAY"), int(self.winId()))
         if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             from .hyprwatch import _command
 
             try:
-                _command("dispatch focuswindow title:^Keeper Fill — search$")
+                _command('eval hl.dispatch(hl.dsp.focus({ window = "title:^Keeper Fill — search$" }))')
             except OSError:
                 pass
         QTimer.singleShot(50 if attempt == 0 else 150, lambda: self._grab_focus(attempt + 1))
@@ -427,6 +505,7 @@ class SearchWindow(QWidget):
                 plain = f"{folder}  ›  {title}" if folder else title
                 item = QListWidgetItem(f"{plain}  —  {login}" if login else plain, self._list)
                 item.setData(_HIT_PARTS, (folder, title, login))
+                item.setToolTip(item.text())
             if self._hits:
                 self._list.setCurrentRow(0)
             extra = " (first 200 shown)" if reply.get("truncated") else ""
@@ -1143,6 +1222,10 @@ class KeeperApp:
             )
 
     def update_now(self) -> None:
+        # The tray menu's mouse release would otherwise dismiss this dialog at once.
+        QTimer.singleShot(0, self._confirm_update)
+
+    def _confirm_update(self) -> None:
         status = self._update_status
         if self._update_busy or status is None or not status.behind:
             return
@@ -1172,7 +1255,9 @@ class KeeperApp:
     def _update_done(self, result: Any) -> None:
         self._update_busy = False
         if isinstance(result, str):
+            print(f"keeper fill update: {result}", file=sys.stderr, flush=True)
             self._show_notice("Keeper Fill update", result, None)
+            QTimer.singleShot(0, lambda: QMessageBox.warning(None, "Keeper Fill update", result))
             return
         self._update_status = None
         if self._update_now is not None:
@@ -1216,7 +1301,7 @@ class KeeperApp:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=0x08000008,  # DETACHED_PROCESS | CREATE_NO_WINDOW; Linux ignores it
             )
         except OSError:
             self._show_notice("Work Shortcuts", "Could not quit. Close it from the other tray icon.", None)
