@@ -461,6 +461,22 @@ def test_a_desktop_that_prefers_dark_is_not_left_on_the_light_palette():
         assert keeperqt._desktop_prefers_dark() is False
 
 
+def test_fedora_kde_dark_scheme_is_recognized_when_qt_stays_light():
+    if keeperqt is None:
+        return
+    assert keeperqt._kde_text_prefers_dark("[General]\nColorScheme=BreezeDark\n")
+    assert keeperqt._kde_text_prefers_dark("LookAndFeelPackage=org.kde.breezedark.desktop\n")
+    assert not keeperqt._kde_text_prefers_dark("[General]\nColorScheme=Breeze\n")
+    hints = mock.Mock()
+    hints.colorScheme.return_value = keeperqt.Qt.ColorScheme.Light
+    with (
+        mock.patch.object(keeperqt.QGuiApplication, "styleHints", return_value=hints),
+        mock.patch.object(keeperqt, "_gsettings_prefers_dark", return_value=False),
+        mock.patch.object(keeperqt, "_kde_prefers_dark", return_value=True),
+    ):
+        assert keeperqt._desktop_prefers_dark() is True
+
+
 def test_a_narrow_result_row_keeps_the_login_and_shortens_the_title():
     if keeperqt is None:
         return

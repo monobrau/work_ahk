@@ -1494,14 +1494,8 @@ class KeeperApp:
             self._show_notice(str(payload.get("title") or ""), str(payload.get("body") or ""), payload.get("token"))
 
 
-def _desktop_prefers_dark() -> bool:
-    """True when the desktop asked for a dark theme.
-
-    Qt's own scheme stays Light on Hyprland: the gtk theme name is Adwaita, and the
-    separate "prefer dark" setting is what the rest of the desktop follows.
-    """
-    if QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark:
-        return True
+def _gsettings_prefers_dark() -> bool:
+    """GNOME and Hyprland record the choice here. Fedora KDE usually does not."""
     try:
         done = subprocess.run(
             ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
@@ -1516,9 +1510,43 @@ def _desktop_prefers_dark() -> bool:
     return "prefer-dark" in done.stdout
 
 
+def _kde_text_prefers_dark(text: str) -> bool:
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith(("ColorScheme=", "LookAndFeelPackage=")):
+            if "dark" in line.split("=", 1)[1].lower():
+                return True
+    return False
+
+
+def _kde_prefers_dark() -> bool:
+    """Plasma stores Breeze Dark in kdeglobals, which is what Fedora / KDE uses."""
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for path in (config_home / "kdeglobals", config_home / "kdedefaults" / "kdeglobals"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _kde_text_prefers_dark(text):
+            return True
+    return False
+
+
+def _desktop_prefers_dark() -> bool:
+    """True when the desktop asked for a dark theme.
+
+    Qt's own scheme stays Light on Hyprland, and on Fedora it can stay Light when the
+    KDE platform theme did not load. The desktop setting is checked in either case.
+    """
+    if QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+        return True
+    return _gsettings_prefers_dark() or _kde_prefers_dark()
+
+
 def main() -> int:
     app = QApplication(sys.argv)
-    if _desktop_prefers_dark():
+    # Leave a theme that is already dark alone, so KDE's Breeze colors stay as they are.
+    if _desktop_prefers_dark() and app.styleHints().colorScheme() != Qt.ColorScheme.Dark:
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Keeper Fill")
