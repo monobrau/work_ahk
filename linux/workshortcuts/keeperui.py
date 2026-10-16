@@ -99,6 +99,7 @@ class KeeperUI:
                 env=env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -111,8 +112,19 @@ class KeeperUI:
         tracker.add_own_pid(self._proc.pid)
         self._service.on_forget = self.clear_panel
         threading.Thread(target=self._serve, name="keeper-ui", daemon=True).start()
+        threading.Thread(target=self._log_stderr, args=(self._proc,), name="keeper-ui-err", daemon=True).start()
         log.info("Keeper Fill window started (tray icon and panel)")
         return True
+
+    @staticmethod
+    def _log_stderr(proc: subprocess.Popen[str]) -> None:
+        """An unread stderr pipe would stall the window, and pythonw would hide the crash."""
+        if proc.stderr is None:
+            return
+        for line in proc.stderr:
+            text = line.strip()
+            if text:
+                log.warning("Keeper Fill window: %s", text[:400])
 
     def stop(self) -> None:
         self._stopping = True
@@ -125,6 +137,9 @@ class KeeperUI:
             pass
 
     def show_search(self) -> None:
+        self._send({"cmd": "show_search"})
+
+    def toggle_search(self) -> None:
         self._send({"cmd": "search"})
 
     def notify(self, title: str, body: str, wait_s: float = 0) -> bool:
@@ -206,6 +221,10 @@ class KeeperUI:
             if op == "paste_mode":
                 self._service.ui_set_paste_mode(bool(request.get("use_box")))
                 return {"ok": True}
+            if op == "key_delay":
+                if "ms" in request:
+                    return {"ok": True, "ms": self._service.ui_set_key_delay_ms(request.get("ms"))}
+                return {"ok": True, "ms": self._service.ui_key_delay_ms()}
             if op == "panel":
                 self.panel_open = bool(request.get("visible"))
                 return {"ok": True}

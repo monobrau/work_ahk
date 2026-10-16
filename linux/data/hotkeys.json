@@ -67,7 +67,7 @@
       "id": "keeper_search",
       "combo": "ctrl+alt+shift+k",
       "enabled": true,
-      "description": "Keeper: search the vault and type the record",
+      "description": "Keeper: show or hide the search window",
       "action": "keeper_search"
     },
     {

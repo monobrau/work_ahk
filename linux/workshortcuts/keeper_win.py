@@ -7,7 +7,7 @@ daemon over a named pipe. Typing happens inside the daemon, so passwords never p
 AutoHotkey.
 
 Commands: ``search`` (Ctrl+Alt+Shift+K), ``open`` (M), ``username`` (L), ``password`` (P),
-``totp`` (T), ``url`` (W, the website address), ``paste`` (Space; the clipboard, or the paste box when Use box is ticked), ``toggle`` (H, hide or show the panel),
+``totp`` (T), ``url`` (W, the website address), ``paste`` (Space; the clipboard, or the paste box when Use box is ticked), ``toggle`` (H, hide or show the fill panel),
 ``ctrlaltdel`` (D, Ctrl+Alt+Del in ScreenConnect), and ``login`` (from the setup window).
 
 The pipe is protected by a random key stored in the user's profile, so only this user's
@@ -21,13 +21,14 @@ import logging
 import os
 import sys
 import threading
+import time
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any, Callable
 
 log = logging.getLogger("workshortcuts.keeper_win")
 
-COMMANDS = ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel", "login")
+COMMANDS = ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel", "login", "ping")
 _REPLY_TIMEOUT_S = 10
 
 
@@ -83,6 +84,7 @@ def make_dispatch(keeper: Any, handler: Any) -> Callable[[str], str]:
         "toggle": lambda: keeper.toggle_panel(handler),
         "ctrlaltdel": lambda: keeper.send_ctrl_alt_del(handler),
         "login": keeper.ui_login,
+        "ping": lambda: None,
     }
 
     def dispatch(command: str) -> str:
@@ -145,7 +147,31 @@ def send_command(command: str, address: str, authkey: bytes, family: str | None 
         return str(conn.recv())
 
 
+def _listen_when_free(address: str, authkey: bytes) -> CommandServer | None:
+    """A restart can reach this while the previous process is still letting go of the pipe."""
+    def starting(command: str) -> str:
+        return "ok" if command == "ping" else "error: starting"
+
+    deadline = time.monotonic() + 8
+    while True:
+        try:
+            return CommandServer(address, authkey, starting, "AF_PIPE")
+        except OSError:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.4)
+
+
+def _keep_stdio() -> None:
+    """pythonw has no console. A print or a traceback would then die with no log line."""
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = sys.stderr
+
+
 def _run_daemon() -> int:
+    _keep_stdio()
     from .config import Config
     from .dialogs import DialogBridge
     from .keeperservice import KeeperService, NotifyHooks
@@ -160,11 +186,11 @@ def _run_daemon() -> int:
         filename=str(folder / "keeper.log"),
         encoding="utf-8",
     )
-    try:
-        server = CommandServer(pipe_address(), load_key(folder / "keeper.key"), lambda _c: "error: starting", "AF_PIPE")
-    except OSError:
+    server = _listen_when_free(pipe_address(), load_key(folder / "keeper.key"))
+    if server is None:
         log.error("Keeper Fill is already running")
         return 1
+    server.start()  # accept commands while the tray window is still coming up
 
     config = Config(path=CONFIG_PATH)
     keeper = KeeperService(config)
@@ -184,7 +210,6 @@ def _run_daemon() -> int:
     NotifyHooks.notify_action = lambda title, body: ui.notify(title, body, wait_s=120)
 
     server.dispatch = make_dispatch(keeper, handler)
-    server.start()
     keeper.refresh_index()
     log.info("Keeper Fill is ready")
     try:
@@ -199,6 +224,7 @@ def _run_daemon() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _keep_stdio()
     parser = argparse.ArgumentParser(description="Keeper Fill for Windows")
     sub = parser.add_subparsers(dest="mode")
     send = sub.add_parser("send", help="Send a command to the running daemon")

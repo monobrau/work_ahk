@@ -173,6 +173,7 @@ def revision_data(revision: dict, uid: str) -> dict | None:
     data = _record_data(revision.get("data_unencrypted"))
     if not data:
         return None
+    extra = _record_data(revision.get("extra_unencrypted"))
     if "fields" not in data and ("secret1" in data or "secret2" in data):  # legacy v2 record
         custom = {
             str(item.get("name")): item.get("value")
@@ -185,8 +186,11 @@ def revision_data(revision: dict, uid: str) -> dict | None:
             "password": data.get("secret2"),
             "login_url": data.get("link"),
             "notes": data.get("notes"),
+            "custom": data.get("custom") or [],
             "custom_fields": custom,
         }
+    if extra:
+        data = {**data, "extra": extra}
     return {**data, "record_uid": uid}
 
 

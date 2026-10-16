@@ -59,6 +59,20 @@ def test_legacy_revisions_are_mapped_to_login_and_password():
     assert data["record_uid"] == UID and data["login"] == "ann" and data["password"] == "pw-legacy"
 
 
+def test_legacy_extra_totp_reaches_the_record():
+    from workshortcuts.keeperfill import parse_record
+
+    legacy = {
+        "data_unencrypted": json.dumps({"title": "Old", "secret1": "ann", "secret2": "pw-legacy"}).encode(),
+        "extra_unencrypted": json.dumps(
+            {"fields": [{"field_type": "totp", "data": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}]}
+        ).encode(),
+    }
+    record = parse_record(revision_data(legacy, UID))
+    assert record.totp == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    assert record.current_totp(now=59) == "287082"
+
+
 def test_worker_history_and_revision_ops():
     original = keeper_worker._history
     keeper_worker._history = lambda params, uid: HISTORY

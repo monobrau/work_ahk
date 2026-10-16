@@ -22,8 +22,28 @@ class KeeperFill {
 
     static Init() {
         this.Python := this.FindPython()
-        this.StartDaemon(true)
+        this.DaemonTries := 0
+        SetTimer(() => this.EnsureDaemon(), -500)  ; after the script is up, and again if the first start loses the pipe
         SetTimer(() => KeeperSetup.CheckAtStartup(), -3000)
+    }
+
+    ; The tray icon belongs to the daemon. Bring it back whenever that process is gone.
+    static EnsureDaemon() {
+        if !this.DaemonUp()
+            this.StartDaemon(true)
+        SetTimer(() => this.EnsureDaemon(), -15000)
+    }
+
+    static DaemonUp() {
+        try {
+            wmi := ComObject("WbemScripting.SWbemLocator").ConnectServer()
+            for proc in wmi.ExecQuery("SELECT CommandLine FROM Win32_Process WHERE Name = 'python.exe' OR Name = 'pythonw.exe'") {
+                cmd := proc.CommandLine
+                if InStr(cmd, "workshortcuts.keeper_win") && !InStr(cmd, " send ")
+                    return true
+            }
+        }
+        return false
     }
 
     ; Right after Python is installed this script's PATH is out of date, so the
@@ -53,7 +73,7 @@ class KeeperFill {
         }
     }
 
-    static Command(name, focusTitle := "") {
+    static Command(name, focusTitle := "", waitForWindow := 2) {
         code := ""
         try code := RunWait(this.Python " -m workshortcuts.keeper_win send " name, this.Folder, "Hide")
         catch as err {
@@ -61,11 +81,24 @@ class KeeperFill {
             return
         }
         if (code != 0) {
-            this.StartDaemon()
-            TrayTip("Keeper Fill was not running. It is starting now; try again in a few seconds.", "Keeper Fill", 3)
-        } else if (focusTitle != "" && WinWait(focusTitle, , 2)) {
+            if this.DaemonUp()
+                TrayTip("Keeper Fill is still starting. Try again in a few seconds.", "Keeper Fill", 3)
+            else {
+                this.DaemonTries := 0
+                this.EnsureDaemon()
+                TrayTip("Keeper Fill was not running. It is starting now; try again in a few seconds.", "Keeper Fill", 3)
+            }
+        } else if (focusTitle != "") {
+            ; Exact title, so "Keeper Fill" does not also match "Keeper Fill — search".
             ; Windows stops the background Keeper window taking focus itself; AutoHotkey just had the keypress, so it can.
-            WinActivate(focusTitle)
+            saved := A_TitleMatchMode
+            SetTitleMatchMode 3
+            try {
+                if WinWait(focusTitle, , waitForWindow)
+                    WinActivate(focusTitle)
+            } finally {
+                SetTitleMatchMode saved
+            }
         }
     }
 }

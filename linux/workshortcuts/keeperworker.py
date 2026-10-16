@@ -101,6 +101,10 @@ class KeeperWorker:
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._ids = itertools.count(1)
 
+    def busy(self) -> bool:
+        """True while a request is in flight. The session answers one request at a time."""
+        return self._lock.locked()
+
     def request(self, op: str, timeout: float = 60, **args: Any) -> dict[str, Any]:
         """Send one request and return its reply. Raises KeeperError on any failure."""
         with self._lock:

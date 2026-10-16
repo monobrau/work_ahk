@@ -92,7 +92,7 @@ If something does nothing, see [Troubleshooting](#troubleshooting).
 
 ### Hotstrings
 
-Type the trigger and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Triggers start with a colon, the same on both systems: type `:soc`, not `soc`. The exceptions are `@iso` and `ntpconfig`. Add, edit, or delete them in the settings web page (**Edit Hotstrings…** in the Windows tray menu, or http://127.0.0.1:17865/ on Linux). Each machine keeps its own copy (`%LOCALAPPDATA%\WorkShortcuts` on Windows, `~/.config/workshortcuts` on Linux), so edits never change the repo, and a saved edit takes effect within a couple of seconds. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
+Type the trigger and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Triggers start with a colon, the same on both systems: type `:soc`, not `soc`. The exceptions are `@iso` and `ntpconfig`. On Windows, `[Hotstrings] trigger` in `config.ini` (the Config tab) can replace that leading colon with one other character; Linux keeps the saved trigger. Add, edit, or delete them in the settings web page (**Edit Hotstrings…** in the Windows tray menu, or http://127.0.0.1:17865/ on Linux). Each machine keeps its own copy (`%LOCALAPPDATA%\WorkShortcuts` on Windows, `~/.config/workshortcuts` on Linux), so edits never change the repo, and a saved edit takes effect within a couple of seconds. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
 
 | Shortcut | Expands to |
 |----------|------------|
@@ -140,14 +140,14 @@ A gold shield sits in the system tray. Click it to show the fill panel (or searc
 
 | Hotkey | Action |
 |--------|--------|
-| `Ctrl+Alt+Shift+K` | Search the vault and open the fill panel |
+| `Ctrl+Alt+Shift+K` | Show or hide search. The last search stays, with its text selected |
 | `Ctrl+Alt+Shift+M` | Open the panel for the record matching the focused window |
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
 | `Ctrl+Alt+Shift+W` | Type the website address |
 | `Ctrl+Alt+Shift+Space` | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start) it types the paste box text instead, up to 4000 characters |
-| `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays |
+| `Ctrl+Alt+Shift+H` | Hide or show the fill panel. The open record stays |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session |
 
 Paste is `Space` on both systems. On Linux the daemon cannot swallow a key, so `V` would also paste in the app behind.

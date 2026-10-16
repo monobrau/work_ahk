@@ -20,12 +20,21 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 17865  # not 80, 8080 or 8765: other tools may hold those
 
 
-def main() -> int:
+def _keep_stdio() -> None:
+    """pythonw has no console, so both streams are None and the first print would kill the process."""
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = sys.stderr
+
+
+def main(argv: list[str] | None = None) -> int:
+    _keep_stdio()
     parser = argparse.ArgumentParser(description="Work Shortcuts config GUI")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-browser", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     url = f"http://{args.host}:{args.port}/"
 

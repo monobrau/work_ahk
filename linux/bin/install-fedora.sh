@@ -26,7 +26,7 @@ step "Daemon and config GUI services, then Keeper Fill setup"
 "$BIN/install-systemd-user.sh"
 
 step "Done"
-echo "Keeper Fill: Ctrl+Alt+Shift+K searches the vault; the gold shield is in the tray."
+echo "Keeper Fill: Ctrl+Alt+Shift+K shows or hides search, Ctrl+Alt+Shift+H hides the fill panel; the gold shield is in the tray."
 echo "Hotstring editor and settings: http://127.0.0.1:17865/"
 echo "Logs: journalctl --user -u workshortcuts.service -f"
 echo "Log out and back in once so keyboard access applies to your whole session."

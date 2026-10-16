@@ -99,14 +99,14 @@ Sign-in details:
 
 | Hotkey | Action |
 |--------|--------|
-| `Ctrl+Alt+Shift+K` | Search the vault and open the always-on-top fill panel |
+| `Ctrl+Alt+Shift+K` | Show or hide search. The last search stays, with its text selected |
 | `Ctrl+Alt+Shift+M` | Open the panel for the record matching the focused window |
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
 | `Ctrl+Alt+Shift+W` | Type the website address |
 | `Ctrl+Alt+Shift+Space` | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start), type the paste box text instead (kept across records until Keeper Fill restarts, never saved; Qt window only). Up to 4000 characters |
-| `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays (Qt window only) |
+| `Ctrl+Alt+Shift+H` | Hide or show the fill panel. The open record stays (Qt window only) |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (Windows: sent as ScreenConnect's `Ctrl+Alt+Home`; Linux: presses the Java viewer's own Ctrl+Alt+Del button, which needs a JDK) |
 
 These use `Ctrl+Alt+Shift` because the daemon does not swallow hotkeys, so plain `Ctrl+Shift` combinations would collide with browsers, Cursor, and Konsole. Change them in the GUI's **Hotkeys** tab.

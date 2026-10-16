@@ -34,6 +34,13 @@ class FakeService:
     def ui_set_paste_mode(self, use_box: bool) -> None:
         self.use_box = use_box
 
+    def ui_key_delay_ms(self) -> int:
+        return getattr(self, "delay", 35)
+
+    def ui_set_key_delay_ms(self, ms: int) -> int:
+        self.delay = ms
+        return ms
+
 
 def _ui() -> KeeperUI:
     return KeeperUI(FakeService(), object(), None, None)
@@ -83,6 +90,13 @@ def test_the_paste_box_text_reaches_the_daemon_and_can_be_filled():
     assert ui._service.filled == ["paste"]
     assert ui.handle({"op": "paste_mode", "use_box": True}) == {"ok": True}
     assert ui._service.use_box is True
+
+
+def test_the_character_delay_is_read_and_saved():
+    ui = _ui()
+    assert ui.handle({"op": "key_delay"}) == {"ok": True, "ms": 35}
+    assert ui.handle({"op": "key_delay", "ms": 80}) == {"ok": True, "ms": 80}
+    assert ui._service.delay == 80
 
 
 def test_toggle_asks_the_window_to_hide_or_show_the_panel():

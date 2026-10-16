@@ -243,6 +243,12 @@ class KeeperVault:
         fillers, _docs = self.index_catalog()
         return fillers
 
+    def sync(self) -> None:
+        """Bring the in-memory vault up to date. Not part of opening a record."""
+        if self._worker is None:
+            raise KeeperError("The Keeper session is not running")
+        self._worker.request("sync", timeout=180)
+
     def index_catalog(self) -> tuple[list[FillerEntry], list[SearchDoc]]:
         if self._worker is None:
             raise KeeperError("The Keeper session is not running")

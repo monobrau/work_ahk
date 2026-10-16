@@ -8,8 +8,6 @@ that the daemon asks for by uid.
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import os
 import re
@@ -31,22 +29,15 @@ from .keeper_index import (
 _UID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
-def _get_json(params: Any, uid: str) -> str:
-    """Run the same code as `keeper get --format=json UID` and return its output."""
-    from keepercommander.commands.record import RecordGetUidCommand, get_info_parser
-
-    # Record ids can start with "-"; without "--" the parser reads one as an option and exits the process.
-    kwargs = vars(get_info_parser.parse_args(["--format=json", "--", uid]))
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        RecordGetUidCommand().execute(params, **kwargs)
-    return out.getvalue()
+def _cached_record(params: Any, uid: str) -> dict | None:
+    """The record already decrypted in this session. `keeper get` also loads every team and the share list, which stalls a large vault."""
+    cache = getattr(params, "record_cache", None) or {}
+    rec = cache.get(uid)
+    return revision_data(rec, uid) if isinstance(rec, dict) else None
 
 
 def _index(params: Any) -> dict[str, Any]:
-    from keepercommander.sync_down import sync_down
-
-    sync_down(params)  # incremental after the first load
+    """Read the catalog from the session already in memory. A vault sync is a separate request, so opening a record is not stuck behind one."""
     cache = getattr(params, "record_cache", None) or {}
     folders = folder_paths_by_record(
         getattr(params, "folder_cache", None) or {},
@@ -87,10 +78,19 @@ def _create(params: Any, changes: dict[str, str]) -> str:
     return record.record_uid
 
 
+def _sync(params: Any) -> None:
+    from keepercommander.sync_down import sync_down
+
+    sync_down(params)  # incremental after the first load
+
+
 def handle(params: Any, request: dict[str, Any]) -> dict[str, Any]:
     op = request.get("op")
     try:
         if op == "ping":
+            return {"ok": True}
+        if op == "sync":
+            _sync(params)
             return {"ok": True}
         if op == "index":
             return {"ok": True, **_index(params)}
@@ -98,7 +98,10 @@ def handle(params: Any, request: dict[str, Any]) -> dict[str, Any]:
             uid = str(request.get("uid") or "")
             if not _UID.fullmatch(uid):
                 return {"ok": False, "error": "Refusing to fetch a record with an unexpected id"}
-            return {"ok": True, "json": _get_json(params, uid)}
+            data = _cached_record(params, uid)
+            if data is None:
+                return {"ok": False, "error": "That record is not in the vault"}
+            return {"ok": True, "json": json.dumps(data)}
         if op in ("history", "revision"):
             uid = str(request.get("uid") or "")
             cache = getattr(params, "record_cache", None) or {}

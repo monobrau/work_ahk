@@ -14,13 +14,17 @@
 ; {{random:bank}} {{config.Section.key}} {{input.field}} {{weekend_wish}}
 ; {{date}} {{iso_date}} {{offline_threshold}} {{clipboard}} {{urlencode:token}}
 ; Live AI (type "ai" with AI on) is Linux only; Windows types the fallback text.
+; [Hotstrings] trigger in config.ini can replace the leading colon on Windows.
+; Triggers that do not start with a colon, such as @iso, stay as written.
 ; =============================================================================
 
 class SharedHotstrings {
     static Folder := EnvGet("LOCALAPPDATA") "\WorkShortcuts"
     static Defaults := A_ScriptDir "\linux\data"
     static EditorUrl := "http://127.0.0.1:17865/"
-    static Rules := Map()   ; trigger -> rule
+    static Rules := Map()   ; saved trigger -> rule
+    static Registered := Map()  ; trigger AutoHotkey was given -> saved trigger
+    static ByActive := Map()  ; the same, for the hotstring that just fired
     static Banks := Map()
     static Stamp := ""
 
@@ -39,7 +43,7 @@ class SharedHotstrings {
             path := this.FilePath(name)
             stamp .= path "|" (FileExist(path) ? FileGetTime(path, "M") FileGetSize(path) : "") "|"
         }
-        return stamp
+        return stamp "|trigger=" this.TriggerSymbol()
     }
 
     static CheckForChanges() {
@@ -67,26 +71,56 @@ class SharedHotstrings {
             if (trigger != "")
                 wanted[trigger] := rule
         }
-        for trigger in this.Rules
-            if !wanted.Has(trigger)
-                try Hotstring(":*:" trigger, (hk) => SharedHotstrings.Fire(hk), "Off")
+        ; [Hotstrings] trigger replaces a leading : on Windows only. @iso and ntpconfig stay as written.
+        symbol := this.TriggerSymbol()
+        next := Map()
         rejected := []
-        for trigger in wanted.Clone() {
-            try Hotstring(":*:" trigger, (hk) => SharedHotstrings.Fire(hk), "On")
-            catch as err {
-                rejected.Push(trigger " (" err.Message ")")
-                wanted.Delete(trigger)
+        for stored, rule in wanted {
+            registered := this.ForWindows(stored, symbol)
+            if next.Has(registered) {
+                rejected.Push(stored " (same as " next[registered] " with trigger character " symbol ")")
+                continue
             }
+            next[registered] := stored
+        }
+        for registered, stored in this.Registered
+            if !next.Has(registered)
+                try Hotstring(":*:" registered, (hk) => SharedHotstrings.Fire(hk), "Off")
+        kept := Map()
+        active := Map()
+        for registered, stored in next {
+            try Hotstring(":*:" registered, (hk) => SharedHotstrings.Fire(hk), "On")
+            catch as err {
+                rejected.Push(registered " (" err.Message ")")
+                continue
+            }
+            kept[stored] := wanted[stored]
+            active[registered] := stored
         }
         if rejected.Length
             TrayTip("Not loaded: " StrJoin(rejected, ", "), "Some hotstrings were rejected", "Icon!")
-        this.Rules := wanted
+        this.Rules := kept
+        this.ByActive := active
+        this.Registered := active.Clone()
         this.Banks := banks
         this.Stamp := stamp
     }
 
+    static TriggerSymbol() {
+        symbol := Config.Read("Hotstrings", "trigger", ":")
+        return StrLen(symbol) = 1 ? symbol : ":"
+    }
+
+    ; The saved trigger, with a leading colon swapped for [Hotstrings] trigger.
+    static ForWindows(trigger, symbol) {
+        if (symbol != ":" && SubStr(trigger, 1, 1) = ":")
+            return symbol SubStr(trigger, 2)
+        return trigger
+    }
+
     static Fire(thisHotkey) {
-        trigger := RegExReplace(thisHotkey, "^:[^:]*:")
+        active := RegExReplace(thisHotkey, "^:[^:]*:")
+        trigger := this.ByActive.Has(active) ? this.ByActive[active] : active
         if !this.Rules.Has(trigger)
             return
         rule := this.Rules[trigger]
@@ -335,9 +369,11 @@ class SharedHotstrings {
     ; [Category, Trigger, Description] rows for the shortcuts reference.
     static CatalogRows() {
         sorted := Map()  ; a Map enumerates in key order, so this groups by category
+        symbol := this.TriggerSymbol()
         for trigger, rule in this.Rules {
             category := rule.Get("category", "") != "" ? rule["category"] : "Other"
-            sorted[category "`t" trigger] := [category, trigger, rule.Get("description", "")]
+            shown := this.ForWindows(trigger, symbol)
+            sorted[category "`t" shown] := [category, shown, rule.Get("description", "")]
         }
         rows := []
         for _, row in sorted

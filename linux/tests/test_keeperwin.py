@@ -1,6 +1,7 @@
 import os
 import tempfile
 import threading
+import types
 from multiprocessing import AuthenticationError
 from unittest import mock
 
@@ -17,6 +18,28 @@ class _Config:
 
     def get_int(self, section, key, default=0):
         return default
+
+
+def test_the_character_delay_is_clamped_and_only_written_when_it_changes():
+    saved: dict[str, str] = {}
+
+    class Config:
+        def get_int(self, section, key, default=0):
+            return int(saved.get(key, default))
+
+        def set_value(self, section, key, value):
+            saved[key] = str(value)
+
+    service = KeeperService.__new__(KeeperService)
+    service._config = Config()
+    assert service.ui_key_delay_ms() == 35 and service._key_delay_s() == 0.035
+    assert service.ui_set_key_delay_ms(50) == 50 and saved["key_delay_ms"] == "50"
+    assert service._key_delay_s() == 0.05
+    assert service.ui_set_key_delay_ms(50) == 50 and saved == {"key_delay_ms": "50"}
+    assert service.ui_set_key_delay_ms(-5) == 0
+    assert service.ui_set_key_delay_ms(9000) == 70
+    assert service.ui_set_key_delay_ms("fast") == 70  # not a number, so the saved value stays
+    assert saved["key_delay_ms"] == "70"
 
 
 def _server(dispatch, key=b"k" * 32):
@@ -104,6 +127,19 @@ class _Handler:
 
     def __init__(self):
         self.windows = _Windows()
+
+
+def test_the_search_hotkey_opens_search_while_another_action_holds_the_lock():
+    service = KeeperService(_Config())
+    shown = []
+    handler = _Handler()
+    handler.keeper_ui = types.SimpleNamespace(running=True, toggle_search=lambda: shown.append("search"))
+    assert service._busy.acquire(blocking=False)
+    try:
+        service.search_and_fill(handler)
+    finally:
+        service._busy.release()
+    assert shown == ["search"]
 
 
 def test_the_app_behind_the_panel_is_the_fill_target_and_focus_returns_to_it():
@@ -215,6 +251,50 @@ def test_paste_types_the_clipboard_unless_use_box_is_checked():
         assert typed[-1] == ["from the box"] and shown == []
     finally:
         NotifyHooks.notify = None
+
+
+def test_search_does_not_start_a_refresh_when_the_catalog_is_already_loaded():
+    from workshortcuts.keeperfill import SearchDoc
+
+    service = KeeperService(_Config())
+    service._search_docs = [SearchDoc("u", "Zoom", "zoom ada", "Contoso", "ada")]
+    service._index = []
+    service._index_at = 0.0  # old enough that a refresh would otherwise start
+    service.refresh_index = mock.Mock(side_effect=AssertionError("search started a refresh"))
+    hits = service._search("zoom")
+    assert [hit.title for hit in hits] == ["Zoom"]
+    service.refresh_index.assert_not_called()
+
+
+def test_the_sync_notice_shows_while_the_live_vault_is_still_downloading():
+    service = KeeperService(_Config())
+    service._search_docs = [object()]  # last run's list is not the live vault
+    service._refreshing = True
+    assert service.ui_syncing() is True
+    service._session_ready = True
+    assert service.ui_syncing() is False
+
+
+def test_an_idle_sync_waits_for_an_old_catalog_and_a_free_session():
+    import time
+
+    service = KeeperService(_Config())
+    synced = []
+    service._vault = lambda: mock.Mock(sync=lambda: synced.append("sync"))
+    service.refresh_index = lambda: synced.append("refresh")
+    service._sync_if_due()
+    assert synced == []  # nothing has been catalogued yet
+    service._index = []
+    service._index_at = time.monotonic()
+    service._sync_if_due()
+    assert synced == []  # the catalog is still inside the quiet period
+    service._index_at = 0.0
+    service._worker.busy = lambda: True
+    service._sync_if_due()
+    assert synced == []  # someone is opening a record
+    service._worker.busy = lambda: False
+    service._sync_if_due()
+    assert synced == ["sync", "refresh"]
 
 
 def test_the_website_address_is_typed_without_a_notification():

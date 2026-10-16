@@ -197,6 +197,29 @@ def test_search_rows_carry_the_login_of_new_and_old_style_records_without_the_pa
     assert "pw-1" not in str(new) and "pw-2" not in str(old)
 
 
+def test_custom_and_legacy_extra_totp_are_the_token():
+    custom = parse_record(
+        {
+            "title": "M365",
+            "fields": [{"type": "login", "value": ["rrcadmin"]}],
+            "custom": [{"type": "oneTimeCode", "label": "", "value": ["otpauth://totp/M365?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]}],
+        }
+    )
+    assert custom.totp.startswith("otpauth://totp/M365")
+    extra = parse_record(
+        {
+            "title": "Old",
+            "login": "ann",
+            "extra": {"fields": [{"field_type": "totp", "field_title": "Two-Factor Code", "data": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}]},
+        }
+    )
+    assert extra.totp == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    named = parse_record({"title": "Named", "custom": [{"type": "text", "label": "MFA", "value": ["GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]}]})
+    assert named.totp.startswith("GEZDGNBVGY")
+    not_a_token = parse_record({"title": "Phone", "custom": [{"type": "text", "label": "MFA", "value": ["555-0100"]}]})
+    assert not_a_token.totp == ""
+
+
 def test_rfc6238_sha1_vector():
     secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     assert totp_code(secret, now=59, digits=8, period=30) == "94287082"

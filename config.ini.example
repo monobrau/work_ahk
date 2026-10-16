@@ -45,7 +45,8 @@ cli=keeper
 python=pyw -3
 ; How long to remember which records match window titles, in seconds.
 index_ttl=300
-; Pause between keystrokes, in milliseconds. ScreenConnect drops keys if this is too small.
+; Pause between keystrokes, in milliseconds (0 to 70). ScreenConnect drops keys if this is too small.
+; The Character delay slider on the Keeper Fill panel edits this.
 key_delay_ms=35
 ; Extra pause after Tab or Enter so the remote Windows field can take focus.
 field_gap_ms=250
@@ -58,6 +59,12 @@ panel_idle_minutes=5
 email=
 ; Open the setup window at startup until setup is done (1 = on, 0 = off).
 setup_prompt=1
+
+[Hotstrings]
+; Windows only. Hotstrings saved as :soc are typed with this character instead.
+; One character. : leaves them unchanged. @iso and ntpconfig are not changed.
+; Linux always uses the trigger as it is saved. The Config tab of the settings page edits this.
+trigger=:
 
 [Settings]
 ; Offline threshold in days

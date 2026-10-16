@@ -101,7 +101,11 @@ def health() -> dict[str, str]:
 @app.get("/api/config")
 def get_config() -> dict[str, Any]:
     _config.reload()
-    return {"path": str(CONFIG_PATH), "data": _config.as_dict()}
+    data = _config.as_dict()
+    hotstrings = data.setdefault("Hotstrings", {})
+    if not hotstrings.get("trigger"):
+        hotstrings["trigger"] = ":"  # Windows may replace a leading colon; the Config tab edits this
+    return {"path": str(CONFIG_PATH), "data": data}
 
 
 @app.put("/api/config")

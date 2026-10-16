@@ -150,6 +150,95 @@ def _field_value(fields: list, type_name: str) -> str:
     return ""
 
 
+_TOTP_TYPES = frozenset({"onetimecode", "otp", "totp"})
+_TOTP_LABELS = frozenset(
+    {
+        "totp",
+        "mfa",
+        "2fa",
+        "otp",
+        "tfa",
+        "one-time code",
+        "one time code",
+        "one-time password",
+        "two-factor code",
+        "two factor code",
+        "two-factor",
+        "authenticator",
+        "authenticator key",
+        "mfa token",
+        "mfa secret",
+    }
+)
+
+
+def _secret_text(value: object) -> str:
+    """A secret stored as a string, a one-item list, or a small object with a secret in it."""
+    if isinstance(value, list):
+        for item in value:
+            text = _secret_text(item)
+            if text:
+                return text
+        return ""
+    if isinstance(value, dict):
+        for key in ("secret", "uri", "otpauth", "data", "value", "token"):
+            if key in value:
+                text = _secret_text(value[key])
+                if text:
+                    return text
+        return ""
+    return _scalar(value)
+
+
+def _looks_like_totp(value: str) -> bool:
+    text = value.strip()
+    if text.lower().startswith("otpauth://"):
+        return True
+    cleaned = re.sub(r"[\s-]+", "", text)
+    return len(cleaned) >= 16 and bool(re.fullmatch(r"[A-Za-z2-7=]+", cleaned))
+
+
+def _typed_totp(fields: list) -> str:
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        kind = str(field.get("type") or field.get("field_type") or "").casefold()
+        if kind not in _TOTP_TYPES:
+            continue
+        text = _secret_text(field.get("value") if "value" in field else field.get("data"))
+        if text:
+            return text
+    return ""
+
+
+def _labeled_totp(fields: list) -> str:
+    """A custom text field whose name is the token, when Keeper did not give it a TOTP type."""
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        label = str(field.get("label") or field.get("name") or field.get("field_title") or "")
+        if label.strip().casefold() not in _TOTP_LABELS:
+            continue
+        text = _secret_text(field.get("value") if "value" in field else field.get("data"))
+        if _looks_like_totp(text):
+            return text
+    return ""
+
+
+def _legacy_labeled_totp(legacy: object) -> str:
+    if not isinstance(legacy, dict):
+        return ""
+    return _labeled_totp([{"name": key, "value": value} for key, value in legacy.items()])
+
+
+def _extra_totp(extra: object) -> str:
+    """Older Keeper records keep the token in `extra`, not in the record fields."""
+    if not isinstance(extra, dict):
+        return ""
+    fields = [field for field in (extra.get("fields") or []) if isinstance(field, dict)]
+    return _typed_totp(fields) or _secret_text(extra.get("totp")) or _labeled_totp(fields)
+
+
 def iter_app_fillers(data: dict) -> list[AppFiller]:
     found: list[AppFiller] = []
     groups = list(data.get("fields") or []) + list(data.get("custom") or [])
@@ -295,9 +384,12 @@ def parse_record(data: dict) -> VaultRecord:
         password=_field_value(fields, "password") or _scalar(data.get("password")),
         url=_field_value(fields, "url") or _scalar(data.get("login_url")),
         totp=(
-            _field_value(fields, "oneTimeCode")
-            or _field_value(fields, "otp")
+            _typed_totp(fields)
+            or _typed_totp(custom)
+            or _extra_totp(data.get("extra"))
             or _scalar(data.get("totp"))
+            or _labeled_totp(fields + custom)
+            or _legacy_labeled_totp(data.get("custom_fields"))
         ),
         fields=labeled,
         fillers=iter_app_fillers(data),

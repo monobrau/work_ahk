@@ -86,22 +86,26 @@ def test_worker_rejects_odd_ids_before_running_anything():
     assert handle(object(), {"op": "get", "uid": "../etc/passwd"})["ok"] is False
 
 
-def test_a_record_id_starting_with_a_dash_is_fetched_not_read_as_an_option():
-    from unittest import mock
-
-    from keepercommander.commands import record
+def test_opening_a_record_reads_the_cache_including_an_id_that_starts_with_a_dash():
+    import types
 
     from workshortcuts.keeper_worker import handle
 
-    seen = {}
-
-    def execute(_self, _params, **kwargs):
-        seen["uid"] = kwargs.get("uid")
-        print("{}")
-
-    with mock.patch.object(record.RecordGetUidCommand, "execute", execute):
-        reply = handle(object(), {"op": "get", "uid": "-AbCdEfGhIjKlMnOpQrStUv"})
-    assert reply == {"ok": True, "json": "{}\n"} and seen["uid"] == "-AbCdEfGhIjKlMnOpQrStUv"
+    uid = "-AbCdEfGhIjKlMnOpQrStUv"
+    params = types.SimpleNamespace(
+        record_cache={
+            uid: {
+                "data_unencrypted": json.dumps(
+                    {"title": "Zoom", "fields": [{"type": "login", "value": ["ada"]}, {"type": "password", "value": ["pw"]}]}
+                )
+            }
+        }
+    )
+    reply = handle(params, {"op": "get", "uid": uid})
+    assert reply["ok"] is True
+    data = json.loads(reply["json"])
+    assert data["record_uid"] == uid and data["title"] == "Zoom"
+    assert handle(params, {"op": "get", "uid": "Abcdefghijklmnopqr1234"})["ok"] is False
 
 
 def test_expired_login_fails_fast_without_printing_the_sso_link():
@@ -220,6 +224,25 @@ def test_a_session_note_is_skipped_when_pythonw_has_no_console():
         _note("saved login abc was not accepted (EOFError)")
     finally:
         sys.stdout, sys.stderr = stdout, stderr
+
+
+def test_the_catalog_is_read_from_memory_and_only_a_sync_request_contacts_keeper():
+    import types
+    from unittest import mock
+
+    from workshortcuts.keeper_worker import handle
+
+    calls = []
+    package = types.ModuleType("keepercommander")
+    sync = types.ModuleType("keepercommander.sync_down")
+    sync.sync_down = lambda params: calls.append(params)
+    params = types.SimpleNamespace(record_cache={}, folder_cache={}, subfolder_record_cache={})
+    fakes = {"keepercommander": package, "keepercommander.sync_down": sync}
+    with mock.patch.dict(sys.modules, fakes):
+        catalog = handle(params, {"op": "index"})
+        assert catalog["ok"] is True and catalog["docs"] == [] and calls == []
+        assert handle(params, {"op": "sync"}) == {"ok": True}
+    assert calls == [params]
 
 
 def test_the_worker_gets_a_stderr_when_pythonw_has_none():

@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 
 _CHUNK = 6  # characters typed between focus checks
 MAX_PASTE_CHARS = 4000  # the most the paste feature types, from the box or the clipboard
+KEY_DELAY_DEFAULT_MS = 35  # pause between typed characters; ScreenConnect drops keys when this is too small
+KEY_DELAY_MAX_MS = 70
 _LOGIN_ALERT_QUIET_S = 300  # after an alert is dismissed, wait this long before offering again
 
 
@@ -50,6 +52,12 @@ class _FocusGuard:
         return bool(self._baseline) and (self._read() or None) != self._baseline
 
 
+def _clamp_key_delay(value: object, fallback: int = KEY_DELAY_DEFAULT_MS) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return fallback
+    return max(0, min(KEY_DELAY_MAX_MS, value))
+
+
 class KeeperService:
     def __init__(self, config: Any) -> None:
         self._config = config
@@ -60,6 +68,7 @@ class KeeperService:
         self._index_at = 0.0
         self._index_error_until = 0.0
         self._refreshing = False
+        self._session_ready = False  # search can use last time's list while this download is still running
         self._active: VaultRecord | None = None
         self._paste_text = ""  # the panel's paste box; memory only, kept across records
         self._paste_use_box = False  # unchecked: the paste hotkey types the clipboard instead
@@ -75,6 +84,8 @@ class KeeperService:
         self._touched = time.monotonic()
         self._idle_thread: threading.Thread | None = None
         self.on_forget: Callable[[], None] | None = None  # the window clears itself through this
+        # Sync while nobody is using the session. Searching used to start it, and the open then waited.
+        threading.Thread(target=self._watch_vault, name="keeper-sync", daemon=True).start()
 
     def stop(self) -> None:
         self._worker.stop()
@@ -211,6 +222,7 @@ class KeeperService:
                 with self._index_lock:
                     self._index_error_until = time.monotonic() + 30
                 return
+            self._session_ready = True  # the worker answered, so the vault download has finished
             with self._index_lock:
                 self._index = entries
                 self._search_docs = docs
@@ -219,6 +231,33 @@ class KeeperService:
             log.info("Keeper index has %d filler entries and %d records", len(entries), len(docs))
         finally:
             self._refreshing = False
+
+    def _watch_vault(self) -> None:
+        while True:
+            time.sleep(30)
+            try:
+                self._sync_if_due()
+            except Exception:
+                log.exception("Keeper vault sync failed")
+
+    def _sync_if_due(self) -> None:
+        """Sync only when the catalog is old and the session is free, then rebuild the catalog."""
+        ttl = float(self._config.get_int("Keeper", "index_ttl", 300))
+        with self._index_lock:
+            if self._index is None or self._refreshing or time.monotonic() < self._index_error_until:
+                return
+            if time.monotonic() - self._index_at < ttl:
+                return
+        if self._worker.busy():
+            return
+        try:
+            self._vault().sync()
+        except KeeperError as exc:
+            log.warning("Keeper vault sync skipped: %s", exc)
+            with self._index_lock:
+                self._index_error_until = time.monotonic() + 30
+            return
+        self.refresh_index()
 
     def _fillers(self) -> list[FillerEntry]:
         self.refresh_index()
@@ -253,6 +292,10 @@ class KeeperService:
             self._busy.release()
 
     def search_and_fill(self, handler: Any) -> None:
+        ui = self._ui(handler)
+        if ui is not None:
+            ui.toggle_search()  # K hides search or brings the same search back; a fill must not swallow it
+            return
         if not self._busy.acquire(blocking=False):
             return
         try:
@@ -346,8 +389,19 @@ class KeeperService:
                 return
             self._wait_clear(handler)
             time.sleep(0.2)
-            if self._emit_steps(handler, [Step("combo", "ctrl+alt+home")]):
-                _notify("Keeper", "Sent Ctrl+Alt+Del to the ScreenConnect session")
+            # One chord, not a typed secret. A focus change is what ScreenConnect does with this
+            # shortcut, so it must not be reported as "typing stopped" and skip the confirmation.
+            self._retarget(handler)
+            typer, owned, previous_delay = self._open_typer(handler)
+            try:
+                release = getattr(typer, "release_modifiers", None)
+                if callable(release):
+                    release()
+                typer.tap_combo(["ctrl", "alt", "home"])
+            finally:
+                self._close_typer(typer, owned, previous_delay)
+            log.info("Sent Ctrl+Alt+Del to the ScreenConnect session")
+            _notify("Keeper", "Sent Ctrl+Alt+Del to the ScreenConnect session")
         except Exception:
             log.exception("Sending Ctrl+Alt+Del failed")
             handler.dialogs.message("Keeper", "Could not send Ctrl+Alt+Del. See the daemon log.", "error")
@@ -372,10 +426,15 @@ class KeeperService:
         return self._search(term)
 
     def ui_syncing(self) -> bool:
-        return self._refreshing
+        """True while the live vault is still downloading. A later refresh stays quiet once that has finished."""
+        if not self._session_ready:
+            return self._refreshing
+        return False
 
     def ui_open(self, uid: str) -> VaultRecord:
+        started = time.monotonic()
         record = self._vault().get_record(uid)
+        log.info("Keeper record opened in %.1fs", time.monotonic() - started)
         self._active = record
         self._touch()
         return record
@@ -410,6 +469,17 @@ class KeeperService:
 
     def ui_set_paste_mode(self, use_box: bool) -> None:
         self._paste_use_box = use_box
+
+    def ui_key_delay_ms(self) -> int:
+        """The pause between typed characters, in milliseconds."""
+        return _clamp_key_delay(self._config.get_int("Keeper", "key_delay_ms", KEY_DELAY_DEFAULT_MS))
+
+    def ui_set_key_delay_ms(self, ms: object) -> int:
+        """Save a new pause. The next fill uses it, including after a restart."""
+        value = _clamp_key_delay(ms, fallback=self.ui_key_delay_ms())
+        if value != self.ui_key_delay_ms():
+            self._config.set_value("Keeper", "key_delay_ms", str(value))
+        return value
 
     def ui_touch(self) -> None:
         """The window is being used (an edit is open), so the idle clock restarts."""
@@ -634,7 +704,7 @@ class KeeperService:
             typer.delay_s = previous_delay
 
     def _key_delay_s(self) -> float:
-        return max(0, self._config.get_int("Keeper", "key_delay_ms", 35)) / 1000.0
+        return self.ui_key_delay_ms() / 1000.0
 
     def _field_gap_s(self) -> float:
         return max(0, self._config.get_int("Keeper", "field_gap_ms", 250)) / 1000.0
@@ -644,9 +714,7 @@ class KeeperService:
             alert_open, signing_in = self._login_busy, self._login_running
         with self._index_lock:
             cached = self._search_docs is not None
-        if cached:
-            self.refresh_index()  # search the saved copy now; the refresh replaces it when it finishes
-        else:
+        if not cached:
             self._fillers()
         with self._index_lock:
             docs = None if self._search_docs is None else list(self._search_docs)

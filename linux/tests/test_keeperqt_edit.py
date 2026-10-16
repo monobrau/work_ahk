@@ -240,25 +240,71 @@ class _Shown:
 def _app(panel_shown, search_shown):
     shown = []
     return types.SimpleNamespace(
-        panel=_Shown(panel_shown), search=_Shown(search_shown), show_panel=lambda: shown.append("panel")
+        panel=_Shown(panel_shown),
+        search=_Shown(search_shown),
+        show_panel=lambda: shown.append("panel"),
     ), shown
 
 
-def test_toggle_hides_whatever_keeper_window_is_showing():
+def test_toggle_hides_the_fill_panel_and_leaves_search_alone():
     if keeperqt is None:
         return
-    for panel_shown, search_shown in ((True, False), (False, True), (True, True)):
-        app, shown = _app(panel_shown, search_shown)
-        keeperqt.KeeperApp.toggle_panel(app)
-        assert not app.panel.shown and not app.search.shown and shown == []
+    app, shown = _app(True, True)
+    keeperqt.KeeperApp.toggle_panel(app)
+    assert not app.panel.shown and app.search.shown and shown == []
 
 
-def test_toggle_brings_the_panel_back_when_everything_is_hidden():
+def test_toggle_brings_the_fill_panel_back_when_it_is_hidden():
     if keeperqt is None:
         return
     app, shown = _app(False, False)
     keeperqt.KeeperApp.toggle_panel(app)
     assert shown == ["panel"]
+
+
+def test_k_hides_search_when_it_is_already_open():
+    if keeperqt is None:
+        return
+    app, shown = _app(False, True)
+    keeperqt.KeeperApp.toggle_search(app)
+    assert not app.search.shown and shown == []
+
+
+def test_k_brings_search_back_and_leaves_the_fill_panel_open():
+    if keeperqt is None:
+        return
+    app, shown = _app(True, False)
+    app.search.present = lambda: shown.append("present")
+    app.show_search = lambda: keeperqt.KeeperApp.show_search(app)
+    keeperqt.KeeperApp.toggle_search(app)
+    assert app.panel.shown and shown == ["present"]
+
+
+def test_search_opens_without_closing_the_fill_panel():
+    if keeperqt is None:
+        return
+    app, shown = _app(True, False)
+    app.search.present = lambda: shown.append("present")
+    keeperqt.KeeperApp.show_search(app)
+    assert app.panel.shown and shown == ["present"]
+
+
+def test_the_character_delay_slider_and_number_stay_together_and_save():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.show()
+    assert bridge.ops("key_delay") == [("key_delay", {})]
+    bridge.answer("key_delay", {"ok": True, "ms": 60})
+    assert (panel._delay_slider.value(), panel._delay_box.value()) == (60, 60)
+    panel._delay_box.setValue(40)
+    panel._delay_box.editingFinished.emit()
+    assert bridge.ops("key_delay")[-1] == ("key_delay", {"ms": 40})
+    panel._delay_slider.setValue(15)
+    panel._delay_slider.sliderReleased.emit()
+    assert panel._delay_box.value() == 15
+    assert bridge.ops("key_delay")[-1] == ("key_delay", {"ms": 15})
+    panel.hide()
 
 
 def test_the_paste_box_stays_across_records_and_fills_with_its_own_button():
@@ -292,7 +338,10 @@ def test_the_search_window_shares_the_paste_box_and_fills_it():
     assert bridge.ops("paste_text") == [("paste_text", {"text": "ipconfig /all"})]
     keeper.panel._paste.textEdited.emit("whoami")
     assert keeper.search.paste.text() == "whoami"
-    keeper.search.present()  # a new search starts empty, the paste box does not
+    keeper.search._input.setText("contoso firewall")
+    keeper.search.present()  # the query stays; the paste box does too
+    assert keeper.search._input.text() == "contoso firewall"
+    assert keeper.search._input.selectedText() == "contoso firewall"
     assert keeper.search.paste.text() == "whoami"
     keeper.search._fill_paste()
     assert bridge.ops("fill")[-1] == ("fill", {"which": "paste"})

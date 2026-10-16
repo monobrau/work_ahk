@@ -30,7 +30,9 @@ from PySide6.QtGui import (
     QGuiApplication,
     QIcon,
     QInputMethodEvent,
+    QPainter,
     QPalette,
+    QPixmap,
     QTextCharFormat,
 )
 from PySide6.QtWidgets import (
@@ -45,6 +47,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSlider,
+    QSpinBox,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -56,13 +60,32 @@ from PySide6.QtWidgets import (
 from . import updatecheck
 
 ICON = Path(__file__).resolve().parent.parent / "data" / "icons" / "keeper-fill.svg"
+
+
+def _tray_icon() -> QIcon:
+    """Windows drops a tray icon whose bitmap has no size or a scaled device ratio."""
+    icon = QIcon(str(ICON))
+    if sys.platform != "win32":
+        return icon
+    fixed = QIcon()
+    for size in (16, 24, 32, 48):
+        source = icon.pixmap(size, size)
+        if source.isNull():
+            continue
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.drawPixmap(pixmap.rect(), source)
+        painter.end()
+        fixed.addPixmap(pixmap)
+    return fixed if not fixed.isNull() else icon
 SETTINGS_URL = "http://127.0.0.1:17865/"
 SERVICE_UNIT = "workshortcuts.service"
 UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not compete with start-up
 UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 # Space, not V: on Linux the daemon cannot swallow the key, so V would also paste in the app behind.
 PASTE_KEY = "Space"
-HOTKEY_HINT = f"Ctrl+Alt+Shift +  L login  P password  T token  W website  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
+HOTKEY_HINT = f"Ctrl+Alt+Shift +  K search  L login  P password  T token  W website  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
 _EDIT_FIELD_NAMES = {
     "title": "title",
     "notes": "notes",
@@ -347,6 +370,7 @@ class SearchWindow(QWidget):
         self._list = QListWidget()
         self._list.setItemDelegate(_HitDelegate(self._list))
         self._status = QLabel("")
+        self._opening = False
         self._syncing = QLabel("⟳ Syncing vault…")
         self._syncing.setToolTip("Getting the latest records from Keeper. Results may be missing recent changes until it finishes.")
         self._syncing.setStyleSheet("color: palette(link);")
@@ -403,10 +427,16 @@ class SearchWindow(QWidget):
             return
         super().keyPressEvent(event)
 
+    def _select_query(self) -> None:
+        """The search box gets the keyboard with its text selected, so the next character replaces it."""
+        self._input.setFocus()
+        self._input.selectAll()
+
+    def _query_is_selected(self) -> bool:
+        text = self._input.text()
+        return not text or self._input.selectedText() == text
+
     def present(self) -> None:
-        self._input.clear()
-        self._list.clear()
-        self._status.setText("")
         # Hyprland places the window itself. Qt's screen geometry is the XWayland layout, which
         # disagrees with Hyprland when a monitor is rotated, and that puts the window offscreen.
         if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -414,7 +444,7 @@ class SearchWindow(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
-        self._input.setFocus()
+        self._select_query()
         if sys.platform == "win32" and QGuiApplication.platformName() == "windows":
             self._grab_focus_windows(0)  # a background process is not allowed to take the keyboard on the first ask
         elif QGuiApplication.platformName() == "xcb" or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -428,7 +458,7 @@ class SearchWindow(QWidget):
         """Keep asking until the search box has the keyboard. Stop if it was closed or the user moved on."""
         if not self.isVisible() or attempt > 8:
             return
-        if self.isActiveWindow() and self._input.hasFocus():
+        if self.isActiveWindow() and self._input.hasFocus() and self._query_is_selected():
             return
         focused = QApplication.focusWidget()
         if attempt and focused not in (None, self._input) and self.isAncestorOf(focused):
@@ -436,7 +466,7 @@ class SearchWindow(QWidget):
         _win_set_foreground(int(self.winId()))
         self.raise_()
         self.activateWindow()
-        self._input.setFocus()
+        self._select_query()
         QTimer.singleShot(60, lambda: self._grab_focus_windows(attempt + 1))
 
     def _place_hyprland(self, attempt: int) -> None:
@@ -452,7 +482,7 @@ class SearchWindow(QWidget):
     def _grab_focus(self, attempt: int) -> None:
         """KWin keeps focus on the app the hotkey was pressed in unless asked the way a pager asks.
         Hyprland may not have mapped the window yet at the first ask, so keep asking until it is active."""
-        if attempt and (not self.isVisible() or self.isActiveWindow()):
+        if attempt and (not self.isVisible() or (self.isActiveWindow() and self._query_is_selected())):
             return
         if attempt > 5:
             return
@@ -467,6 +497,7 @@ class SearchWindow(QWidget):
                 _command('eval hl.dispatch(hl.dsp.focus({ window = "title:^Keeper Fill — search$" }))')
             except OSError:
                 pass
+        self._select_query()
         QTimer.singleShot(50 if attempt == 0 else 150, lambda: self._grab_focus(attempt + 1))
 
     def hideEvent(self, event) -> None:  # noqa: N802
@@ -474,7 +505,13 @@ class SearchWindow(QWidget):
         super().hideEvent(event)
 
     def _check_sync(self) -> None:
-        self._bridge.request("status", lambda reply: self._syncing.setVisible(bool(reply.get("syncing"))))
+        def done(reply: dict[str, Any]) -> None:
+            syncing = bool(reply.get("syncing"))
+            self._syncing.setVisible(syncing)
+            if syncing and getattr(self, "_opening", False):
+                self._status.setText("Loading the vault. This record opens when that finishes.")
+
+        self._bridge.request("status", done)
 
     def _new_record(self) -> None:
         self.hide()
@@ -530,8 +567,10 @@ class SearchWindow(QWidget):
             return
         uid, _title = self._hits[row]
         self._status.setText("Opening…")
+        self._opening = True
 
         def done(reply: dict[str, Any]) -> None:
+            self._opening = False
             if not reply.get("ok"):
                 self._status.setText(str(reply.get("error") or "Could not open the record"))
                 return
@@ -557,6 +596,10 @@ class PanelWindow(QWidget):
         self._fill_buttons: list[QPushButton] = []
         self._show_button: QPushButton | None = None
         self._typing_paste = False
+        self._focus_target: QWidget | None = None
+        self._delay_asked = False
+        self._delay_touched = False
+        self._delay_sent: int | None = None
         self.setWindowTitle("Keeper Fill")
         self.setWindowIcon(QIcon(str(ICON)))
         self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
@@ -640,6 +683,30 @@ class PanelWindow(QWidget):
         paste_row.addWidget(paste_fill)
         layout.addLayout(paste_row)
 
+        delay_row = QHBoxLayout()
+        delay_name = QLabel("Character delay")
+        delay_name.setMinimumWidth(110)
+        self._delay_slider = QSlider(Qt.Orientation.Horizontal)
+        self._delay_slider.setRange(0, 70)
+        self._delay_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._delay_slider.setToolTip("Pause between typed characters. Drag right if a remote session drops keys")
+        self._delay_box = QSpinBox()
+        self._delay_box.setRange(0, 70)
+        self._delay_box.setSuffix(" ms")
+        self._delay_box.setValue(35)
+        self._delay_slider.setValue(35)
+        self._delay_box.setFixedWidth(84)
+        self._delay_box.setToolTip("Type a number of milliseconds, from 0 to 70. Saved in config.ini and used for every fill")
+        self._delay_box.installEventFilter(self)
+        self._delay_slider.valueChanged.connect(self._delay_box.setValue)
+        self._delay_box.valueChanged.connect(self._delay_slider.setValue)
+        self._delay_slider.sliderReleased.connect(self._save_delay)
+        self._delay_box.editingFinished.connect(self._save_delay)
+        delay_row.addWidget(delay_name)
+        delay_row.addWidget(self._delay_slider, 1)
+        delay_row.addWidget(self._delay_box)
+        layout.addLayout(delay_row)
+
         layout.addWidget(QLabel("Notes"))
         self._notes = QPlainTextEdit()
         self._notes.setReadOnly(True)
@@ -708,7 +775,13 @@ class PanelWindow(QWidget):
         return entry
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
-        if obj is self._paste and event.type() == QEvent.MouseButtonPress and not self.editing and not self._typing_paste:
+        if (
+            obj in (self._paste, getattr(self, "_delay_box", None))
+            and event.type() == QEvent.MouseButtonPress
+            and not self.editing
+            and not self._typing_paste
+        ):
+            self._focus_target = obj if isinstance(obj, QWidget) else self._paste
             QTimer.singleShot(0, self._take_focus)  # not while Qt is still delivering this click
         return super().eventFilter(obj, event)
 
@@ -722,7 +795,10 @@ class PanelWindow(QWidget):
         self.show()  # changing the window flags hides it
         self.raise_()
         self.activateWindow()
-        self._paste.setFocus()
+        target = self._focus_target or self._paste
+        target.setFocus()
+        if target is self._delay_box:
+            target.selectAll()
 
     def _release_focus(self) -> None:
         if not self._typing_paste or self.editing:
@@ -730,6 +806,7 @@ class PanelWindow(QWidget):
         self._typing_paste = False
         visible = self.isVisible()
         self._paste.clearFocus()
+        self._delay_box.clearFocus()
         self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         if visible:
@@ -1013,8 +1090,33 @@ class PanelWindow(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         self._bridge.request("panel", visible=True)
+        if not self._delay_asked:
+            self._delay_asked = True
+            self._bridge.request("key_delay", self._apply_key_delay)
         self._tick.start()
         super().showEvent(event)
+
+    def _save_delay(self) -> None:
+        ms = self._delay_box.value()
+        if ms == self._delay_sent:
+            return
+        self._delay_touched = True
+        self._delay_sent = ms
+        self._bridge.request("key_delay", None, ms=ms)
+
+    def _apply_key_delay(self, reply: dict[str, Any]) -> None:
+        if self._delay_touched or not reply.get("ok"):
+            return
+        ms = reply.get("ms")
+        if isinstance(ms, bool) or not isinstance(ms, int):
+            return
+        self._delay_sent = ms
+        for widget in (self._delay_slider, self._delay_box):
+            widget.blockSignals(True)
+        self._delay_slider.setValue(ms)
+        self._delay_box.setValue(ms)
+        for widget in (self._delay_slider, self._delay_box):
+            widget.blockSignals(False)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._bridge.request("panel", visible=False)
@@ -1079,8 +1181,11 @@ class KeeperApp:
 
     def _make_tray(self) -> QSystemTrayIcon | None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
+            if sys.platform == "win32" and getattr(self, "_tray_wait", 0) <= 15:
+                self._tray_wait = getattr(self, "_tray_wait", 0) + 1
+                QTimer.singleShot(2000, self._retry_tray)
             return None
-        tray = QSystemTrayIcon(QIcon(str(ICON)))
+        tray = QSystemTrayIcon(_tray_icon())
         tray.setToolTip("Keeper Fill")
         menu = QMenu()
         menu.addAction("Search vault…", self.show_search)
@@ -1110,7 +1215,16 @@ class KeeperApp:
         tray.messageClicked.connect(self._notice_clicked)
         tray.show()
         self._menu = menu
+        if sys.platform == "win32":
+            for delay in (1000, 3000, 8000):  # a login start can show the icon before the taskbar is ready to keep it
+                QTimer.singleShot(delay, tray.show)
         return tray
+
+    def _retry_tray(self) -> None:
+        if self.tray is None:
+            self.tray = self._make_tray()
+        elif self.tray is not None:
+            self.tray.show()
 
     def _show_notice(self, title: str, body: str, token: Any) -> None:
         if self.tray is None:
@@ -1128,7 +1242,15 @@ class KeeperApp:
             self.show_panel()
 
     def show_search(self) -> None:
+        """Search opens over the fill panel. The panel stays until a result is chosen."""
         self.search.present()
+
+    def toggle_search(self) -> None:
+        """K hides the search window when it is open, and brings the same search back otherwise."""
+        if self.search.isVisible():
+            self.search.hide()
+            return
+        self.show_search()
 
     def show_panel(self) -> None:
         if self.panel.has_record:
@@ -1137,12 +1259,11 @@ class KeeperApp:
             self.show_search()
 
     def toggle_panel(self) -> None:
-        """Hide whichever Keeper window is showing, or bring the panel (or search) back."""
-        if self.panel.isVisible() or self.search.isVisible():
+        """Hide the fill panel, or bring it back. The open record stays."""
+        if self.panel.isVisible():
             self.panel.hide()
-            self.search.hide()
-        else:
-            self.show_panel()
+            return
+        self.show_panel()
 
     def show_record(self, record: dict[str, Any]) -> None:
         if self.panel.editing:
@@ -1358,6 +1479,8 @@ class KeeperApp:
         if cmd == "setup":
             self.open_setup()
         elif cmd == "search":
+            self.toggle_search()
+        elif cmd == "show_search":
             self.show_search()
         elif cmd == "record" and isinstance(payload.get("record"), dict):
             self.show_record(payload["record"])
@@ -1375,7 +1498,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Keeper Fill")
-    app.setWindowIcon(QIcon(str(ICON)))
+    app.setWindowIcon(_tray_icon())
     keeper = KeeperApp(app)  # noqa: F841 - keeps windows and the tray alive
     return app.exec()
 
