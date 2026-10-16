@@ -274,7 +274,6 @@ class KeeperService:
                     if not value:
                         handler.dialogs.message("Keeper", "The paste box on the fill panel is empty.", "warning")
                         return
-                    done = "Typed the paste box text"
                 else:
                     value = read_clipboard_text()
                     if not value:
@@ -285,7 +284,6 @@ class KeeperService:
                             "Keeper", f"The clipboard text is longer than {MAX_PASTE_CHARS} characters. Nothing was typed.", "warning"
                         )
                         return
-                    done = "Typed the clipboard text"
             else:
                 if record is None:
                     self._search_and_show(handler)
@@ -305,18 +303,19 @@ class KeeperService:
                         handler.dialogs.message("Keeper", "Could not generate a two-factor code.", "warning")
                         return
                     label = "two-factor code"
+                elif which == "url":
+                    value = record.url
+                    label = "website address"
                 else:
                     return
                 if not value:
                     handler.dialogs.message("Keeper", f"{record.title} has no {label}.", "warning")
                     return
-                done = f"Filled {label} for {record.title}"
             log.info("Keeper %s fill: typing %d character(s)", which, len(value))
             self._wait_clear(handler)
             time.sleep(0.2)
             if self._emit_steps(handler, [Step("text", value)]):
                 log.info("Keeper %s fill: typed", which)
-                _notify("Keeper", done)
             else:
                 log.info("Keeper %s fill: nothing was typed", which)
         except KeeperError as exc:

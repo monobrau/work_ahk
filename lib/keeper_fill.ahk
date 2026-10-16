@@ -7,7 +7,7 @@
 ;
 ; The hotkeys are in hotkeys.json (lib\hotkeys.ahk), not hardcoded here.
 ; Defaults: Ctrl+Alt+Shift+K search, M fill, L username, P password, T code,
-; Space paste, H hide, D Ctrl+Alt+Del.
+; W website address, Space paste, H hide, D Ctrl+Alt+Del.
 ;
 ; Needs Python 3 and: pip install keepercommander keepersdk PySide6
 ; The Keeper Fill Setup window (tray menu) installs these and signs in; it opens

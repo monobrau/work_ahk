@@ -62,7 +62,7 @@ UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not
 UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 # Space, not V: on Linux the daemon cannot swallow the key, so V would also paste in the app behind.
 PASTE_KEY = "Space"
-HOTKEY_HINT = f"Ctrl+Alt+Shift +  L login  P password  T token  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
+HOTKEY_HINT = f"Ctrl+Alt+Shift +  L login  P password  T token  W website  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
 _EDIT_FIELD_NAMES = {
     "title": "title",
     "notes": "notes",
@@ -612,6 +612,7 @@ class PanelWindow(QWidget):
         self._password.textChanged.connect(lambda _text: _color_characters(self._password))
         self._show_button.toggled.connect(lambda _checked: _color_characters(self._password))
         self._token = self._row(layout, "Two-factor code", "totp")
+        self._url = self._row(layout, "Website Address", "url")
         self._countdown = QLabel("")
         layout.addWidget(self._countdown)
 
@@ -756,6 +757,7 @@ class PanelWindow(QWidget):
         self._password.setText(str(record.get("password") or ""))
         self._notes.setPlainText(str(record.get("notes") or "No notes"))
         self._token.setText("—" if record.get("has_totp") else "No token on this record")
+        self._url.setText(str(record.get("url") or ""))
         self._countdown.setText("")
         self._refresh_token()
 
@@ -771,7 +773,7 @@ class PanelWindow(QWidget):
         self._history.clear()
         self._history.hide()
         self._history_button.setText("History")
-        for entry in (self._login, self._password, self._token):
+        for entry in (self._login, self._password, self._token, self._url):
             entry.clear()
         self._title.clear()
         self._revision_note.clear()

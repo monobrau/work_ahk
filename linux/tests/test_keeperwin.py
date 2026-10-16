@@ -8,7 +8,7 @@ from workshortcuts import keeperservice
 from workshortcuts.keeperservice import KeeperService, NotifyHooks
 from workshortcuts.keeperui import KeeperUI
 from workshortcuts.keeper_win import CommandServer, load_key, make_dispatch, send_command
-from workshortcuts.keeperfill import WindowInfo
+from workshortcuts.keeperfill import VaultRecord, WindowInfo
 
 
 class _Config:
@@ -68,7 +68,7 @@ def test_dispatch_runs_the_matching_action_and_rejects_anything_else():
 def test_every_hotkey_command_is_wired():
     keeper = mock.Mock()
     dispatch = make_dispatch(keeper, object())
-    for command in ("search", "open", "username", "password", "totp", "paste", "toggle", "ctrlaltdel"):
+    for command in ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel"):
         assert dispatch(command) == "ok"
 
 
@@ -184,7 +184,7 @@ def test_paste_box_text_is_typed_with_or_without_an_open_record():
             service.ui_set_paste(r"msiexec /i C:\Temp\agent.msi /qn")
             service.fill_field(handler, "paste")  # no record is open
         assert typed == [[r"msiexec /i C:\Temp\agent.msi /qn"]]
-        assert shown[-1] == "Typed the paste box text"
+        assert shown == []
     finally:
         NotifyHooks.notify = None
 
@@ -209,10 +209,33 @@ def test_paste_types_the_clipboard_unless_use_box_is_checked():
             assert typed == [] and "longer than" in handler.dialogs.message.call_args[0][1]
             with mock.patch("workshortcuts.keeperservice.read_clipboard_text", return_value="from the clipboard"):
                 service.fill_field(handler, "paste")
-            assert typed == [["from the clipboard"]] and shown[-1] == "Typed the clipboard text"
+            assert typed == [["from the clipboard"]] and shown == []
             service.ui_set_paste_mode(True)
             service.fill_field(handler, "paste")
-        assert typed[-1] == ["from the box"] and shown[-1] == "Typed the paste box text"
+        assert typed[-1] == ["from the box"] and shown == []
+    finally:
+        NotifyHooks.notify = None
+
+
+def test_the_website_address_is_typed_without_a_notification():
+    shown = []
+    NotifyHooks.notify = lambda title, body: shown.append(body)
+    try:
+        service = KeeperService(_Config())
+        handler = _Handler()
+        handler.dialogs = mock.Mock()
+        typed = []
+        service._wait_clear = lambda h: None
+        service._emit_steps = lambda h, steps: typed.append([step.text for step in steps]) or True
+        service._active = VaultRecord("u", "Zoom", "ada", "pw", "https://zoom.example", "", {}, [])
+        with mock.patch("workshortcuts.keeperservice.time.sleep"):
+            service.fill_field(handler, "url")
+        assert typed == [["https://zoom.example"]] and shown == []
+        service._active = VaultRecord("u", "Zoom", "ada", "pw", "", "", {}, [])
+        with mock.patch("workshortcuts.keeperservice.time.sleep"):
+            service.fill_field(handler, "url")
+        assert typed == [["https://zoom.example"]]
+        assert "website address" in handler.dialogs.message.call_args[0][1]
     finally:
         NotifyHooks.notify = None
 

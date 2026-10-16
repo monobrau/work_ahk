@@ -104,6 +104,7 @@ Sign-in details:
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
+| `Ctrl+Alt+Shift+W` | Type the website address |
 | `Ctrl+Alt+Shift+Space` | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start), type the paste box text instead (kept across records until Keeper Fill restarts, never saved; Qt window only). Up to 4000 characters |
 | `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays (Qt window only) |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (Windows: sent as ScreenConnect's `Ctrl+Alt+Home`; Linux: presses the Java viewer's own Ctrl+Alt+Del button, which needs a JDK) |

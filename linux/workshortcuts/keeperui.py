@@ -23,7 +23,7 @@ from .paths import LINUX_ROOT
 log = logging.getLogger(__name__)
 
 _MAX_HITS = 200
-_FILL_KINDS = {"username", "password", "totp", "paste"}
+_FILL_KINDS = {"username", "password", "totp", "url", "paste"}
 _MAX_PASTE = 4000
 _RESTARTS = 3  # crashes allowed within _RESTART_WINDOW_S before giving up
 _RESTART_WINDOW_S = 600

@@ -110,6 +110,7 @@ class SharedHotkeys {
             case "keeper_fill_username": KeeperFill.Command("username")
             case "keeper_fill_password": KeeperFill.Command("password")
             case "keeper_fill_totp": KeeperFill.Command("totp")
+            case "keeper_fill_url": KeeperFill.Command("url")
             case "keeper_fill_paste": KeeperFill.Command("paste")
             case "keeper_toggle_panel": KeeperFill.Command("toggle")
             case "keeper_ctrl_alt_del": KeeperFill.Command("ctrlaltdel")

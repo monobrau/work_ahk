@@ -145,6 +145,7 @@ A gold shield sits in the system tray. Click it to show the fill panel (or searc
 | `Ctrl+Alt+Shift+L` | Type the login |
 | `Ctrl+Alt+Shift+P` | Type the password |
 | `Ctrl+Alt+Shift+T` | Type the current two-factor code |
+| `Ctrl+Alt+Shift+W` | Type the website address |
 | `Ctrl+Alt+Shift+Space` | Type what is on the clipboard. With **Use box** ticked (in the panel or the search window; unticked at every start) it types the paste box text instead, up to 4000 characters |
 | `Ctrl+Alt+Shift+H` | Hide or show the panel; the open record stays |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session |

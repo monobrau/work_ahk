@@ -92,6 +92,13 @@
       "action": "keeper_fill_totp"
     },
     {
+      "id": "keeper_url",
+      "combo": "ctrl+alt+shift+w",
+      "enabled": true,
+      "description": "Keeper: type the website address for the active record",
+      "action": "keeper_fill_url"
+    },
+    {
       "id": "keeper_paste",
       "combo": "ctrl+alt+shift+space",
       "enabled": true,

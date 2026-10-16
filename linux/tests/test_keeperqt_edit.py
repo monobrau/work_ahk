@@ -273,6 +273,10 @@ def test_the_paste_box_stays_across_records_and_fills_with_its_own_button():
     panel._fill("paste")
     assert bridge.ops("fill")[-1] == ("fill", {"which": "paste"})
     assert f"{keeperqt.PASTE_KEY} paste" in keeperqt.HOTKEY_HINT and "D Ctrl+Alt+Del" in keeperqt.HOTKEY_HINT
+    panel.set_record({**RECORD, "url": "https://zoom.example"})
+    assert panel._url.text() == "https://zoom.example"
+    panel._fill("url")
+    assert bridge.ops("fill")[-1] == ("fill", {"which": "url"})
 
 
 def test_the_search_window_shares_the_paste_box_and_fills_it():
