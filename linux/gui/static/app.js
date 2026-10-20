@@ -236,6 +236,13 @@ function hsGroup(list, name, items, collapsed, searching) {
   list.appendChild(group);
 }
 
+function hotstringTriggerNote() {
+  const section = state.config.Hotstrings || {};
+  const symbol = String(section.trigger || ":").trim() || ":";
+  const now = symbol === ":" ? "" : ` Right now that character is “${symbol}”.`;
+  return `A trigger that starts with : is typed with that character, or with the one character set under Config → Hotstrings → trigger.${now} @iso and ntpconfig are not changed.`;
+}
+
 function renderHsList() {
   const list = $("hs-list");
   const terms = $("hs-search").value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -257,6 +264,9 @@ function renderHsList() {
     });
   const collapsed = collapsedGroups();
   list.innerHTML = "";
+  const note = el("p", "hint pad");
+  note.textContent = hotstringTriggerNote();
+  list.appendChild(note);
   if (state.selectedHs === null && !hsForm.hidden) {
     const draft = el("button", "item active draft", `<strong>${escapeHtml(F("trigger").value || ":")}</strong><em class="badge">new, unsaved</em>`);
     draft.type = "button";
@@ -265,6 +275,7 @@ function renderHsList() {
   [...groups.keys()]
     .sort((a, b) => (a === "Uncategorized") - (b === "Uncategorized") || a.localeCompare(b))
     .forEach((cat) => hsGroup(list, cat, groups.get(cat).map(hsItem), collapsed, searching));
+  let builtinShown = 0;
   if ($("hs-show-builtins").checked) {
     const builtins = (state.meta.builtins || [])
       .filter((b) => matches([b.trigger, b.description, b.file]))
@@ -276,9 +287,13 @@ function renderHsList() {
         btn.onclick = () => guardHs(() => openBuiltin(b));
         return btn;
       });
-    if (builtins.length) hsGroup(list, "AutoHotkey code (read-only)", builtins, collapsed, searching);
+    if (builtins.length) {
+      builtinShown = builtins.length;
+      hsGroup(list, "AutoHotkey code (read-only)", builtins, collapsed, searching);
+    }
   }
-  if (!list.children.length) list.appendChild(el("p", "hint pad", "Nothing matches."));
+  const drafting = state.selectedHs === null && !hsForm.hidden;
+  if (!shown && !builtinShown && !drafting) list.appendChild(el("p", "hint pad", "Nothing matches."));
   $("hs-count").textContent = `${state.hotstrings.length} hotstrings${searching ? `, ${shown} shown` : ""}`;
 }
 
@@ -1078,6 +1093,7 @@ async function loadConfig() {
     box.appendChild(grid);
     root.appendChild(box);
   });
+  renderHsList();
 }
 
 document.getElementById("cfg-reload").onclick = () => loadConfig().then(() => toast("Reloaded")).catch((e) => toast(e.message, true));
@@ -1091,6 +1107,8 @@ document.getElementById("cfg-save").onclick = async () => {
   });
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify({ data }) });
+    state.config = data;
+    renderHsList();
     toast("config.ini saved");
   } catch (err) {
     toast(err.message, true);

@@ -19,7 +19,7 @@ from .clipboard import read_text as read_clipboard_text
 from .config import Config
 from .dialogs import DialogBridge
 from .network import SessionKind, fetch_public_ip, open_path_with_fallback, open_url
-from .rulestore import RuleStore
+from .rulestore import RuleStore, active_trigger, trigger_symbol
 from .keeperservice import KeeperService
 from .template import TemplateEngine, tidy
 
@@ -360,7 +360,13 @@ class RuleHandler:
         for hk in self.store.enabled_hotkeys():
             lines.append(f"  {hk.get('combo')} — {hk.get('description', hk.get('id'))}")
         lines.append("")
-        lines.append("HOTSTRINGS (type the literal trigger, colon included where shown):")
+        symbol = trigger_symbol(self.config.get("Hotstrings", "trigger", ":"))
+        lines.append(
+            "A trigger that starts with : is typed with that character, or with the one character "
+            "set under Config → Hotstrings → trigger. @iso and ntpconfig are not changed."
+        )
+        lines.append("HOTSTRINGS (type the trigger as shown):")
         for hs in self.store.enabled_hotstrings():
-            lines.append(f"  {hs.get('trigger')} — {hs.get('description', hs.get('id'))}")
+            shown = active_trigger(str(hs.get("trigger") or ""), symbol)
+            lines.append(f"  {shown} — {hs.get('description', hs.get('id'))}")
         self.dialogs.message("Keyboard Shortcuts Reference", "\n".join(lines))

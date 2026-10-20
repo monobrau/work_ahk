@@ -92,7 +92,7 @@ If something does nothing, see [Troubleshooting](#troubleshooting).
 
 ### Hotstrings
 
-Type the trigger and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Triggers start with a colon, the same on both systems: type `:soc`, not `soc`. The exceptions are `@iso` and `ntpconfig`. On Windows, `[Hotstrings] trigger` in `config.ini` (the Config tab) can replace that leading colon with one other character; Linux keeps the saved trigger. Add, edit, or delete them in the settings web page (**Edit Hotstrings…** in the Windows tray menu, or http://127.0.0.1:17865/ on Linux). Each machine keeps its own copy (`%LOCALAPPDATA%\WorkShortcuts` on Windows, `~/.config/workshortcuts` on Linux), so edits never change the repo, and a saved edit takes effect within a couple of seconds. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
+Type the trigger and it expands. Windows and Linux share one list, defaulting to `linux/data/hotstrings.json` and `phrase_banks.json`. Triggers start with a colon, the same on both systems: type `:soc`, not `soc`. The exceptions are `@iso` and `ntpconfig`. `[Hotstrings] trigger` in `config.ini` (the Config tab) can replace that leading colon with one other character on either system. Add, edit, or delete them in the settings web page (**Edit Hotstrings…** in the Windows tray menu, or http://127.0.0.1:17865/ on Linux). Each machine keeps its own copy (`%LOCALAPPDATA%\WorkShortcuts` on Windows, `~/.config/workshortcuts` on Linux), so edits never change the repo, and a saved edit takes effect within a couple of seconds. `:mirror` and `:outlookmsg` drive other windows, so they stay as AutoHotkey code and show read-only in the editor.
 
 | Shortcut | Expands to |
 |----------|------------|
@@ -100,7 +100,7 @@ Type the trigger and it expands. Windows and Linux share one list, defaulting to
 | `:hi` / `:bye` | Time-appropriate greeting / sign-off (with a weekend wish on Fridays) |
 | `:sa` `:st` `:sf` | SOC authorized activity, true positive, and false positive responses |
 | `:dscan` | Form for CHKDSK, SFC, and DISM results; copies a formatted report to the clipboard |
-| `:hptpnote` `:cwcert` `:dellrem` `:sctempnote` `:scgponote` | Ticket notes: HP Touchpoint, ConnectWise revoked cert, and Dell SARemediation false positives; ScreenConnect temp cleanup and GPO finder runs |
+| `:hptpnote` `:cwcert` `:dellrem` `:delltech` `:sctempnote` `:scgponote` | Ticket notes: HP Touchpoint, ConnectWise revoked cert, Dell SARemediation, and Dell TechHub false positives; ScreenConnect temp cleanup and GPO finder runs |
 | `:hptpdel` `:sctempdel` `:scgporun` | Paste the matching cleanup or finder script into the ScreenConnect command console |
 | `:sched` | Scheduling request form (urgency, time, remote or onsite, engineers, participants, downtime) |
 | `:sfc` `:dism` `:chkscan` | System File Checker, DISM repair, and full disk check commands |

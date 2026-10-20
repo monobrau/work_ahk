@@ -56,6 +56,29 @@ def search_rows_from_cache(record_cache: dict, folders: dict[str, list[str]] | N
 FOLDER_SEP = " › "
 
 
+def client_folders(folder_cache: dict) -> list[dict[str, str]]:
+    """Top-level company folders. The vault root and folders inside a company are left out."""
+    root_uids = {
+        str(uid)
+        for uid, folder in folder_cache.items()
+        if getattr(folder, "type", None) == "/"
+    }
+    rows: list[dict[str, str]] = []
+    for uid, folder in folder_cache.items():
+        if getattr(folder, "type", None) not in ("shared_folder", "user_folder"):
+            continue
+        parent = str(getattr(folder, "parent_uid", None) or "")
+        if parent and parent not in root_uids:
+            continue
+        name = str(getattr(folder, "name", "") or "").strip()
+        folder_uid = str(getattr(folder, "uid", None) or uid or "").strip()
+        if not name or not folder_uid:
+            continue
+        rows.append({"uid": folder_uid, "name": name})
+    rows.sort(key=lambda row: row["name"].casefold())
+    return rows
+
+
 def folder_paths_by_record(folder_cache: dict, subfolder_record_cache: dict) -> dict[str, list[str]]:
     """Record uid -> folder paths such as "Client › Sub folder". The top level is the client."""
 

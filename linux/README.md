@@ -61,7 +61,7 @@ The daemon reads local USB keyboards with `evdev` and xrdp/X11 sessions with the
 
 ## Triggers
 
-Most hotstring triggers include a leading colon. The GUI's trigger field is exactly what you type. AutoHotkey on Windows uses the same hotstrings, so a trigger added here works there too.
+Most hotstring triggers include a leading colon. The GUI saves that colon; `[Hotstrings] trigger` in `config.ini` can replace it with one other character when you type, on Linux and on Windows. A trigger added here works on both. The same character is used for a local keyboard and for an X11 session.
 
 | Type | Expansion |
 |------|-----------|

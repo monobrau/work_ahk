@@ -13,6 +13,7 @@ except ImportError:  # the Qt window is optional; without PySide6 there is nothi
     keeperqt = None
 
 UID = "Abcdefghijklmnopqr1234"
+FOLDER = "ClientFolderUid00000001"
 SECRET = "JBSWY3DPEHPK3PXP"
 RECORD = {"uid": UID, "title": "Zoom", "login": "ada", "password": "pw", "notes": "n", "has_totp": True}
 
@@ -136,21 +137,44 @@ def test_cancel_discards_changes_after_confirming():
     panel.hide()
 
 
-def test_new_record_needs_a_title_and_is_sent_as_a_new_record():
+def test_new_record_needs_a_title_and_a_client_folder():
     if keeperqt is None:
         return
     panel, bridge = _panel()
     panel.begin_new()
-    assert panel.editing and panel._title_edit.text() == ""
+    assert panel.editing and panel._title_edit.text() == "" and not panel._folder_row.isHidden()
+    bridge.answer("folders", {"ok": True, "folders": [{"uid": FOLDER, "name": "Contoso"}]})
+    assert panel._folder.currentData() == FOLDER
     panel._login.setText("ada")
     panel._save_edit()
     assert bridge.ops("new") == [] and "needs a title" in panel._countdown.text()
     panel._title_edit.setText("Fresh")
     with _confirm(keeperqt.QMessageBox.Save):
         panel._save_edit()
-    assert bridge.ops("new") == [("new", {"changes": {"title": "Fresh", "login": "ada"}})]
+    assert bridge.ops("new") == [("new", {"changes": {"title": "Fresh", "login": "ada"}, "folder": FOLDER})]
     bridge.answer("new", {"ok": True, "record": {**RECORD, "title": "Fresh"}})
-    assert not panel.editing and panel._title.text() == "Fresh"
+    assert not panel.editing and panel._title.text() == "Fresh" and panel._folder_row.isHidden()
+    panel.hide()
+
+
+def test_a_new_record_is_not_saved_until_a_client_folder_is_chosen():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.begin_new()
+    panel._title_edit.setText("Fresh")
+    panel._save_edit()
+    assert bridge.ops("new") == [] and "client folder" in panel._countdown.text()
+    bridge.answer("folders", {"ok": True, "folders": [
+        {"uid": FOLDER, "name": "Contoso"},
+        {"uid": "OtherFolderUid000000002", "name": "Fabrikam"},
+    ]})
+    panel._save_edit()
+    assert bridge.ops("new") == [] and "client folder" in panel._countdown.text()
+    panel._folder.setCurrentIndex(1)
+    with _confirm(keeperqt.QMessageBox.Save):
+        panel._save_edit()
+    assert bridge.ops("new") == [("new", {"changes": {"title": "Fresh"}, "folder": FOLDER})]
     panel.hide()
 
 

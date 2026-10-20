@@ -61,9 +61,9 @@ email=
 setup_prompt=1
 
 [Hotstrings]
-; Windows only. Hotstrings saved as :soc are typed with this character instead.
+; Hotstrings saved as :soc are typed with this character instead, on Windows and Linux.
 ; One character. : leaves them unchanged. @iso and ntpconfig are not changed.
-; Linux always uses the trigger as it is saved. The Config tab of the settings page edits this.
+; The Config tab of the settings page edits this.
 trigger=:
 
 [Settings]

@@ -226,9 +226,11 @@ class KeeperVault:
             raise KeeperError("Refusing to edit a record with an unexpected id")
         self._edit_request("update", uid=uid, changes=_checked_changes(changes))
 
-    def add_record(self, changes: dict) -> str:
-        """Add a login record at the top level of the vault. Returns its uid."""
-        reply = self._edit_request("add", changes=_checked_changes(changes, creating=True))
+    def add_record(self, changes: dict, folder: str) -> str:
+        """Add a login record to a client folder. Returns its uid."""
+        if not _UID.fullmatch(folder):
+            raise KeeperError("Choose a client folder")
+        reply = self._edit_request("add", changes=_checked_changes(changes, creating=True), folder=folder)
         uid = str(reply.get("uid") or "")
         if not _UID.fullmatch(uid):
             raise KeeperError("Keeper did not say which record was added")

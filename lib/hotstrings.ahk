@@ -14,7 +14,7 @@
 ; {{random:bank}} {{config.Section.key}} {{input.field}} {{weekend_wish}}
 ; {{date}} {{iso_date}} {{offline_threshold}} {{clipboard}} {{urlencode:token}}
 ; Live AI (type "ai" with AI on) is Linux only; Windows types the fallback text.
-; [Hotstrings] trigger in config.ini can replace the leading colon on Windows.
+; [Hotstrings] trigger in config.ini can replace the leading colon. Linux does the same.
 ; Triggers that do not start with a colon, such as @iso, stay as written.
 ; =============================================================================
 
@@ -71,7 +71,7 @@ class SharedHotstrings {
             if (trigger != "")
                 wanted[trigger] := rule
         }
-        ; [Hotstrings] trigger replaces a leading : on Windows only. @iso and ntpconfig stay as written.
+        ; [Hotstrings] trigger replaces a leading :. Linux does the same. @iso and ntpconfig stay as written.
         symbol := this.TriggerSymbol()
         next := Map()
         rejected := []

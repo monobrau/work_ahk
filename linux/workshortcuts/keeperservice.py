@@ -502,8 +502,17 @@ class KeeperService:
         log.info("Keeper record edited (%s)", ", ".join(sorted(changes)))
         return self._reload(uid)
 
-    def ui_add(self, changes: dict) -> VaultRecord:
-        uid = self._vault().add_record(changes)
+    def ui_folders(self) -> list[dict[str, str]]:
+        """Client company folders a new record can be created in."""
+        self._touch()
+        if self._worker is None:
+            raise KeeperError("The Keeper session is not running")
+        reply = self._worker.request("folders", timeout=30)
+        rows = reply.get("folders")
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    def ui_add(self, changes: dict, folder: str) -> VaultRecord:
+        uid = self._vault().add_record(changes, folder)
         log.info("Keeper record added")
         return self._reload(uid)
 

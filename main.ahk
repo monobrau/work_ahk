@@ -191,6 +191,7 @@ ShowShortcutsReference(*) {
 
     helpGui := Gui("+Resize", "Work Shortcuts Reference")
     helpGui.SetFont("s10")
+    helpGui.Add("Text", "w700", "A trigger that starts with : is typed with that character, or with the one character set under Config → Hotstrings → trigger. @iso and ntpconfig are not changed.")
     helpGui.Add("Text", , "Filter:")
     searchEdit := helpGui.Add("Edit", "w640 vSearchFilter")
     lv := helpGui.Add("ListView", "w700 h480 vShortcutList", ["Category", "Shortcut", "Description"])
@@ -256,7 +257,7 @@ ResizeShortcutsGui(gui, searchEdit, lv, statusText, copyBtn, closeBtn) {
     if (w < 400 || h < 300)
         return
     searchEdit.Move(, , w - 70)
-    lv.Move(, , w - 20, h - 90)
+    lv.Move(, , w - 20, h - 130)
     statusText.Move(, h - 35, w - 200)
     copyBtn.Move(w - 180, h - 38)
     closeBtn.Move(w - 90, h - 38)

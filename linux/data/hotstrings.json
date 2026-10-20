@@ -493,6 +493,15 @@
       "template": "{{greeting}},\n\n{{random:dellrem_finding}} {{random:dellrem_detail}} {{random:dellrem_action}} {{random:sc_console_deploy}} {{random:soc_fp_reported}}\n\n{{random:signoff}}\n\n{{user_name}}"
     },
     {
+      "id": "delltech",
+      "trigger": ":delltech",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "Dell TechHub / SupportAssist cleanup note",
+      "template": "{{greeting}},\n\n{{random:delltech_finding}} {{random:delltech_detail}} {{random:delltech_action}} {{random:delltech_fleet}} {{random:sc_console_deploy}} {{random:soc_fp_reported}}\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
       "id": "hptpdel",
       "trigger": ":hptpdel",
       "enabled": true,

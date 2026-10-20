@@ -203,6 +203,8 @@ class KeeperUI:
                 return {"ok": True}
             if op == "edit":
                 return {"ok": True, "totp": self._service.ui_totp_secret(str(request.get("uid") or ""))}
+            if op == "folders":
+                return {"ok": True, "folders": self._service.ui_folders()}
             if op in ("save", "new"):
                 changes = request.get("changes")
                 if not isinstance(changes, dict):
@@ -210,7 +212,7 @@ class KeeperUI:
                 if op == "save":
                     record = self._service.ui_save(str(request.get("uid") or ""), changes)
                 else:
-                    record = self._service.ui_add(changes)
+                    record = self._service.ui_add(changes, str(request.get("folder") or ""))
                 return {"ok": True, "record": record_view(record)}
             if op == "touch":
                 self._service.ui_touch()

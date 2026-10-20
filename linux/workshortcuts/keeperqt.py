@@ -38,6 +38,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -590,6 +591,7 @@ class PanelWindow(QWidget):
         self.has_record = False
         self.editing = False
         self._creating = False
+        self._folder_load = 0
         self._record: dict[str, Any] = {}
         self._original: dict[str, str] = {}
         self._row_labels: dict[str, QLabel] = {}
@@ -713,6 +715,18 @@ class PanelWindow(QWidget):
         self._notes.setFocusPolicy(Qt.NoFocus)
         self._notes.setMinimumHeight(90)
         layout.addWidget(self._notes, 1)
+
+        self._folder_row = QWidget()
+        folder_row = QHBoxLayout(self._folder_row)
+        folder_row.setContentsMargins(0, 0, 0, 0)
+        folder_name = QLabel("Client folder")
+        folder_name.setMinimumWidth(110)
+        self._folder = QComboBox()
+        self._folder.setFocusPolicy(Qt.StrongFocus)
+        folder_row.addWidget(folder_name)
+        folder_row.addWidget(self._folder, 1)
+        self._folder_row.hide()
+        layout.addWidget(self._folder_row)
 
         self._edit_bar = QWidget()
         bar = QHBoxLayout(self._edit_bar)
@@ -874,11 +888,12 @@ class PanelWindow(QWidget):
         self._bridge.request("edit", done, uid=uid)
 
     def begin_new(self) -> None:
-        """Start an empty record to be added to the vault."""
+        """Start an empty record. It can only be saved into a client folder."""
         if self.editing:
             return
         self.set_record({})
         self._enter_edit("", creating=True)
+        self._load_client_folders()
 
     def _enter_edit(self, totp: str, creating: bool) -> None:
         self._typing_paste = False  # the edit holds focus now and gives it back when it ends
@@ -904,6 +919,7 @@ class PanelWindow(QWidget):
         self._notes.setPlainText(self._original["notes"])
         self._row_labels["totp"].setText("Two-factor secret")
         self._countdown.setText("New record" if creating else "Editing. Nothing is saved until you click Save to Keeper.")
+        self._folder_row.setVisible(creating)
         for entry in (self._login, self._password, self._token):
             entry.setReadOnly(False)
             entry.setFocusPolicy(Qt.StrongFocus)
@@ -945,6 +961,7 @@ class PanelWindow(QWidget):
             button.setEnabled(True)
         self._edit_bar.hide()
         self._edit_bar.setEnabled(True)
+        self._folder_row.hide()
         self.setWindowFlag(Qt.WindowDoesNotAcceptFocus, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.show()  # changing the window flags hides it
@@ -975,14 +992,20 @@ class PanelWindow(QWidget):
     def _save_edit(self) -> None:
         changes = self._changes()
         title = changes.get("title", self._original.get("title", ""))
-        if self._creating and not title:
-            self._countdown.setText("A new record needs a title")
-            return
+        folder = ""
+        if self._creating:
+            folder = str(self._folder.currentData() or "")
+            if not title:
+                self._countdown.setText("A new record needs a title")
+                return
+            if not folder:
+                self._countdown.setText("Choose a client folder")
+                return
         if not changes:
             self._countdown.setText("Nothing was changed")
             return
         if self._creating:
-            question = f"Add “{title}” to your Keeper vault?"
+            question = f"Add “{title}” to the {self._folder.currentText()} folder?"
         else:
             what = ", ".join(_EDIT_FIELD_NAMES[key] for key in changes)
             question = (
@@ -1007,9 +1030,36 @@ class PanelWindow(QWidget):
             self._countdown.setText("Saved to Keeper")
 
         if self._creating:
-            self._bridge.request("new", done, changes=changes)
+            self._bridge.request("new", done, changes=changes, folder=folder)
         else:
             self._bridge.request("save", done, uid=str(self._record.get("uid") or ""), changes=changes)
+
+    def _load_client_folders(self) -> None:
+        self._folder_load += 1
+        load = self._folder_load
+        self._folder.clear()
+        self._folder.addItem("Loading client folders…", "")
+        self._folder.setEnabled(False)
+
+        def done(reply: dict[str, Any]) -> None:
+            if load != self._folder_load or not self._creating:
+                return
+            self._folder.clear()
+            rows = [row for row in reply.get("folders", []) if isinstance(row, dict) and row.get("uid") and row.get("name")]
+            if not reply.get("ok") or not rows:
+                self._folder.addItem("No client folders", "")
+                self._countdown.setText(str(reply.get("error") or "No client folders to put this record in"))
+                return
+            if len(rows) != 1:
+                self._folder.addItem("Choose a client folder", "")
+            for row in rows:
+                self._folder.addItem(str(row["name"]), str(row["uid"]))
+            if len(rows) == 1:
+                self._folder.setCurrentIndex(0)
+            self._folder.setEnabled(True)
+            self.adjustSize()
+
+        self._bridge.request("folders", done)
 
     def _cancel_edit(self) -> None:
         if self._changes():

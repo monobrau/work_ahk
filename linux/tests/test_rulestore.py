@@ -2,8 +2,9 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from unittest import mock
 
-from workshortcuts.rulestore import RuleStore
+from workshortcuts.rulestore import RuleStore, active_trigger
 
 
 def _write(path: Path, data: dict) -> None:
@@ -86,6 +87,24 @@ def test_renaming_a_bank_updates_templates_ai_prompts_and_other_banks():
         assert store.get_hotstring("hi")["template"] == "{{random:hello}}!"
         assert store.get_hotstring("hi")["ai"]["user"] == "{{random:hello}}"
         assert store.phrase_banks == {"hello": ["Hello"], "both": ["{{random:hello}} there"]}
+
+
+def test_a_custom_trigger_character_replaces_only_a_leading_colon():
+    assert active_trigger(":soc", ";") == ";soc"
+    assert active_trigger("@iso", ";") == "@iso"
+    assert active_trigger("ntpconfig", ";") == "ntpconfig"
+    assert active_trigger(":soc", ":") == ":soc"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "a"}])
+        store = _store(root)
+        store.hotstrings = [
+            {"id": "hi", "trigger": ":hi", "enabled": True},
+            {"id": "iso", "trigger": "@iso", "enabled": True},
+            {"id": "again", "trigger": ":hi", "enabled": True},
+        ]
+        with mock.patch.object(store, "_trigger_symbol", return_value=";"):
+            assert store.trigger_map() == {";hi": "hi", "@iso": "iso"}
 
 
 def test_a_pull_that_changes_the_defaults_is_picked_up_by_the_poller():

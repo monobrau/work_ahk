@@ -308,6 +308,30 @@
       "I've cleaned up Dell SupportAssist Remediation / SARemediation backup components on this endpoint to reduce disk use and repeat false positives.",
       "I removed Dell SARemediation backup/remediation residuals from the host and will treat matching alerts as false positives going forward.",
       "I remediated the Dell SupportAssist Remediation backup data/components on this machine to clear the alert and prevent recurrence where possible."
+    ],
+    "delltech_finding": [
+      "This is a false positive for Dell TechHub. SentinelOne is flagging techhub.dll, which belongs to Dell's SupportAssist diagnostics stack, not to malware.",
+      "I've confirmed this detection is Dell TechHub (techhub.dll). It is a known SentinelOne false positive, not malicious activity.",
+      "This alert matches Dell TechHub and DTP, the diagnostics side of SupportAssist. We treat the techhub.dll hit as a false positive.",
+      "The activity flagged here is Dell TechHub. SentinelOne is alerting on techhub.dll from the SupportAssist diagnostics components, not an intrusion."
+    ],
+    "delltech_detail": [
+      "The detection is on techhub.dll. The associated programs are Dell TechHub, DTP, and SupportAssist.",
+      "techhub.dll is installed with Dell TechHub, DTP, and SupportAssist.",
+      "SentinelOne flagged techhub.dll, which belongs to Dell TechHub, DTP, and SupportAssist.",
+      "The file in the alert is techhub.dll, from the Dell TechHub, DTP, and SupportAssist programs."
+    ],
+    "delltech_action": [
+      "I removed techhub.dll and those associated programs from this endpoint.",
+      "techhub.dll and the associated TechHub, DTP, and SupportAssist programs were removed from this machine.",
+      "I removed the flagged DLL and the Dell TechHub, DTP, and SupportAssist programs that go with it.",
+      "techhub.dll, Dell TechHub, DTP, and SupportAssist have been removed from this host."
+    ],
+    "delltech_fleet": [
+      "I removed them from the other online workstations as well.",
+      "The same removal was done on every workstation that was online.",
+      "I also removed techhub.dll and those programs from the rest of the online workstations.",
+      "Every online workstation had techhub.dll and the associated programs removed."
     ]
   }
 }

@@ -10,12 +10,29 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .paths import DATA_DIR, HOTKEYS_PATH, HOTSTRINGS_PATH, PHRASE_BANKS_PATH
+from .paths import CONFIG_PATH, DATA_DIR, HOTKEYS_PATH, HOTSTRINGS_PATH, PHRASE_BANKS_PATH
 
 log = logging.getLogger(__name__)
 
 _FILES = (("hotstrings", "hotstrings.json"), ("hotkeys", "hotkeys.json"), ("banks", "phrase_banks.json"))
 _BANK_REF = re.compile(r"\{\{\s*random:\s*([^{}\s]+)\s*\}\}")
+
+
+def trigger_symbol(raw: str) -> str:
+    """The one character from [Hotstrings] trigger. Anything else stays a colon."""
+    symbol = (raw or ":").strip()
+    return symbol if len(symbol) == 1 else ":"
+
+
+def active_trigger(trigger: str, symbol: str) -> str:
+    """The saved trigger, with a leading colon swapped for [Hotstrings] trigger.
+
+    @iso and ntpconfig do not start with a colon, so they stay as written. The same swap is what
+    AutoHotkey does on Windows. Evdev and X11 both match the result.
+    """
+    if symbol != ":" and trigger.startswith(":"):
+        return symbol + trigger[1:]
+    return trigger
 
 
 def bank_references(text: str) -> list[str]:
@@ -63,6 +80,8 @@ class RuleStore:
         self.phrase_banks_path = phrase_banks_path or PHRASE_BANKS_PATH
         self.defaults_dir = defaults_dir
         self._watched = [self.hotstrings_path, self.hotkeys_path, self.phrase_banks_path]
+        if hotstrings_path is None:
+            self._watched.append(CONFIG_PATH)  # a new trigger character takes effect without restarting
         if defaults_dir is not None:
             self._watched += [defaults_dir / name for _, name in _FILES]
         self._lock = threading.RLock()
@@ -169,13 +188,36 @@ class RuleStore:
         with self._lock:
             return [r for r in self.hotkeys if r.get("enabled", True)]
 
+    def _trigger_symbol(self) -> str:
+        try:
+            from .config import Config
+
+            raw = Config().get("Hotstrings", "trigger", ":")
+        except OSError:
+            return ":"
+        return trigger_symbol(raw)
+
     def trigger_map(self) -> dict[str, str]:
-        """trigger text -> rule id for enabled hotstrings."""
-        return {
-            r["trigger"]: r["id"]
-            for r in self.enabled_hotstrings()
-            if r.get("trigger") and r.get("id")
-        }
+        """What you type -> rule id. A leading colon follows [Hotstrings] trigger."""
+        symbol = self._trigger_symbol()
+        mapped: dict[str, str] = {}
+        for rule in self.enabled_hotstrings():
+            stored = str(rule.get("trigger") or "")
+            rule_id = str(rule.get("id") or "")
+            if not stored or not rule_id:
+                continue
+            active = active_trigger(stored, symbol)
+            if active in mapped:
+                log.warning(
+                    "Hotstring %s not loaded: %r is the same as %s with trigger character %r",
+                    rule_id,
+                    active,
+                    mapped[active],
+                    symbol,
+                )
+                continue
+            mapped[active] = rule_id
+        return mapped
 
     def get_hotstring(self, rule_id: str) -> dict[str, Any] | None:
         with self._lock:

@@ -111,8 +111,39 @@ def test_legacy_records_are_edited_through_their_attributes():
 
 # --- the worker ---------------------------------------------------------------------------
 
+class _Folder:
+    def __init__(self, uid, name, kind="shared_folder", parent=None):
+        self.uid = uid
+        self.name = name
+        self.type = kind
+        self.parent_uid = parent
+
+
+FOLDER = "ClientFolderUid00000001"
+
+
 class _Params:
     record_cache = {UID: {}}
+    folder_cache = {FOLDER: _Folder(FOLDER, "Contoso")}
+
+
+def test_client_folders_are_the_top_level_company_folders():
+    from workshortcuts.keeper_index import client_folders
+
+    root = _Folder("", "My Vault", kind="/")
+    company = _Folder(FOLDER, "Contoso")
+    nested = _Folder("NestedFolderUid0000001", "Servers", parent=FOLDER)
+    personal = _Folder("PersonalFolderUid00001", "Notes", kind="user_folder")
+    rows = client_folders({
+        "": root,
+        FOLDER: company,
+        nested.uid: nested,
+        personal.uid: personal,
+    })
+    assert rows == [
+        {"uid": FOLDER, "name": "Contoso"},
+        {"uid": personal.uid, "name": "Notes"},
+    ]
 
 
 def test_worker_saves_checked_changes_and_does_not_restart_on_a_refusal():
@@ -128,12 +159,33 @@ def test_worker_saves_checked_changes_and_does_not_restart_on_a_refusal():
     assert reply["ok"] is False and "not in the vault" in reply["error"]
 
 
-def test_worker_adds_a_record_only_when_it_has_a_title():
+def test_worker_adds_a_record_only_into_a_client_folder_and_only_with_a_title():
     with mock.patch.object(keeper_worker, "_create", return_value=UID) as create:
-        assert keeper_worker.handle(_Params(), {"op": "add", "changes": {"title": "New", "login": "ada"}}) == {"ok": True, "uid": UID}
-        assert create.call_args.args[1] == {"title": "New", "login": "ada"}
-        reply = keeper_worker.handle(_Params(), {"op": "add", "changes": {"login": "ada"}})
+        reply = keeper_worker.handle(
+            _Params(), {"op": "add", "changes": {"title": "New", "login": "ada"}, "folder": FOLDER}
+        )
+        assert reply == {"ok": True, "uid": UID}
+        assert create.call_args.args[1:] == ({"title": "New", "login": "ada"}, FOLDER)
+        reply = keeper_worker.handle(_Params(), {"op": "add", "changes": {"title": "New"}})
+        assert reply["ok"] is False and "client folder" in reply["error"] and create.call_count == 1
+        reply = keeper_worker.handle(_Params(), {"op": "add", "changes": {"login": "ada"}, "folder": FOLDER})
     assert reply["ok"] is False and "needs a title" in reply["error"]
+
+
+def test_create_places_the_record_in_the_given_folder():
+    class _Record:
+        def __init__(self):
+            self.record_uid = UID
+            self.title = ""
+            self.notes = ""
+            self.fields = []
+
+    record = _Record()
+    with mock.patch("keepercommander.vault.KeeperRecord.create", return_value=record), \
+            mock.patch("keepercommander.record_management.add_record_to_folder") as add, \
+            mock.patch("keepercommander.sync_down.sync_down"):
+        assert keeper_worker._create(object(), {"title": "New"}, FOLDER) == UID
+    assert add.call_args.args[2] == FOLDER
 
 
 def test_worker_reports_a_keeper_refusal_without_restarting_but_restarts_on_other_failures():
@@ -175,7 +227,8 @@ def test_vault_checks_edits_before_asking_the_worker():
     except KeeperError:
         pass
     assert len(worker.requests) == 1
-    assert vault.add_record({"title": "New"}) == UID
+    assert vault.add_record({"title": "New"}, FOLDER) == UID
+    assert worker.requests[-1] == ("add", {"changes": {"title": "New"}, "folder": FOLDER})
 
 
 class _Config:
@@ -229,8 +282,8 @@ def test_saving_needs_that_record_to_be_the_open_one():
 
 def test_adding_opens_the_new_record_and_refreshes_search():
     service, vault = _service()
-    record = _quiet(service, lambda: service.ui_add({"title": "New"}))
-    vault.add_record.assert_called_once_with({"title": "New"})
+    record = _quiet(service, lambda: service.ui_add({"title": "New"}, FOLDER))
+    vault.add_record.assert_called_once_with({"title": "New"}, FOLDER)
     assert service._active is record and service._index_at == 0.0
 
 
@@ -257,8 +310,8 @@ class _UiService:
         self.calls.append(("save", uid, changes))
         return _record(changes.get("login", "ada"))
 
-    def ui_add(self, changes):
-        self.calls.append(("new", changes))
+    def ui_add(self, changes, folder):
+        self.calls.append(("new", changes, folder))
         if changes.get("title") == "boom":
             raise KeeperError("Keeper did not accept the change (No permission).")
         return _record()
