@@ -18,6 +18,7 @@ from workshortcuts import conflicts
 from workshortcuts.ahkbuiltins import builtin_hotstrings
 from workshortcuts.config import Config
 from workshortcuts.paths import CONFIG_PATH
+from workshortcuts.ahkimport import apply_import
 from workshortcuts.rulestore import RuleStore, bank_references, rule_texts
 from workshortcuts.template import TemplateEngine, tidy
 
@@ -93,6 +94,11 @@ class ApiKeyPayload(BaseModel):
     api_key: str = Field(default="", min_length=0)
 
 
+class ImportPayload(BaseModel):
+    text: str = ""
+    mode: str
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -112,6 +118,33 @@ def get_config() -> dict[str, Any]:
 def put_config(payload: ConfigPayload) -> dict[str, str]:
     _config.replace_all(payload.data)
     return {"status": "saved"}
+
+
+@app.post("/api/import")
+def import_ahk(payload: ImportPayload) -> dict[str, Any]:
+    """Paste an AutoHotkey script and add the new hotstrings, or replace a list the script contains."""
+    if payload.mode not in {"preview", "add", "replace"}:
+        raise HTTPException(400, "mode must be preview, add, or replace")
+    _store.reload()
+    try:
+        plan = apply_import(payload.text, _store.hotstrings, _store.hotkeys, payload.mode)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    report = conflicts.check_self_conflicts(plan["hotstrings"], plan["hotkeys"])
+    errors = [item for item in report if item["severity"] == "error"]
+    if errors and payload.mode != "preview":
+        raise HTTPException(400, detail={"errors": errors})
+    if payload.mode == "add" or payload.mode == "replace":
+        if plan["replaced_hotstrings"] or plan["added_hotstrings"]:
+            _store.save_hotstrings(plan["hotstrings"])
+        if plan["replaced_hotkeys"] or plan["added_hotkeys"]:
+            _store.save_hotkeys(plan["hotkeys"])
+    summary = {key: plan[key] for key in (
+        "symbol", "mode", "added_hotstrings", "added_hotkeys",
+        "replaced_hotstrings", "replaced_hotkeys", "skipped",
+    )}
+    summary["errors"] = errors
+    return summary
 
 
 @app.get("/api/hotstrings")

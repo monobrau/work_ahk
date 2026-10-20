@@ -114,7 +114,12 @@ class RuleHandler:
         self.injector.backspace(erase)
         # Wayland/Electron often apply deletes asynchronously; typing too soon
         # lets a late backspace eat the first character of the expansion.
-        time.sleep(max(0.08, 0.015 * erase + 0.04))
+        # A question box that opens first steals the last backspace instead, which
+        # leaves the first character of the trigger. For :sa that character is a colon.
+        settle = max(0.08, 0.015 * erase + 0.04)
+        if rule.get("prompt"):
+            settle = max(settle, 0.2)
+        time.sleep(settle)
 
         rtype = rule.get("type", "static")
         try:
@@ -160,6 +165,11 @@ class RuleHandler:
             self.session,
         )
         try:
+            if action == "paste_text":
+                text = str(rule.get("template") or "")
+                if text:
+                    self._inject_expansion(text)
+                return
             getattr(self, f"_hk_{action}")()
         except AttributeError:
             log.error("Unknown hotkey action: %s", action)

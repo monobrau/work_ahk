@@ -85,11 +85,13 @@ class SharedHotstrings {
         }
         for registered, stored in this.Registered
             if !next.Has(registered)
-                try Hotstring(":*:" registered, (hk) => SharedHotstrings.Fire(hk), "Off")
+                try Hotstring(":*B0:" registered, (hk) => SharedHotstrings.Fire(hk), "Off")
         kept := Map()
         active := Map()
         for registered, stored in next {
-            try Hotstring(":*:" registered, (hk) => SharedHotstrings.Fire(hk), "On")
+            ; B0: the * option would erase one character less than was typed and leave the
+            ; leading colon of :sa on screen. Fire() backspaces the whole abbreviation.
+            try Hotstring(":*B0:" registered, (hk) => SharedHotstrings.Fire(hk), "On")
             catch as err {
                 rejected.Push(registered " (" err.Message ")")
                 continue
@@ -124,6 +126,10 @@ class SharedHotstrings {
         if !this.Rules.Has(trigger)
             return
         rule := this.Rules[trigger]
+        ; Erase the whole abbreviation before a question box can take focus. With * and no B0,
+        ; AutoHotkey deletes one less character than was typed, so :sa keeps its colon.
+        Send("{Backspace " StrLen(active) "}")
+        Sleep(Max(80, 15 * StrLen(active) + 40))
         type := rule.Get("type", "static")
         try {
             if (type = "image") {

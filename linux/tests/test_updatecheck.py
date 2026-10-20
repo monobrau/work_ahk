@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -117,6 +118,175 @@ def test_an_unreachable_remote_is_an_error_message_not_a_crash():
             assert str(exc)
         else:
             raise AssertionError("expected an error")
+
+
+def _omarchy_checkout(root: Path, sha: str = "a" * 40) -> None:
+    git = root / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (git / "refs" / "heads" / "main").write_text(sha + "\n", encoding="utf-8")
+    (git / "config").write_text(
+        '[remote "origin"]\n'
+        "\turl = https://github.com/monobrau/work_ahk.git\n"
+        '[branch "main"]\n'
+        "\tremote = origin\n"
+        "\tmerge = refs/heads/main\n",
+        encoding="utf-8",
+    )
+
+
+def _omarchy(root: Path, gh):
+    return mock.patch.multiple(
+        updatecheck,
+        REPO_ROOT=root,
+        _on_omarchy=mock.Mock(return_value=True),
+        _gh_executable=mock.Mock(return_value="gh"),
+        _gh=gh,
+    )
+
+
+def test_omarchy_without_git_checks_and_fast_forwards_through_gh():
+    root = Path(tempfile.mkdtemp())
+    local = "a" * 40
+    _omarchy_checkout(root, local)
+    (root / "notes.txt").write_bytes(b"old\n")
+    blob = updatecheck._blob_sha(root / "notes.txt")
+    upstream = "b" * 40
+    calls: list[tuple] = []
+
+    def gh(*args, timeout=30, binary=False):
+        calls.append(args)
+        path = args[-1] if args[0] == "api" else ""
+        if args[:2] == ("repo", "sync"):
+            assert args[3] == "main"  # --branch main
+            (root / "notes.txt").write_bytes(b"new\n")
+            (root / ".git" / "refs" / "heads" / "main").write_text(upstream + "\n", encoding="utf-8")
+            return ""
+        if "/commits/" in path:
+            return json.dumps({"sha": upstream})
+        if "/compare/" in path:
+            return json.dumps({
+                "ahead_by": 1,
+                "behind_by": 0,
+                "commits": [{"commit": {"message": "Fix the thing\n\nmore"}}],
+                "files": [{"filename": "notes.txt"}],
+            })
+        if "/git/trees/" in path:
+            return json.dumps({"truncated": False, "tree": [{"path": "notes.txt", "type": "blob", "sha": blob}]})
+        raise AssertionError(args)
+
+    import json
+    with mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None), _omarchy(root, gh):
+        assert updatecheck.available() is True
+        status = updatecheck.check()
+        assert (status.behind, status.ahead, status.head, status.subjects) == (1, 0, upstream, ("Fix the thing",))
+        assert updatecheck.apply() == ["notes.txt"]
+    assert (root / "notes.txt").read_bytes() == b"new\n"
+    assert any(call[:2] == ("repo", "sync") for call in calls)
+    assert not any("tarball" in call[-1] for call in calls if call[0] == "api")
+
+
+def test_omarchy_uses_the_archive_when_gh_cannot_find_git_and_keeps_local_edits():
+    import io
+    import tarfile
+
+    root = Path(tempfile.mkdtemp())
+    local = "c" * 40
+    _omarchy_checkout(root, local)
+    (root / "notes.txt").write_bytes(b"old\n")
+    (root / "gone.txt").write_bytes(b"gone\n")
+    (root / "mine.txt").write_bytes(b"untracked\n")
+    notes_sha = updatecheck._blob_sha(root / "notes.txt")
+    gone_sha = updatecheck._blob_sha(root / "gone.txt")
+    upstream = "d" * 40
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, body in (("notes.txt", b"new\n"), ("added.txt", b"add\n")):
+            data = io.BytesIO(body)
+            info = tarfile.TarInfo(f"monobrau-work_ahk-{upstream}/{name}")
+            info.size = len(body)
+            tar.addfile(info, data)
+    archive = buf.getvalue()
+
+    def gh(*args, timeout=30, binary=False):
+        path = args[-1] if args[0] == "api" else ""
+        if args[:2] == ("repo", "sync"):
+            raise updatecheck.UpdateError("git: executable file not found in $PATH")
+        if "/commits/" in path:
+            return json.dumps({"sha": upstream})
+        if "/compare/" in path:
+            return json.dumps({
+                "ahead_by": 2,
+                "behind_by": 0,
+                "commits": [{"commit": {"message": "Add the other thing"}}, {"commit": {"message": "Fix the thing"}}],
+                "files": [{"filename": "notes.txt"}, {"filename": "added.txt"}, {"filename": "gone.txt"}],
+            })
+        if "/git/trees/" in path:
+            return json.dumps({"truncated": False, "tree": [
+                {"path": "notes.txt", "type": "blob", "sha": notes_sha},
+                {"path": "gone.txt", "type": "blob", "sha": gone_sha},
+            ]})
+        if "/tarball/" in path and binary:
+            return archive
+        raise AssertionError(args)
+
+    with mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None), _omarchy(root, gh):
+        assert updatecheck.apply() == ["notes.txt", "added.txt", "gone.txt"]
+    assert (root / "notes.txt").read_bytes() == b"new\n"
+    assert (root / "added.txt").read_bytes() == b"add\n"
+    assert not (root / "gone.txt").exists()
+    assert (root / "mine.txt").read_bytes() == b"untracked\n"
+    assert (root / ".git" / "refs" / "heads" / "main").read_text(encoding="utf-8").strip() == upstream
+
+    (root / "notes.txt").write_bytes(b"edited\n")
+    (root / ".git" / "refs" / "heads" / "main").write_text(local + "\n", encoding="utf-8")
+    with mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None), _omarchy(root, gh):
+        try:
+            updatecheck.apply()
+        except updatecheck.UpdateError as exc:
+            assert "notes.txt" in str(exc) and "Local changes" in str(exc)
+        else:
+            raise AssertionError("expected the edit to block the update")
+    assert (root / "notes.txt").read_bytes() == b"edited\n"
+
+
+def test_omarchy_does_not_sync_when_the_checkout_has_its_own_commits():
+    root = Path(tempfile.mkdtemp())
+    _omarchy_checkout(root, "e" * 40)
+
+    def gh(*args, timeout=30, binary=False):
+        path = args[-1]
+        if "/commits/" in path:
+            return '{"sha": "' + ("f" * 40) + '"}'
+        if "/compare/" in path:
+            return '{"ahead_by": 1, "behind_by": 1, "commits": [], "files": []}'
+        raise AssertionError(args)
+
+    with mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None), _omarchy(root, gh):
+        status = updatecheck.check()
+        assert (status.behind, status.ahead) == (1, 1)
+        try:
+            updatecheck.apply()
+        except updatecheck.UpdateError as exc:
+            assert str(exc).startswith("Could not update")
+        else:
+            raise AssertionError("expected a fast-forward refusal")
+
+
+def test_without_git_a_non_omarchy_machine_has_nothing_to_check():
+    root = Path(tempfile.mkdtemp())
+    _omarchy_checkout(root)
+    with mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None), mock.patch.object(updatecheck, "REPO_ROOT", root), mock.patch.object(updatecheck, "_on_omarchy", return_value=False):
+        assert updatecheck.available() is False
+
+
+def test_the_omarchy_mise_shim_counts_as_gh():
+    root = Path(tempfile.mkdtemp())
+    shim = root / ".local" / "share" / "mise" / "shims" / "gh"
+    shim.parent.mkdir(parents=True)
+    shim.write_text("", encoding="utf-8")
+    with mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None), mock.patch.object(updatecheck, "_on_omarchy", return_value=True), mock.patch.object(updatecheck.Path, "home", return_value=root):
+        assert updatecheck._gh_executable() == str(shim)
 
 
 def test_the_windows_quit_helper_stops_the_daemon_autohotkey_and_the_editor():

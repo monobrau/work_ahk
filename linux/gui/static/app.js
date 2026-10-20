@@ -236,11 +236,21 @@ function hsGroup(list, name, items, collapsed, searching) {
   list.appendChild(group);
 }
 
-function hotstringTriggerNote() {
+function triggerCharacter() {
   const section = state.config.Hotstrings || {};
-  const symbol = String(section.trigger || ":").trim() || ":";
+  const symbol = String(section.trigger || ":").trim();
+  return symbol.length === 1 ? symbol : ":";
+}
+
+function showTriggerCharacter() {
+  const input = $("hs-trigger-char");
+  if (input && document.activeElement !== input) input.value = triggerCharacter();
+}
+
+function hotstringTriggerNote() {
+  const symbol = triggerCharacter();
   const now = symbol === ":" ? "" : ` Right now that character is “${symbol}”.`;
-  return `A trigger that starts with : is typed with that character, or with the one character set under Config → Hotstrings → trigger.${now} @iso and ntpconfig are not changed.`;
+  return `A trigger that starts with : is typed with that character, or with the one character in Trigger character above.${now} @iso and ntpconfig are not changed.`;
 }
 
 function renderHsList() {
@@ -1074,7 +1084,10 @@ async function loadConfig() {
   document.getElementById("cfg-path").textContent = data.path || "";
   const root = document.getElementById("cfg-editor");
   root.innerHTML = "";
-  Object.entries(state.config).forEach(([section, values]) => {
+  showTriggerCharacter();
+  const sections = Object.entries(state.config);
+  sections.sort((a, b) => (b[0] === "Hotstrings") - (a[0] === "Hotstrings"));
+  sections.forEach(([section, values]) => {
     const box = document.createElement("div");
     box.className = "cfg-section";
     box.innerHTML = `<h3>${escapeHtml(section)}</h3>`;
@@ -1082,7 +1095,9 @@ async function loadConfig() {
     grid.className = "cfg-grid";
     Object.entries(values).forEach(([key, val]) => {
       const label = document.createElement("label");
-      label.textContent = key;
+      label.textContent = section === "Hotstrings" && key === "trigger"
+        ? "trigger — character typed instead of a leading :"
+        : key;
       const input = document.createElement("input");
       input.dataset.section = section;
       input.dataset.key = key;
@@ -1096,6 +1111,61 @@ async function loadConfig() {
   renderHsList();
 }
 
+function importReport(plan) {
+  const lines = [];
+  const symbol = plan.symbol && plan.symbol !== ":" ? ` The pasted script uses “${plan.symbol}” as its trigger character.` : "";
+  if (plan.replaced_hotstrings) lines.push(`Replaced the hotstring list with ${plan.added_hotstrings.length}.`);
+  else if (plan.added_hotstrings.length) lines.push(`Added ${plan.added_hotstrings.length} hotstring${plan.added_hotstrings.length === 1 ? "" : "s"}.`);
+  else lines.push("No hotstrings were added.");
+  if (plan.replaced_hotkeys) lines.push(`Replaced the hotkey list with ${plan.added_hotkeys.length}.`);
+  else if (plan.added_hotkeys.length) lines.push(`Added ${plan.added_hotkeys.length} hotkey${plan.added_hotkeys.length === 1 ? "" : "s"}.`);
+  if (symbol) lines.push(symbol.trim());
+  (plan.skipped || []).slice(0, 12).forEach((item) => {
+    lines.push(`Left out ${item.source || item.kind}: ${item.reason}.`);
+  });
+  const extra = (plan.skipped || []).length - 12;
+  if (extra > 0) lines.push(`And ${extra} more left out.`);
+  return lines.join("\n");
+}
+
+async function importAhk(mode) {
+  const text = $("hs-import-text").value;
+  if (!text.trim()) return toast("Paste a script first", true);
+  if (mode === "replace" && !confirm("Replace the saved hotstrings with the ones in this script? Hotkeys change only when the script itself has hotkeys.")) return;
+  const report = $("hs-import-report");
+  try {
+    const plan = await api("/api/import", { method: "POST", body: JSON.stringify({ text, mode }) });
+    report.hidden = false;
+    report.textContent = importReport(plan);
+    await Promise.all([loadHotstrings(), loadHotkeys(), loadIssues()]);
+    toast(plan.added_hotstrings.length || plan.added_hotkeys.length ? "Imported" : "Nothing new to add");
+  } catch (err) {
+    report.hidden = false;
+    report.textContent = err.message;
+    toast(err.message, true);
+  }
+}
+
+document.getElementById("hs-import-add").onclick = () => importAhk("add");
+document.getElementById("hs-import-replace").onclick = () => importAhk("replace");
+
+document.getElementById("hs-trigger-save").onclick = async () => {
+  const symbol = String($("hs-trigger-char").value || "").trim();
+  if (symbol.length !== 1) return toast("Enter one character", true);
+  try {
+    if (!state.config.Emails) {
+      const data = await api("/api/config");
+      state.config = data.data || {};
+    }
+    state.config.Hotstrings = { ...(state.config.Hotstrings || {}), trigger: symbol };
+    await api("/api/config", { method: "PUT", body: JSON.stringify({ data: state.config }) });
+    showTriggerCharacter();
+    renderHsList();
+    toast(`Hotstrings that start with : are typed with ${symbol}`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
 document.getElementById("cfg-reload").onclick = () => loadConfig().then(() => toast("Reloaded")).catch((e) => toast(e.message, true));
 document.getElementById("cfg-save").onclick = async () => {
   const data = {};

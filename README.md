@@ -169,7 +169,7 @@ When this folder is a git checkout whose branch has an upstream, Keeper Fill che
 
 - **Check for updates:** ticked by default and remembered. Untick it to stop the periodic checks.
 - **Check for updates now:** checks immediately and always answers.
-- **Update now (N new):** shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. It refuses while tracked files have local changes, or when your copy has commits the remote lacks.
+- **Update now (N new):** shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. On Omarchy, if `git` is not installed and `gh` is, it syncs that same fast-forward through the GitHub CLI instead. It refuses while tracked files have local changes, or when your copy has commits the remote lacks.
 
 After the pull, Linux with the systemd service restarts the service; without it, restart Keeper Fill yourself. Windows restarts Keeper Fill and Work Shortcuts together. A folder that is not a git checkout gets none of these menu items.
 
