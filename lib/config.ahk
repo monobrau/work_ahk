@@ -40,6 +40,7 @@ class Config {
         this.URLs["connectwise_base"] := this.Read("URLs", "connectwise_base", "")
         this.URLs["abuseipdb_base"] := this.Read("URLs", "abuseipdb_base", "https://www.abuseipdb.com/check/")
         this.URLs["nvd_cve_base"] := this.Read("URLs", "nvd_cve_base", "https://nvd.nist.gov/vuln/detail/")
+        this.URLs["virustotal_file_base"] := this.Read("URLs", "virustotal_file_base", "https://www.virustotal.com/gui/file/")
         this.URLs["teams_channel_url"] := this.Read("URLs", "teams_channel_url", "")
 
         ; Load User section

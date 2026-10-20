@@ -101,6 +101,8 @@ class SharedHotkeys {
             case "open_cw_ticket": OpenCwTicket()
             case "open_ip_lookup": OpenIpLookup()
             case "open_cve_search": OpenCveSearch()
+            case "open_virustotal": OpenVirusTotal()
+            case "vuln_followup_email": VulnFollowupEmail()
             case "open_general_folder": OpenGeneralFolder()
             case "open_ahk_folder": OpenAhkFolder()
             case "launch_exchange": LaunchExchangeOnline()

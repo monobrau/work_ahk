@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -238,6 +239,11 @@ class RuleHandler:
                 self.dialogs.message("IP Lookup", ip, "error")
             else:
                 self._inject_expansion(ip)
+        elif action == "client_facing_prompt":
+            self._inject_expansion("Give me a client facing communication:")
+            tap = getattr(self.injector, "tap_combo", None)
+            if tap:
+                tap(["shift", "enter"])
         else:
             log.error("Unknown action %s", action)
 
@@ -263,6 +269,104 @@ class RuleHandler:
             "Enter IP",
             "IP address (leave blank for AbuseIPDB):",
             base_key="abuseipdb_base",
+        )
+
+    def _hk_open_virustotal(self) -> None:
+        from urllib.parse import quote
+
+        clip = read_clipboard_text().strip()
+        if not clip:
+            self.dialogs.message(
+                "VirusTotal",
+                "Clipboard is empty. Please copy a file hash first.",
+                "warning",
+            )
+            return
+        base = self.config.get(
+            "URLs", "virustotal_file_base", "https://www.virustotal.com/gui/file/"
+        )
+        if not base:
+            base = "https://www.virustotal.com/gui/file/"
+        self._open_url(base + quote(clip, safe=""))
+
+    def _hk_vuln_followup_email(self) -> None:
+        from datetime import datetime
+
+        from .vulnemail import build_vuln_followup, greeting_for_hour
+
+        values = self.dialogs.multi_field_prompt(
+            "Vulnerability scan follow-up",
+            [
+                {"id": "client_name", "label": "Client name:"},
+                {"id": "client_email", "label": "Client email:"},
+                {"id": "cc", "label": "CC email (draco, atlas, gemini, or venture @example.com):"},
+                {"id": "exec_summary", "label": "Executive Summary URL:"},
+                {"id": "internal_scan", "label": "Internal Vulnerability Scan URL:"},
+                {"id": "external_scan", "label": "External Vulnerability Scan URL:"},
+                {"id": "total_hours", "label": "Total hours:"},
+            ],
+        )
+        if not values:
+            return
+        name = str(values.get("client_name", "")).strip()
+        email = str(values.get("client_email", "")).strip()
+        hours = str(values.get("total_hours", "")).strip()
+        if not name or not email or not hours:
+            self.dialogs.message(
+                "Vulnerability scan follow-up",
+                "Please fill in Client Name, Client Email, and Total Hours.",
+                "warning",
+            )
+            return
+        now = datetime.now()
+        mail = build_vuln_followup(
+            client_name=name,
+            greeting=greeting_for_hour(now.hour),
+            exec_summary=str(values.get("exec_summary", "")),
+            internal_scan=str(values.get("internal_scan", "")),
+            external_scan=str(values.get("external_scan", "")),
+            total_hours=hours,
+            sender=self.config.get_user_name(),
+            current_date=now.strftime("%m/%d/%Y"),
+        )
+        self._display_vuln_followup(
+            to=email,
+            cc=str(values.get("cc", "")).strip(),
+            subject=mail["subject"],
+            html=mail["html"],
+        )
+
+    def _display_vuln_followup(self, *, to: str, cc: str, subject: str, html: str) -> None:
+        """Open the message in Outlook on Windows. Elsewhere, copy the HTML."""
+        if sys.platform == "win32":
+            try:
+                import win32com.client  # type: ignore[import-not-found]
+
+                outlook = win32com.client.Dispatch("Outlook.Application")
+                message = outlook.CreateItem(0)
+                message.To = to
+                message.CC = cc
+                message.Subject = subject
+                message.HTMLBody = html
+                message.Display()
+                return
+            except Exception:
+                log.exception("Outlook follow-up failed; copying the message instead")
+        from .clipboard import copy_text
+
+        try:
+            copy_text(html)
+        except Exception:
+            log.exception("Could not copy the vulnerability follow-up")
+            self.dialogs.message(
+                "Vulnerability scan follow-up",
+                "Could not open Outlook or copy the message.",
+                "warning",
+            )
+            return
+        self.dialogs.message(
+            "Vulnerability scan follow-up",
+            "Copied the email. On Windows this hotkey opens it in Outlook.",
         )
 
     def _hk_open_cve_search(self) -> None:

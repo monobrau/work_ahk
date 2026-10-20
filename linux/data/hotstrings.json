@@ -103,7 +103,7 @@
     },
     {
       "id": "sfc",
-      "trigger": ":sfc",
+      "trigger": ":sysfile",
       "enabled": true,
       "category": "Commands",
       "type": "static",
@@ -530,6 +530,114 @@
       "description": "SC console: ScreenConnect GPO MSI finder",
       "template": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$p=Join-Path $env:TEMP 'Find-ScreenConnectGPO.ps1'; Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1' -OutFile $p -UseBasicParsing; $f=@(Get-Content $p -TotalCount 15 | Where-Object { $_.Trim() })[0]; if ($f -match '^\\s*(<!DOCTYPE|<html\\b|<head\\b)') { Write-Error ('Download looks like HTML, not the script (proxy, TLS inspection, or web filter). Path: ' + $p); exit 1 }; & $p\"",
       "output": "paste_lf"
+    },
+    {
+      "id": "wlhash",
+      "trigger": ":wlhash",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "Authorized close: hash whitelisted for this device",
+      "template": "@SOC,\n\nYou can mark this as Authorized activity and close the ticket.\nI whitelisted this hash for this device.\n\nThank you,\n{{user_name}}"
+    },
+    {
+      "id": "review",
+      "trigger": ":review",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "static",
+      "description": "Reviewed ticket notes and activity",
+      "template": "Reviewed ticket notes and activity."
+    },
+    {
+      "id": "chkdsk",
+      "trigger": ":chkdsk",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "static",
+      "description": "Check Disk clean and System File Check repaired files",
+      "template": "I ran Check Disk on this computer.\nC:\\ came back with 0 bad sectors.\n\nI ran System File Check on this PC.\nIt found some corrupt files and repaired them."
+    },
+    {
+      "id": "malw",
+      "trigger": ":malw",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "static",
+      "description": "Known malicious IP added to the block list",
+      "template": "This is a known Malicious IP.\nI am going to add this known malicious IP to the block list.\nThis will be implemented on your firewall."
+    },
+    {
+      "id": "vpn",
+      "trigger": ":vpn",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "Confirm a VPN sign-in from the location on the clipboard",
+      "template": "Can you please confirm this was legitimate and authorized activity?\n\nThis user logged in through VPN from this location:\n\n{{clipboard}}"
+    },
+    {
+      "id": "mfa",
+      "trigger": ":mfa",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "static",
+      "description": "Recommend enabling MFA",
+      "template": "I highly recommend having MFA enabled.\nMulti-Factor Authentication (MFA) is extremely important for accounts because it significantly enhances security by requiring multiple forms of verification, making it much harder for unauthorized users to gain access even if they have compromised one form of authentication, such as a password."
+    },
+    {
+      "id": "csemail",
+      "trigger": ":csemail",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "template",
+      "description": "Connect Secure agent deployment notice",
+      "template": "{{greeting}},\n\nI hope you are having a great week. This email is to inform you that I will be deploying Connect Secure Vulnerability Agents and Probe on your network today. There will be no impact on production. You and other users will not see any pop ups or notifications. No reboots are expected.\n\nOnce deployed, I will initiate a vulnerability scan of your network. Results will be available later this week.\n\nPlease let me know if you have any questions or concerns.\n\nHave a great rest of your day!\n\n"
+    },
+    {
+      "id": "sentoff",
+      "trigger": ":sentoff",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "SentinelOne disabled: ask the user to restart",
+      "template": "Sentinel One is currently disabled and is not reporting to the management dashboard for this computer:\n\n{{clipboard}}\n\nPlease have this user restart their computer at the earliest convenience.\n\nThis should automatically re-enable Sentinel One and restore reporting.\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "block",
+      "trigger": ":block",
+      "enabled": true,
+      "category": "SOC replies",
+      "type": "template",
+      "description": "SentinelOne blocked a program; offer to whitelist it",
+      "template": "Can you please confirm whether this activity was legitimate and authorized?\n\n{{clipboard}}\n\nYour EDR/AV Sentinel One blocked this program on this device.\nIf this program is legitimate and authorized by your company, I could get this program whitelisted for this device.\n\n{{random:signoff}}\n\n{{user_name}}"
+    },
+    {
+      "id": "cfc",
+      "trigger": ":cfc",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "action",
+      "description": "Ask an AI chat for a client-facing version, then Shift+Enter",
+      "action": "client_facing_prompt"
+    },
+    {
+      "id": "wolon",
+      "trigger": ":wolon",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "static",
+      "description": "Server offline, Wake-on-LAN brought it back",
+      "template": "Received an alert indicating that the server went offline.\nAttempted to bring the server back online using Wake-on-LAN.\nAllowance was given for the server to reconnect.\n\nServer came back online and is now reporting in."
+    },
+    {
+      "id": "woloff",
+      "trigger": ":woloff",
+      "enabled": true,
+      "category": "Ticket notes",
+      "type": "static",
+      "description": "Server offline, Wake-on-LAN did not bring it back",
+      "template": "Received an alert indicating that the server went offline.\nAttempted to bring the server back online using Wake-on-LAN.\nAllowance was given for the server to reconnect.\n\nThe server did not come back online.\n\nIf you require further assistance, please contact support for additional troubleshooting."
     }
   ]
 }

@@ -177,6 +177,11 @@ class SharedHotstrings {
                 SendText(ip)
             return
         }
+        if (action = "client_facing_prompt") {
+            SendText("Give me a client facing communication:")
+            Send("+{Enter}")
+            return
+        }
         throw Error("Unknown action: " action)
     }
 

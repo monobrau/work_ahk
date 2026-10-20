@@ -118,6 +118,20 @@
       "enabled": true,
       "description": "Keeper: send Ctrl+Alt+Del to the focused ScreenConnect session",
       "action": "keeper_ctrl_alt_del"
+    },
+    {
+      "id": "virustotal",
+      "combo": "ctrl+alt+shift+v",
+      "enabled": true,
+      "description": "VirusTotal lookup for the file hash on the clipboard",
+      "action": "open_virustotal"
+    },
+    {
+      "id": "vuln_followup",
+      "combo": "ctrl+alt+shift+z",
+      "enabled": true,
+      "description": "Outlook follow-up for a vulnerability scan meeting",
+      "action": "vuln_followup_email"
     }
   ]
 }

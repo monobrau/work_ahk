@@ -216,7 +216,7 @@ def meta() -> dict[str, Any]:
         "categories": sorted({str(r["category"]) for r in _store.hotstrings if r.get("category")}),
         "config_keys": {section: list(values) for section, values in _config.as_dict().items()},
         "forms": ["scan", "schedule"],
-        "actions": ["fetch_ip"],
+        "actions": ["fetch_ip", "client_facing_prompt"],
     }
 
 

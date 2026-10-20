@@ -24,6 +24,7 @@ soc_ticket_base=https://dashboard.skoutsecure.com/react-view-ticket/
 connectwise_base=https://api-na.myconnectwise.net/v4_6_release/services/system_io/router/openrecord.rails?locale=en_US&recordType=ServiceFv&companyName=example&recid=
 abuseipdb_base=https://www.abuseipdb.com/check/
 nvd_cve_base=https://nvd.nist.gov/vuln/detail/
+virustotal_file_base=https://www.virustotal.com/gui/file/
 teams_channel_url=https://teams.microsoft.com/l/entity/YOUR_TEAMS_URL_HERE
 
 [User]
