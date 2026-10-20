@@ -161,7 +161,7 @@ More you can do:
 
 **Safety checks:** if another window takes focus while typing, typing stops and a notification says so. If a value has a character the keyboard path cannot type, nothing is typed at all, so you never get a partial password. After 5 idle minutes the open record is dropped and the panel hides.
 
-**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, the settings page, **Quit**, and the update items below. On Linux it also has **Restart Keeper Fill and service**. On Windows it has **Restart Keeper Fill and Work Shortcuts**.
+**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, the settings page, **Quit**, and the update items below. On Linux it also has **Restart hotkeys and hotstrings**, which restarts the keyboard daemon and the editor. On Windows it has **Restart Keeper Fill and Work Shortcuts**.
 
 ### Keeping it up to date
 

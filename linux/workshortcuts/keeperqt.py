@@ -82,6 +82,9 @@ def _tray_icon() -> QIcon:
     return fixed if not fixed.isNull() else icon
 SETTINGS_URL = "http://127.0.0.1:17865/"
 SERVICE_UNIT = "workshortcuts.service"
+GUI_UNIT = "workshortcuts-gui.service"
+# The daemon listens for hotkeys and hotstrings. The GUI unit is the editor.
+USER_UNITS = (SERVICE_UNIT, GUI_UNIT)
 UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not compete with start-up
 UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 # Space, not V: on Linux the daemon cannot swallow the key, so V would also paste in the app behind.
@@ -1194,12 +1197,35 @@ class PanelWindow(QWidget):
         self._bridge.request("totp", done)
 
 
+def _user_unit_dir() -> Path:
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return config_home / "systemd" / "user"
+
+
+def installed_user_units() -> list[str]:
+    """Daemon and editor units that are actually installed for this user."""
+    unit_dir = _user_unit_dir()
+    return [name for name in USER_UNITS if (unit_dir / name).is_file()]
+
+
+def user_service_command(verb: str, units: list[str]) -> list[str]:
+    """systemctl for these user units, started outside the daemon's cgroup.
+
+    The tray icon is a child of the daemon. A systemctl started from that
+    process is in the service cgroup, and systemd kills it when the unit
+    stops, which can leave the hotkeys down. systemd-run --scope survives that.
+    """
+    action = ["systemctl", "--user", verb, *units]
+    if shutil.which("systemd-run"):
+        return ["systemd-run", "--user", "--scope", "--collect", "--", *action]
+    return ["systemctl", "--user", "--no-block", verb, *units]
+
+
 def _service_is_installed() -> bool:
     """True when the daemon runs as a systemd user service, so there is something to restart."""
     if sys.platform == "win32" or not shutil.which("systemctl"):
         return False
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return (config_home / "systemd" / "user" / SERVICE_UNIT).is_file()
+    return (_user_unit_dir() / SERVICE_UNIT).is_file()
 
 
 class KeeperApp:
@@ -1247,7 +1273,7 @@ class KeeperApp:
         if sys.platform == "win32":
             menu.addAction("Restart Keeper Fill and Work Shortcuts", self._restart_windows)
         elif _service_is_installed():
-            menu.addAction("Restart Keeper Fill and service", self.restart_service)
+            menu.addAction("Restart hotkeys and hotstrings", self.restart_service)
         if updatecheck.available():  # a git checkout with an upstream; nothing to check otherwise
             toggle = menu.addAction("Check for updates")
             toggle.setCheckable(True)
@@ -1330,17 +1356,18 @@ class KeeperApp:
         self.panel.begin_new()
 
     def restart_service(self) -> None:
-        """Ask systemd to restart the daemon. This window is its child, so it restarts with it."""
+        """Restart the hotkey daemon and the hotstring editor. This window goes down with the daemon and comes back with it."""
+        units = installed_user_units() or [SERVICE_UNIT]
         try:
             subprocess.Popen(
-                ["systemctl", "--user", "--no-block", "restart", SERVICE_UNIT],
+                user_service_command("restart", units),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
         except OSError:
-            self._show_notice("Keeper Fill", "Could not restart the service.", None)
+            self._show_notice("Work Shortcuts", "Could not restart hotkeys and hotstrings.", None)
 
     def _updates_enabled(self) -> bool:
         raw = self._prefs.value("updates/enabled")
@@ -1464,7 +1491,7 @@ class KeeperApp:
         if _service_is_installed():
             try:
                 subprocess.Popen(
-                    ["systemctl", "--user", "--no-block", "stop", "workshortcuts.service", "workshortcuts-gui.service"],
+                    user_service_command("stop", installed_user_units() or [SERVICE_UNIT, GUI_UNIT]),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
