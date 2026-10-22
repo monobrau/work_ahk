@@ -82,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
         uinject = TextInjector()
         uinject.open()
         cleanup.append(uinject.close)
+        from .hyprswallow import activate
+
+        activate()
         evdev_handler = RuleHandler(
             config, store, uinject, wayland_dialogs, templates, session="wayland", keeper=keeper
         )
