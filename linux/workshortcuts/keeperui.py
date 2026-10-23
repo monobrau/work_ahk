@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from .keeperfill import VaultRecord
@@ -27,6 +28,17 @@ _FILL_KINDS = {"username", "password", "totp", "url", "paste"}
 _MAX_PASTE = 4000
 _RESTARTS = 3  # crashes allowed within _RESTART_WINDOW_S before giving up
 _RESTART_WINDOW_S = 600
+
+
+def take_show_request(path: Path) -> bool:
+    """True once, when the start-menu launcher has asked Keeper Fill to open."""
+    if not path.is_file():
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def record_view(record: VaultRecord) -> dict[str, Any]:
@@ -113,6 +125,8 @@ class KeeperUI:
         self._service.on_forget = self.clear_panel
         threading.Thread(target=self._serve, name="keeper-ui", daemon=True).start()
         threading.Thread(target=self._log_stderr, args=(self._proc,), name="keeper-ui-err", daemon=True).start()
+        if sys.platform != "win32":
+            threading.Thread(target=self._watch_show_requests, name="keeper-show", daemon=True).start()
         log.info("Keeper Fill window started (tray icon and panel)")
         return True
 
@@ -138,6 +152,16 @@ class KeeperUI:
 
     def show_search(self) -> None:
         self._send({"cmd": "show_search"})
+
+    def _watch_show_requests(self) -> None:
+        """The start-menu launcher touches this file. Open search, including when already running."""
+        from .paths import keeper_show_request
+
+        path = keeper_show_request()
+        while not self._stopping:
+            if take_show_request(path):
+                self.show_search()
+            time.sleep(0.4)
 
     def toggle_search(self) -> None:
         self._send({"cmd": "search"})

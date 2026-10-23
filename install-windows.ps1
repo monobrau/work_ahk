@@ -1,5 +1,5 @@
 # One-step install for Windows: AutoHotkey v2, Python and its packages, config.ini,
-# a Startup shortcut, then starts Work Shortcuts (which opens Keeper Fill Setup).
+# a Startup shortcut, a Start menu entry for Keeper Fill, then starts Work Shortcuts.
 # Run install-windows.cmd, or: powershell -ExecutionPolicy Bypass -File install-windows.ps1
 # Safe to run again.
 $ErrorActionPreference = "Stop"
@@ -32,6 +32,15 @@ function Find-PyLauncher {
     $cmd = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     Find-First @("$env:LOCALAPPDATA\Programs\Python\Launcher\py.exe", "$env:windir\py.exe")
+}
+
+function Find-Pyw {
+    $py = Find-PyLauncher
+    if ($py) {
+        $pyw = Join-Path (Split-Path $py) "pyw.exe"
+        if (Test-Path $pyw) { return $pyw }
+    }
+    Find-First @("$env:LOCALAPPDATA\Programs\Python\Launcher\pyw.exe", "$env:windir\pyw.exe")
 }
 
 Step "AutoHotkey v2"
@@ -105,6 +114,21 @@ if ($existing) {
     $link.WorkingDirectory = $Repo
     $link.Save()
     Write-Host "Added Work Shortcuts.lnk to your Startup folder"
+}
+
+Step "Start menu"
+$pyw = Find-Pyw
+$programs = [Environment]::GetFolderPath("Programs")
+if (-not $pyw) {
+    Write-Host "pyw.exe was not found, so Keeper Fill was not added to the Start menu."
+} else {
+    $keeper = $shell.CreateShortcut((Join-Path $programs "Keeper Fill.lnk"))
+    $keeper.TargetPath = $pyw
+    $keeper.Arguments = "-3 -m workshortcuts.keeper_win launch"
+    $keeper.WorkingDirectory = Join-Path $Repo "linux"
+    $keeper.Description = "Start Keeper Fill"
+    $keeper.Save()
+    Write-Host "Added Keeper Fill.lnk to the Start menu"
 }
 
 Step "Starting Work Shortcuts"

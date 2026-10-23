@@ -8,7 +8,8 @@ AutoHotkey.
 
 Commands: ``search`` (Ctrl+Alt+Shift+K), ``open`` (M), ``username`` (L), ``password`` (P),
 ``totp`` (T), ``url`` (W, the website address), ``paste`` (Space; the clipboard, or the paste box when Use box is ticked), ``toggle`` (H, hide or show the fill panel),
-``ctrlaltdel`` (D, Ctrl+Alt+Del in ScreenConnect), and ``login`` (from the setup window).
+``ctrlaltdel`` (D, Ctrl+Alt+Del in ScreenConnect), ``login`` (from the setup window),
+and ``show`` (the Start menu entry: open search without hiding it again).
 
 The pipe is protected by a random key stored in the user's profile, so only this user's
 processes can send commands.
@@ -28,7 +29,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("workshortcuts.keeper_win")
 
-COMMANDS = ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel", "login", "ping")
+COMMANDS = ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel", "login", "show", "ping")
 _REPLY_TIMEOUT_S = 10
 
 
@@ -84,6 +85,7 @@ def make_dispatch(keeper: Any, handler: Any) -> Callable[[str], str]:
         "toggle": lambda: keeper.toggle_panel(handler),
         "ctrlaltdel": lambda: keeper.send_ctrl_alt_del(handler),
         "login": keeper.ui_login,
+        "show": lambda: keeper.show_search(handler),
         "ping": lambda: None,
     }
 
@@ -170,7 +172,7 @@ def _keep_stdio() -> None:
         sys.stdout = sys.stderr
 
 
-def _run_daemon() -> int:
+def _run_daemon(open_search: bool = False) -> int:
     _keep_stdio()
     from .config import Config
     from .dialogs import DialogBridge
@@ -204,6 +206,8 @@ def _run_daemon() -> int:
     if not ui.start():
         log.error("The Keeper Fill window did not start. Install PySide6: pip install PySide6")
         return 1
+    if open_search:
+        ui.show_search()
     handler.keeper_ui = ui
     handler.windows.own_pids.add(ui.pid)
     NotifyHooks.notify = lambda title, body: ui.notify(title, body)
@@ -223,14 +227,29 @@ def _run_daemon() -> int:
     return 0
 
 
+def launch() -> int:
+    """Start menu: open search when Keeper Fill is running, otherwise start it and then open search."""
+    try:
+        reply = send_command("show", pipe_address(), load_key(data_dir() / "keeper.key"), "AF_PIPE")
+    except (OSError, EOFError):
+        return _run_daemon(open_search=True)
+    if reply != "ok":
+        print(reply, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _keep_stdio()
     parser = argparse.ArgumentParser(description="Keeper Fill for Windows")
     sub = parser.add_subparsers(dest="mode")
     send = sub.add_parser("send", help="Send a command to the running daemon")
     send.add_argument("command", choices=COMMANDS)
+    sub.add_parser("launch", help="Start Keeper Fill, or open it when it is already running")
     args = parser.parse_args(argv)
 
+    if args.mode == "launch":
+        return launch()
     if args.mode == "send":
         try:
             reply = send_command(args.command, pipe_address(), load_key(data_dir() / "keeper.key"), "AF_PIPE")

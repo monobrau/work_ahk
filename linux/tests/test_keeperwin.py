@@ -95,6 +95,43 @@ def test_every_hotkey_command_is_wired():
         assert dispatch(command) == "ok"
 
 
+def test_the_start_menu_command_opens_search():
+    keeper = mock.Mock()
+    handler = object()
+    done = threading.Event()
+    keeper.show_search.side_effect = lambda _handler: done.set()
+    dispatch = make_dispatch(keeper, handler)
+    assert dispatch("show") == "ok"
+    assert done.wait(2)
+    keeper.show_search.assert_called_once_with(handler)
+
+
+def test_launch_opens_search_when_keeper_fill_is_already_running():
+    from workshortcuts import keeper_win
+
+    with mock.patch.object(keeper_win, "send_command", return_value="ok") as send, \
+            mock.patch.object(keeper_win, "pipe_address", return_value="pipe"), \
+            mock.patch.object(keeper_win, "load_key", return_value=b"k" * 16), \
+            mock.patch.object(keeper_win, "data_dir"), \
+            mock.patch.object(keeper_win, "_run_daemon") as run:
+        assert keeper_win.launch() == 0
+    send.assert_called_once()
+    assert send.call_args.args[0] == "show"
+    run.assert_not_called()
+
+
+def test_launch_starts_keeper_fill_when_it_is_not_running():
+    from workshortcuts import keeper_win
+
+    with mock.patch.object(keeper_win, "send_command", side_effect=OSError), \
+            mock.patch.object(keeper_win, "pipe_address", return_value="pipe"), \
+            mock.patch.object(keeper_win, "load_key", return_value=b"k" * 16), \
+            mock.patch.object(keeper_win, "data_dir"), \
+            mock.patch.object(keeper_win, "_run_daemon", return_value=0) as run:
+        assert keeper_win.launch() == 0
+    run.assert_called_once_with(open_search=True)
+
+
 def test_the_key_is_made_once_and_then_reused():
     path = os.path.join(tempfile.mkdtemp(), "keeper.key")
     first = load_key(__import__("pathlib").Path(path))

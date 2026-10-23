@@ -27,7 +27,8 @@ Every installer is safe to run again.
    - installs AutoHotkey v2 and Python 3 with winget if they are missing,
    - installs the Python packages (Keeper Fill and the hotstring editor),
    - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`,
-   - adds a **Work Shortcuts** shortcut to your Startup folder so it starts at login, and
+   - adds a **Work Shortcuts** shortcut to your Startup folder so it starts at login,
+   - adds **Keeper Fill** to the Start menu, and
    - starts Work Shortcuts.
 3. A few seconds later the **Keeper Fill Setup** window opens. Follow [Sign in to Keeper](#sign-in-to-keeper-all-systems) below.
 4. [Check that it works](#check-that-it-works).
@@ -45,7 +46,7 @@ To install by hand instead: copy `config.ini.example` to `config.ini` and fill i
    - installs the system packages, adds you to the `input` group, and sets up `/dev/uinput` so the daemon can read the keyboard and type,
    - installs the Python packages,
    - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`, and
-   - installs and starts the daemon and the settings page as systemd user services, then offers Keeper Fill setup.
+   - installs and starts the daemon and the settings page as systemd user services, adds **Keeper Fill** to the application menu, then offers Keeper Fill setup.
 3. **Log out and back in once.** The new `input` group only applies to a new session, so hotkeys and hotstrings will not work until you do.
 4. Sign in to Keeper. If you skipped it at the end of the installer, run `./linux/bin/setup-keeper.sh` or choose **Keeper setup…** from the tray icon. See [Sign in to Keeper](#sign-in-to-keeper-all-systems).
 5. [Check that it works](#check-that-it-works).
