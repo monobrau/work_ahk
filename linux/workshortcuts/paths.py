@@ -23,3 +23,11 @@ HOTKEYS_PATH = USER_DATA_DIR / "hotkeys.json"
 PHRASE_BANKS_PATH = USER_DATA_DIR / "phrase_banks.json"
 CONFIG_PATH = REPO_ROOT / "config.ini"
 CONFIG_EXAMPLE_PATH = REPO_ROOT / "config.ini.example"
+
+
+def keeper_show_request() -> Path:
+    """Touched by the start-menu launcher so a running Keeper Fill opens its search window."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and sys.platform != "win32":
+        return Path(runtime) / "keeper-fill-show"
+    return USER_DATA_DIR / "keeper-fill-show"

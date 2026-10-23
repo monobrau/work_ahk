@@ -291,6 +291,10 @@ class KeeperService:
         finally:
             self._busy.release()
 
+    def show_search(self, handler: Any) -> None:
+        """Open search. The start-menu entry uses this, so a second click does not hide it."""
+        self._search_and_show(handler)
+
     def search_and_fill(self, handler: Any) -> None:
         ui = self._ui(handler)
         if ui is not None:

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Keeper Fill
+Comment=Start Keeper Fill
+Exec=@BIN@/start-keeper-fill.sh
+Icon=keeper-fill
+Terminal=false
+Categories=Utility;
+StartupNotify=false

@@ -1,7 +1,11 @@
+import os
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 from workshortcuts.keeperfill import VaultRecord
-from workshortcuts.keeperui import KeeperUI, _qt_platform, record_view
+from workshortcuts.keeperui import KeeperUI, _qt_platform, record_view, take_show_request
+from workshortcuts.paths import keeper_show_request
 from workshortcuts.keepervault import KeeperError, SearchHit
 
 
@@ -145,6 +149,17 @@ def test_hyprland_uses_wayland_so_the_tray_icon_can_register():
     with mock.patch("workshortcuts.keeperui.sys.platform", "linux"):
         _qt_platform(kde, ":1", "/tmp/xauth")
     assert kde["QT_QPA_PLATFORM"] == "xcb" and kde["DISPLAY"] == ":1" and kde["XAUTHORITY"] == "/tmp/xauth"
+
+
+def test_the_start_menu_request_opens_search_once():
+    with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": "/run/user/example"}):
+        assert keeper_show_request() == Path("/run/user/example/keeper-fill-show")
+    path = Path(tempfile.mkdtemp()) / "keeper-fill-show"
+    assert take_show_request(path) is False
+    path.write_text("", encoding="utf-8")
+    assert take_show_request(path) is True
+    assert not path.exists()
+    assert take_show_request(path) is False
 
 
 def test_a_window_that_keeps_crashing_is_left_on_the_fallback_panel():

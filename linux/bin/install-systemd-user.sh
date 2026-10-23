@@ -50,6 +50,16 @@ if [[ -f "$DESKTOP_FILE" ]]; then
   fi
 fi
 
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+mkdir -p "$ICON_DIR"
+install -m 0644 "$ROOT/data/icons/keeper-fill.svg" "$ICON_DIR/keeper-fill.svg"
+sed "s|@BIN@|$ROOT/bin|" "$ROOT/keeper-fill.desktop.in" > "$APPS_DIR/keeper-fill.desktop"
+chmod 0644 "$APPS_DIR/keeper-fill.desktop"
+if command -v update-desktop-database >/dev/null; then
+  update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+fi
+echo "Keeper Fill is in the application menu."
+
 echo "Started: workshortcuts.service workshortcuts-gui.service"
 echo "GUI: http://127.0.0.1:17865/"
 echo "Logs: journalctl --user -u workshortcuts-gui.service -f"
