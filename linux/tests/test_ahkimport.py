@@ -85,6 +85,48 @@ Hotkey("^!k", (*) => Send("keeper"))
     assert any(item["kind"] == "hotkey" and item["source"] == "^!x" for item in parsed.skipped)
 
 
+def test_a_large_script_keeps_shortcuts_and_ignores_the_other_code():
+    script = """
+class Tools {
+    static Ready() {
+        return [System.Drawing.Image]::FromFile("a { b")
+    }
+}
+/*
+:*::hidden::do not import
+*/
+#HotIf WinActive("ahk_exe notepad.exe")
+:*::sa::Good morning
+#HotIf
+F1::{
+    MsgBox("brace { stays in the string")
+    Send "not the only statement"
+}
+:*::later::found me
+Hotstring(":*::split",
+    "across lines")
+^!n::Send hello from a key
+^!x::ExitApp
+MyFunc() {
+    return 1
+}
+"""
+    parsed = parse_script(script)
+    triggers = {rule["trigger"]: rule for rule in parsed.hotstrings}
+    assert "hidden" not in triggers
+    assert triggers[":sa"]["template"] == "Good morning"
+    assert triggers[":sa"]["description"].startswith("Only when WinActive")
+    assert triggers[":later"]["template"] == "found me"
+    assert triggers[":split"]["template"] == "across lines"
+    assert parsed.hotkeys[0]["combo"] == "ctrl+alt+n"
+    assert parsed.hotkeys[0]["template"] == "hello from a key"
+    assert any(item["source"] == "^!x" for item in parsed.skipped)
+    assert parsed.scanned_lines > 20
+    plan = apply_import(script, [], [], "preview")
+    assert ":later" in plan["added_hotstrings"]
+    assert plan["scanned_lines"] == parsed.scanned_lines
+
+
 def test_add_does_not_reuse_an_id_that_is_already_in_the_list():
     existing = [{"id": "fresh", "trigger": ":other", "template": "stay"}]
     plan = apply_import("::fresh::added\n", existing, [], "add")

@@ -53,8 +53,11 @@ LUA
   fi
 fi
 
+step "Tray icon on the bar"
+"$BIN/pin-omarchy-tray.sh"
+
 step "Done"
-echo "Keeper Fill: Ctrl+Alt+Shift+K shows or hides search, Ctrl+Alt+Shift+H hides the fill panel; the gold shield is in the tray."
+echo "Keeper Fill: Ctrl+Alt+Shift+K shows or hides search, Ctrl+Alt+Shift+H hides the fill panel; the gold shield is pinned on the bar."
 echo "Hotstring editor and settings: http://127.0.0.1:17865/"
 echo "Logs: journalctl --user -u workshortcuts.service -f"
 echo "Log out and back in once so keyboard access applies to your whole session."

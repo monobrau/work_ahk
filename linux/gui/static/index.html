@@ -49,9 +49,10 @@
       </div>
       <details class="import-ahk">
         <summary>Import from an AutoHotkey script</summary>
-        <p class="hint">Paste a v1 or v2 script. Text hotstrings and hotkeys that only type text are converted. A leading : is ignored when comparing, and so is the trigger character the pasted script uses, so :sa and ;sa are the same hotstring. @iso and ntpconfig are compared as written. Hotkeys that run other AutoHotkey code are listed and left out.</p>
-        <textarea id="hs-import-text" rows="8" spellcheck="false" placeholder=":*:btw::by the way"></textarea>
+        <p class="hint">Paste a whole v1 or v2 script, including functions and other code. Review lists the text hotstrings and hotkeys it found and leaves the rest out. A leading : is ignored when comparing, and so is the trigger character the pasted script uses, so :sa and ;sa are the same hotstring. @iso and ntpconfig are compared as written.</p>
+        <textarea id="hs-import-text" rows="10" spellcheck="false" placeholder=":*:btw::by the way"></textarea>
         <div class="row">
+          <button type="button" id="hs-import-review" class="secondary">Review script</button>
           <button type="button" id="hs-import-add" class="secondary">Add what is not already there</button>
           <button type="button" id="hs-import-replace" class="danger">Replace with this list</button>
         </div>
@@ -191,12 +192,17 @@
       </div>
       <div class="split">
         <div class="list" id="hk-list"></div>
+        <div>
+        <div class="editor empty" id="hk-empty" hidden>
+          <p>Pick a hotkey on the left, or create one with <strong>New hotkey</strong>.</p>
+        </div>
         <form class="editor" id="hk-form">
           <label>ID <input name="id" required /></label>
           <label>Combo <input name="combo" required placeholder="ctrl+shift+i" /></label>
           <label>Description <input name="description" /></label>
           <label>Action
             <select name="action">
+              <option value="paste_text">Types the text below</option>
               <option value="open_soc_ticket">open_soc_ticket</option>
               <option value="open_cw_ticket">open_cw_ticket</option>
               <option value="open_ip_lookup">open_ip_lookup</option>
@@ -218,12 +224,17 @@
               <option value="keeper_ctrl_alt_del">keeper_ctrl_alt_del</option>
             </select>
           </label>
+          <label id="hk-template-field" hidden>Text
+            <textarea name="template" rows="8" spellcheck="false" placeholder="What this hotkey types"></textarea>
+          </label>
           <label class="row"><input type="checkbox" name="enabled" checked /> Enabled</label>
           <div class="toolbar">
+            <span class="dirty" id="hk-dirty" hidden>Unsaved changes</span>
             <button type="submit">Save</button>
             <button type="button" id="hk-delete" class="danger">Delete</button>
           </div>
         </form>
+        </div>
       </div>
     </section>
 

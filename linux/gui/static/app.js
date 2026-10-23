@@ -12,6 +12,9 @@ const state = {
   autoId: false,
   variantKey: null,
   selectedHk: null,
+  hkBase: null,       // hotkey as opened, so keys the editor doesn't know about survive a save
+  hkClean: "",
+  hkPersisted: new Set(),
   selectedBank: null,
   bankDraft: null,
   bankClean: "",
@@ -95,6 +98,19 @@ function el(tag, className, html) {
 
 function slug(text) {
   return String(text).toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+/** Keep a saved value that the dropdown doesn't list, so opening and saving it doesn't change it. */
+function ensureOption(select, value) {
+  [...select.querySelectorAll("option[data-extra]")].forEach((opt) => opt.remove());
+  if (value && ![...select.options].some((opt) => opt.value === value)) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = value;
+    opt.dataset.extra = "1";
+    select.appendChild(opt);
+  }
+  select.value = value || select.options[0]?.value || "";
 }
 
 function autoGrow(ta) {
@@ -331,10 +347,30 @@ function openBuiltin(b) {
     <div class="editor-head"><h2>${escapeHtml(b.trigger)}</h2><em class="badge">AutoHotkey code</em></div>
     <p>${escapeHtml(b.description || "No description comment above it.")}</p>
     <p class="hint">This one is written as AutoHotkey code in <code>${escapeHtml(b.file)}:${b.line}</code> because it drives
-      other windows or needs custom logic, so it can't be edited here. It only runs on Windows.</p>
-    ${shared ? `<p class="issue">The shared hotstring <strong>${escapeHtml(shared.id)}</strong> uses the same trigger and replaces it on Windows.</p>` : ""}`;
+      other windows or needs custom logic. It only runs on Windows. Saving a normal hotstring with this trigger replaces it there.</p>
+    ${shared ? `<p class="issue">The shared hotstring <strong>${escapeHtml(shared.id)}</strong> uses the same trigger and replaces it on Windows.</p>` : ""}
+    <div class="toolbar"><button type="button" id="hs-builtin-edit">${shared ? "Edit the shared hotstring" : "Edit as a hotstring"}</button></div>`;
+  $("hs-builtin-edit").onclick = () => editBuiltinAsHotstring(b);
   showPane("builtin");
   renderHsList();
+}
+
+function editBuiltinAsHotstring(b) {
+  const shared = state.hotstrings.find((h) => h.trigger === b.trigger);
+  if (shared) {
+    openHs(shared.id);
+    return;
+  }
+  state.selectedHs = null;
+  loadEditor({
+    id: idFromTrigger(b.trigger),
+    trigger: b.trigger,
+    enabled: true,
+    type: "template",
+    description: b.description || "",
+    template: "",
+  }, true);
+  toast("Save to use this instead of the AutoHotkey version.");
 }
 
 function openHs(id) {
@@ -367,7 +403,7 @@ function loadEditor(rule, isNew, bankEdits = {}) {
   F("text").value = (rule.type === "ai" ? rule.fallback_template ?? rule.template : rule.template) || "";
   F("image_url").value = rule.image_url || "";
   F("cache_name").value = rule.cache_name || "";
-  F("action").value = rule.action || "fetch_ip";
+  ensureOption(F("action"), rule.action || "fetch_ip");
   F("id").value = rule.id || "";
   hsForm.querySelector("details.advanced").open = false;
   renderFields(prompt.fields || []);
@@ -837,9 +873,17 @@ $("hs-reload").onclick = () => guardHs(async () => {
 });
 
 /* ---- Hotkeys ---- */
+const hkForm = document.getElementById("hk-form");
+const HK_MANAGED = new Set(["id", "combo", "description", "action", "enabled", "template"]);
+
 async function loadHotkeys() {
   const data = await api("/api/hotkeys");
+  const drafts = state.hotkeys.filter((h) => state.hkPersisted && !state.hkPersisted.has(h.id));
   state.hotkeys = data.hotkeys || [];
+  state.hkPersisted = new Set(state.hotkeys.map((h) => h.id));
+  drafts.forEach((draft) => {
+    if (!state.hkPersisted.has(draft.id)) state.hotkeys.push(draft);
+  });
   renderHkList();
 }
 
@@ -847,48 +891,118 @@ function renderHkList() {
   const list = document.getElementById("hk-list");
   list.innerHTML = "";
   state.hotkeys.forEach((hk) => {
-    const btn = document.createElement("button");
+    const badges = [];
+    if (hk.enabled === false) badges.push(`<em class="badge">off</em>`);
+    if (hk.action === "paste_text") badges.push(`<em class="badge">text</em>`);
+    if (!state.hkPersisted.has(hk.id)) badges.push(`<em class="badge">new</em>`);
+    const btn = el("button", `item${hk.enabled === false ? " off" : ""}${state.selectedHk === hk.id ? " active" : ""}`,
+      `<strong>${escapeHtml(hk.combo || "")}</strong>${badges.join("")}<span class="meta">${escapeHtml(hk.description || hk.id)} · ${escapeHtml(hk.action || "")}</span>`);
     btn.type = "button";
-    btn.className = state.selectedHk === hk.id ? "active" : "";
-    btn.innerHTML = `<strong>${escapeHtml(hk.combo || "")}</strong><span class="meta">${escapeHtml(hk.id)} · ${escapeHtml(hk.action || "")}</span>`;
-    btn.onclick = () => selectHk(hk.id);
+    btn.onclick = () => guardHk(() => selectHk(hk.id));
     list.appendChild(btn);
   });
+  if (!list.children.length) list.appendChild(el("p", "hint pad", "No hotkeys yet."));
+}
+
+function showHkForm(show) {
+  hkForm.hidden = !show;
+  $("hk-empty").hidden = show;
+}
+
+function updateHkFields() {
+  $("hk-template-field").hidden = hkForm.action.value !== "paste_text";
+}
+
+function collectHk() {
+  const rule = {
+    id: hkForm.id.value.trim(),
+    combo: hkForm.combo.value.trim().toLowerCase(),
+    description: hkForm.description.value,
+    action: hkForm.action.value,
+    enabled: hkForm.enabled.checked,
+  };
+  if (rule.action === "paste_text") rule.template = hkForm.template.value;
+  for (const [k, v] of Object.entries(state.hkBase || {})) if (!HK_MANAGED.has(k)) rule[k] = v;
+  return rule;
+}
+
+function isHkDirty() {
+  return state.selectedHk !== null && !hkForm.hidden && JSON.stringify(collectHk()) !== state.hkClean;
+}
+
+function updateHkDirty() {
+  $("hk-dirty").hidden = !isHkDirty();
+}
+
+function guardHk(fn) {
+  if (isHkDirty() && !confirm(`Discard unsaved changes to ${state.selectedHk}?`)) return;
+  fn();
 }
 
 function selectHk(id) {
-  state.selectedHk = id;
   const hk = state.hotkeys.find((h) => h.id === id);
+  if (!hk) {
+    state.selectedHk = null;
+    state.hkBase = null;
+    state.hkClean = "";
+    showHkForm(false);
+    renderHkList();
+    return;
+  }
+  state.selectedHk = id;
+  state.hkBase = structuredClone(hk);
+  hkForm.id.value = hk.id || "";
+  hkForm.combo.value = hk.combo || "";
+  hkForm.description.value = hk.description || "";
+  ensureOption(hkForm.action, hk.action || "show_help");
+  hkForm.template.value = hk.template || "";
+  hkForm.enabled.checked = hk.enabled !== false;
+  updateHkFields();
+  showHkForm(true);
+  state.hkClean = JSON.stringify(collectHk());
+  updateHkDirty();
   renderHkList();
-  const form = document.getElementById("hk-form");
-  if (!hk) return;
-  form.id.value = hk.id || "";
-  form.combo.value = hk.combo || "";
-  form.description.value = hk.description || "";
-  form.action.value = hk.action || "show_help";
-  form.enabled.checked = hk.enabled !== false;
 }
 
-document.getElementById("hk-new").onclick = () => {
+function closeHk() {
+  state.selectedHk = null;
+  state.hkBase = null;
+  state.hkClean = "";
+  showHkForm(false);
+  updateHkDirty();
+  renderHkList();
+}
+
+document.getElementById("hk-new").onclick = () => guardHk(() => {
   const id = `hk_${Date.now()}`;
   state.hotkeys.push({ id, combo: "ctrl+shift+x", enabled: true, description: "New hotkey", action: "show_help" });
   selectHk(id);
-};
-document.getElementById("hk-reload").onclick = () => loadHotkeys().then(() => toast("Reloaded")).catch((e) => toast(e.message, true));
+  hkForm.combo.focus();
+  hkForm.combo.select();
+});
+document.getElementById("hk-reload").onclick = () => guardHk(() => loadHotkeys()
+  .then(() => (state.selectedHk && state.hotkeys.some((h) => h.id === state.selectedHk) ? selectHk(state.selectedHk) : closeHk()))
+  .then(() => toast("Reloaded"))
+  .catch((e) => toast(e.message, true)));
 
-document.getElementById("hk-form").onsubmit = async (e) => {
+hkForm.addEventListener("input", updateHkDirty);
+hkForm.addEventListener("change", (e) => {
+  if (e.target.name === "action") updateHkFields();
+  updateHkDirty();
+});
+
+hkForm.onsubmit = async (e) => {
   e.preventDefault();
-  const form = e.target;
-  const rule = {
-    id: form.id.value.trim(),
-    combo: form.combo.value.trim().toLowerCase(),
-    description: form.description.value,
-    action: form.action.value,
-    enabled: form.enabled.checked,
-  };
+  const rule = collectHk();
+  if (!rule.id || !rule.combo) return toast("Enter an ID and a combo", true);
+  if (state.selectedHk !== rule.id && state.hotkeys.some((h) => h.id === rule.id && h.id !== state.selectedHk)) {
+    return toast(`Another hotkey already has the ID ${rule.id}`, true);
+  }
+  const original = state.selectedHk;
   try {
-    await api("/api/hotkeys", { method: "POST", body: JSON.stringify({ rule, original_id: state.selectedHk }) });
-    toast("Hotkey saved");
+    await api("/api/hotkeys", { method: "POST", body: JSON.stringify({ rule, original_id: original }) });
+    state.hotkeys = state.hotkeys.filter((h) => h.id !== original);
+    toast(rule.action === "paste_text" && !String(rule.template || "").trim() ? "Saved, but it has no text yet" : "Hotkey saved", rule.action === "paste_text" && !String(rule.template || "").trim());
     await loadHotkeys();
     selectHk(rule.id);
   } catch (err) {
@@ -898,10 +1012,18 @@ document.getElementById("hk-form").onsubmit = async (e) => {
 
 document.getElementById("hk-delete").onclick = async () => {
   if (!state.selectedHk) return;
-  if (!confirm(`Delete ${state.selectedHk}?`)) return;
+  const id = state.selectedHk;
+  const label = state.hotkeys.find((h) => h.id === id)?.combo || id;
+  if (!confirm(`Delete ${label}?`)) return;
+  if (!state.hkPersisted.has(id)) {
+    state.hotkeys = state.hotkeys.filter((h) => h.id !== id);
+    closeHk();
+    toast("Deleted");
+    return;
+  }
   try {
-    await api(`/api/hotkeys/${encodeURIComponent(state.selectedHk)}`, { method: "DELETE" });
-    state.selectedHk = null;
+    await api(`/api/hotkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
+    closeHk();
     toast("Deleted");
     await loadHotkeys();
   } catch (err) {
@@ -1062,6 +1184,7 @@ document.addEventListener("keydown", (e) => {
   const tab = document.querySelector(".panel.active")?.id;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
     if (tab === "tab-hotstrings" && !hsForm.hidden) { e.preventDefault(); saveHs(); }
+    if (tab === "tab-hotkeys" && !hkForm.hidden) { e.preventDefault(); hkForm.requestSubmit(); }
     if (tab === "tab-phrases" && state.selectedBank !== null) { e.preventDefault(); saveBank(); }
   }
   if (e.key === "/" && tab === "tab-hotstrings" && !e.target.closest("input, textarea, select")) {
@@ -1071,7 +1194,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("beforeunload", (e) => {
-  if (isHsDirty() || isBankDirty()) {
+  if (isHsDirty() || isHkDirty() || isBankDirty()) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -1111,20 +1234,29 @@ async function loadConfig() {
   renderHsList();
 }
 
+function listed(items, empty) {
+  if (!items.length) return empty;
+  const shown = items.slice(0, 40).join(", ");
+  return items.length > 40 ? `${shown}, and ${items.length - 40} more` : shown;
+}
+
 function importReport(plan) {
   const lines = [];
-  const symbol = plan.symbol && plan.symbol !== ":" ? ` The pasted script uses “${plan.symbol}” as its trigger character.` : "";
-  if (plan.replaced_hotstrings) lines.push(`Replaced the hotstring list with ${plan.added_hotstrings.length}.`);
-  else if (plan.added_hotstrings.length) lines.push(`Added ${plan.added_hotstrings.length} hotstring${plan.added_hotstrings.length === 1 ? "" : "s"}.`);
-  else lines.push("No hotstrings were added.");
-  if (plan.replaced_hotkeys) lines.push(`Replaced the hotkey list with ${plan.added_hotkeys.length}.`);
-  else if (plan.added_hotkeys.length) lines.push(`Added ${plan.added_hotkeys.length} hotkey${plan.added_hotkeys.length === 1 ? "" : "s"}.`);
-  if (symbol) lines.push(symbol.trim());
-  (plan.skipped || []).slice(0, 12).forEach((item) => {
-    lines.push(`Left out ${item.source || item.kind}: ${item.reason}.`);
-  });
-  const extra = (plan.skipped || []).length - 12;
-  if (extra > 0) lines.push(`And ${extra} more left out.`);
+  const reviewing = plan.mode === "preview";
+  lines.push(`Reviewed ${plan.scanned_lines || 0} lines.`);
+  if (plan.symbol && plan.symbol !== ":") lines.push(`The pasted script uses “${plan.symbol}” as its trigger character.`);
+  const hs = plan.added_hotstrings || [];
+  const hk = plan.added_hotkeys || [];
+  if (plan.replaced_hotstrings) lines.push(`Replaced the hotstring list with ${hs.length}: ${listed(hs, "none")}.`);
+  else lines.push(`${reviewing ? "Would add" : "Added"} ${hs.length} hotstring${hs.length === 1 ? "" : "s"}: ${listed(hs, "none")}.`);
+  if (plan.replaced_hotkeys) lines.push(`Replaced the hotkey list with ${hk.length}: ${listed(hk, "none")}.`);
+  else if (hk.length || reviewing) lines.push(`${reviewing ? "Would add" : "Added"} ${hk.length} hotkey${hk.length === 1 ? "" : "s"}: ${listed(hk, "none")}.`);
+  const skipped = plan.skipped || [];
+  if (skipped.length) {
+    lines.push(`Left out ${skipped.length} that run AutoHotkey code or repeat one already kept.`);
+    skipped.slice(0, 12).forEach((item) => lines.push(`  ${item.source || item.kind}: ${item.reason}.`));
+    if (skipped.length > 12) lines.push(`  And ${skipped.length - 12} more.`);
+  }
   return lines.join("\n");
 }
 
@@ -1137,6 +1269,10 @@ async function importAhk(mode) {
     const plan = await api("/api/import", { method: "POST", body: JSON.stringify({ text, mode }) });
     report.hidden = false;
     report.textContent = importReport(plan);
+    if (mode === "preview") {
+      toast("Review ready");
+      return;
+    }
     await Promise.all([loadHotstrings(), loadHotkeys(), loadIssues()]);
     toast(plan.added_hotstrings.length || plan.added_hotkeys.length ? "Imported" : "Nothing new to add");
   } catch (err) {
@@ -1146,6 +1282,7 @@ async function importAhk(mode) {
   }
 }
 
+document.getElementById("hs-import-review").onclick = () => importAhk("preview");
 document.getElementById("hs-import-add").onclick = () => importAhk("add");
 document.getElementById("hs-import-replace").onclick = () => importAhk("replace");
 

@@ -70,25 +70,50 @@ class ParsedScript:
     hotstrings: list[dict[str, Any]] = field(default_factory=list)
     hotkeys: list[dict[str, Any]] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
+    scanned_lines: int = 0
 
 
 def parse_script(text: str) -> ParsedScript:
-    """Extract text hotstrings and text-sending hotkeys. AutoHotkey code is reported, not copied."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    raw_hs: list[tuple[str, str, str]] = []
-    raw_hk: list[tuple[str, str, str]] = []
+    """Extract text hotstrings and text-sending hotkeys from a whole script.
+
+    Functions, classes, includes, and other AutoHotkey code are skipped. A hotkey or
+    hotstring that runs code is reported and left out. Braces inside strings do not
+    hide a later shortcut.
+    """
+    lines = _without_block_comments(text.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
+    raw_hs: list[tuple[str, str, str, str]] = []
+    raw_hk: list[tuple[str, str, str, str]] = []
     skipped: list[dict[str, str]] = []
     comment = ""
+    hotif = ""
     i = 0
     while i < len(lines):
-        code, note = _split_comment(lines[i])
+        joined, i = _join_call(lines, i)
+        code, note = _split_comment(joined)
         stripped = code.strip()
         if not stripped:
             if note:
                 comment = note
             i += 1
             continue
+        if _is_context_directive(stripped):
+            hotif = _context_text(stripped)
+            i += 1
+            continue
         if stripped.startswith("#"):
+            i += 1
+            continue
+
+        command = _v1_command(stripped)
+        if command:
+            kind, name, repl = command
+            if kind == "hotstring" and name and repl is not None:
+                raw_hs.append((name, repl, comment, hotif))
+            elif kind == "hotkey" and name and repl:
+                raw_hk.append((name, repl, comment, hotif))
+            else:
+                skipped.append({"kind": kind, "source": name or stripped, "reason": "runs AutoHotkey code"})
+            comment = ""
             i += 1
             continue
 
@@ -98,7 +123,7 @@ def parse_script(text: str) -> ParsedScript:
             if not abbr or repl is None:
                 skipped.append({"kind": "hotstring", "source": abbr or stripped, "reason": "runs AutoHotkey code"})
             else:
-                raw_hs.append((abbr, repl, comment))
+                raw_hs.append((abbr, repl, comment, hotif))
             comment = ""
             i += 1
             continue
@@ -107,7 +132,7 @@ def parse_script(text: str) -> ParsedScript:
             if repl is None:
                 skipped.append({"kind": "hotkey", "source": combo or stripped, "reason": "runs AutoHotkey code"})
             elif combo:
-                raw_hk.append((combo, repl, comment))
+                raw_hk.append((combo, repl, comment, hotif))
             comment = ""
             i += 1
             continue
@@ -115,17 +140,17 @@ def parse_script(text: str) -> ParsedScript:
         hs = _split_hotstring(stripped)
         if hs:
             abbr, repl = hs
-            if repl == "" or repl == "{":
-                block, i = _read_body(lines, i, repl)
+            if repl.strip() in ("", "{"):
+                block, i = _read_body(lines, i)
                 text_out = _continuation(block)
                 if text_out is None:
                     text_out = _text_from_statements(block)
                 if text_out is None:
                     skipped.append({"kind": "hotstring", "source": abbr, "reason": "runs AutoHotkey code"})
                 else:
-                    raw_hs.append((abbr, text_out, comment))
+                    raw_hs.append((abbr, text_out, comment, hotif))
             else:
-                raw_hs.append((abbr, _unescape(repl.strip()), comment))
+                raw_hs.append((abbr, _unescape(repl.strip()), comment, hotif))
             comment = ""
             i += 1
             continue
@@ -133,15 +158,15 @@ def parse_script(text: str) -> ParsedScript:
         hk = _split_hotkey(stripped)
         if hk:
             combo, repl = hk
-            if repl == "" or repl == "{":
-                block, i = _read_body(lines, i, repl)
+            if repl.strip() in ("", "{"):
+                block, i = _read_body(lines, i)
                 text_out = _text_from_statements(block)
             else:
                 text_out = _parse_send(repl.strip())
             if not text_out:
                 skipped.append({"kind": "hotkey", "source": combo, "reason": "runs AutoHotkey code"})
             else:
-                raw_hk.append((combo, text_out, comment))
+                raw_hk.append((combo, text_out, comment, hotif))
             comment = ""
             i += 1
             continue
@@ -149,10 +174,16 @@ def parse_script(text: str) -> ParsedScript:
         comment = ""
         i += 1
 
-    symbol = _trigger_symbol([abbr for abbr, _, _ in raw_hs])
+    symbol = _trigger_symbol([abbr for abbr, _, _, _ in raw_hs])
     hotstrings = _build_hotstrings(raw_hs, symbol)
     hotkeys = _build_hotkeys(raw_hk, skipped)
-    return ParsedScript(symbol=symbol, hotstrings=hotstrings, hotkeys=hotkeys, skipped=skipped)
+    return ParsedScript(
+        symbol=symbol,
+        hotstrings=hotstrings,
+        hotkeys=hotkeys,
+        skipped=skipped,
+        scanned_lines=len(lines),
+    )
 
 
 def same_trigger(left: str, right: str, ignore: set[str]) -> bool:
@@ -255,6 +286,7 @@ def apply_import(
         "replaced_hotstrings": replace_hs,
         "replaced_hotkeys": replace_hk,
         "skipped": skipped,
+        "scanned_lines": parsed.scanned_lines,
     }
 
 
@@ -285,9 +317,9 @@ def _canonical(abbr: str, symbol: str) -> str:
     return abbr
 
 
-def _build_hotstrings(rows: list[tuple[str, str, str]], symbol: str) -> list[dict[str, Any]]:
+def _build_hotstrings(rows: list[tuple[str, str, str, str]], symbol: str) -> list[dict[str, Any]]:
     built = []
-    for abbr, template, comment in rows:
+    for abbr, template, comment, hotif in rows:
         trigger = _canonical(abbr, symbol)
         built.append({
             "id": _slug(trigger),
@@ -295,16 +327,16 @@ def _build_hotstrings(rows: list[tuple[str, str, str]], symbol: str) -> list[dic
             "enabled": True,
             "category": "Imported",
             "type": "static",
-            "description": comment or _short(template),
+            "description": _describe(comment, hotif, template),
             "template": template,
             "output": "paste",
         })
     return built
 
 
-def _build_hotkeys(rows: list[tuple[str, str, str]], skipped: list[dict[str, str]]) -> list[dict[str, Any]]:
+def _build_hotkeys(rows: list[tuple[str, str, str, str]], skipped: list[dict[str, str]]) -> list[dict[str, Any]]:
     built = []
-    for combo_raw, template, comment in rows:
+    for combo_raw, template, comment, hotif in rows:
         combo = _ahk_combo(combo_raw)
         if not combo:
             skipped.append({"kind": "hotkey", "source": combo_raw, "reason": "could not read the key"})
@@ -313,11 +345,18 @@ def _build_hotkeys(rows: list[tuple[str, str, str]], skipped: list[dict[str, str
             "id": _slug(combo.replace("+", "_")),
             "combo": combo,
             "enabled": True,
-            "description": comment or f"Types {_short(template)}",
+            "description": _describe(comment, hotif, f"Types {_short(template)}"),
             "action": "paste_text",
             "template": template,
         })
     return built
+
+
+def _describe(comment: str, hotif: str, fallback: str) -> str:
+    text = comment or fallback
+    if hotif:
+        return f"Only when {hotif}. {text}"
+    return text
 
 
 def _slug(text: str) -> str:
@@ -339,6 +378,138 @@ def _unique_id(base: str, used: set[str]) -> str:
 def _short(text: str) -> str:
     line = text.strip().split("\n", 1)[0]
     return line if len(line) <= 80 else line[:77] + "..."
+
+
+def _without_block_comments(text: str) -> str:
+    """Blank out /* */ comments, including ones that span many lines, and keep the line breaks."""
+    out: list[str] = []
+    i = 0
+    quote = ""
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "`" and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            chunk = text[i:] if end < 0 else text[i : end + 2]
+            out.append("\n" * chunk.count("\n"))
+            if end < 0:
+                break
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_context_directive(line: str) -> bool:
+    return re.match(r"(?i)#(?:hotif|ifwinactive|ifwinexist|if)\b", line) is not None
+
+
+def _context_text(line: str) -> str:
+    parts = line.split(None, 1)
+    return parts[1].strip() if len(parts) > 1 else ""
+
+
+def _join_call(lines: list[str], index: int) -> tuple[str, int]:
+    """A Hotstring() or Hotkey() call that is split across lines, returned as one statement."""
+    first, _ = _split_comment(lines[index])
+    if not (_HOTSTRING_CALL.match(first.strip()) or _HOTKEY_CALL.match(first.strip())):
+        return lines[index], index
+    buf = lines[index]
+    depth = _paren_depth(buf)
+    j = index
+    while depth > 0 and j + 1 < len(lines) and j - index < 30:
+        j += 1
+        buf += " " + lines[j].strip()
+        depth = _paren_depth(buf)
+    return buf, j
+
+
+def _paren_depth(text: str) -> int:
+    depth = 0
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "`" and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "`" and i + 1 < len(text):
+            i += 2
+            continue
+        i += 1
+    return depth
+
+
+def _brace_delta(line: str) -> int:
+    code, _ = _split_comment(line)
+    delta = 0
+    quote = ""
+    i = 0
+    while i < len(code):
+        ch = code[i]
+        if quote:
+            if ch == "`" and i + 1 < len(code):
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch == "{":
+            delta += 1
+        elif ch == "}":
+            delta -= 1
+        elif ch == "`" and i + 1 < len(code):
+            i += 2
+            continue
+        i += 1
+    return delta
+
+
+def _v1_command(line: str) -> tuple[str, str, str | None] | None:
+    """Hotstring, :*:btw, by the way  or  Hotkey, ^!c, Label."""
+    matched = re.match(r"(?i)^(Hotstring|Hotkey)\s*,\s*(.+)$", line)
+    if not matched:
+        return None
+    kind = matched.group(1).lower()
+    rest = matched.group(2).strip()
+    spec, _, repl = rest.partition(",")
+    spec = spec.strip()
+    if kind == "hotstring":
+        abbr = _abbreviation(spec)
+        if not repl.strip():
+            return kind, abbr, None
+        return kind, abbr, _unescape(repl.strip())
+    sent = _parse_send(repl.strip()) if repl.strip() else None
+    return kind, spec, sent
 
 
 def _split_comment(line: str) -> tuple[str, str]:
@@ -406,7 +577,7 @@ def _split_hotkey(line: str) -> tuple[str, str] | None:
     if sep < 0:
         return None
     head, rest = line[:sep], line[sep + 2 :]
-    if not head or any(ch.isspace() for ch in head):
+    if not head or any(ch.isspace() for ch in head) or not _ahk_combo(head):
         return None
     return head, rest
 
@@ -440,7 +611,14 @@ def _ahk_key(raw: str) -> str:
         if text == "=":
             return "equal"
         return text.lower()
-    return _KEY_NAMES.get(text.lower(), "")
+    named = _KEY_NAMES.get(text.lower())
+    if named:
+        return named
+    if re.fullmatch(r"f\d{1,2}", text, re.I):
+        return text.lower()
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", text):
+        return text.lower()
+    return ""
 
 
 def _norm_combo(combo: str) -> str:
@@ -557,24 +735,24 @@ def _unquote(token: str) -> str | None:
     return None
 
 
-def _read_body(lines: list[str], index: int, first: str) -> tuple[list[str], int]:
-    """Lines that belong to a hotkey or hotstring whose replacement is a block or the following lines."""
+def _read_body(lines: list[str], index: int) -> tuple[list[str], int]:
+    """Lines that belong to a hotkey or hotstring whose replacement is a block or the following lines.
+
+    Braces inside quotes are not counted, and a block that never closes stops after a few
+    hundred lines so the rest of a large script is still reviewed.
+    """
     body: list[str] = []
-    if first == "{":
-        body.append("{")
     i = index + 1
-    if first == "" and i < len(lines) and lines[i].strip() == "{":
-        body.append("{")
+    depth = _brace_delta(lines[index])
+    if depth <= 0 and i < len(lines) and lines[i].strip() == "{":
+        body.append(lines[i])
+        depth = 1
         i += 1
-    depth = body.count("{")
-    if depth:
-        while i < len(lines):
+    if depth > 0:
+        while i < len(lines) and depth > 0 and i - index < 400:
             body.append(lines[i])
-            code, _ = _split_comment(lines[i])
-            depth += code.count("{") - code.count("}")
+            depth += _brace_delta(lines[i])
             i += 1
-            if depth <= 0:
-                break
         return body, i - 1
     while i < len(lines):
         code, _ = _split_comment(lines[i])
@@ -584,9 +762,7 @@ def _read_body(lines: list[str], index: int, first: str) -> tuple[list[str], int
                 body.append(lines[i])
                 i += 1
             break
-        if stripped.startswith(("Hotstring", "Hotkey")) or (
-            stripped.startswith((":", "#", "^", "!", "+")) and "::" in stripped
-        ):
+        if stripped.startswith(("Hotstring", "Hotkey")) or _split_hotstring(stripped) or _split_hotkey(stripped):
             break
         body.append(lines[i])
         i += 1
@@ -622,5 +798,7 @@ def _parse_send(statement: str) -> str | None:
     if rest.lower().startswith("{text}"):
         return rest[6:]
     if rest.startswith(","):
-        return rest[1:].strip()
-    return None
+        rest = rest[1:].strip()
+    if not rest or rest[0] in "^!+#{":
+        return None
+    return rest

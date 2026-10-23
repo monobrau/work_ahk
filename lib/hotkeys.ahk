@@ -58,7 +58,7 @@ class SharedHotkeys {
             ahk := this.ToAhk(rule.Get("combo", ""))
             if (action = "" || ahk = "")
                 continue
-            if !this.Register(ahk, action, &err)
+            if !this.Register(ahk, action, &err, false, rule)
                 rejected.Push(rule.Get("combo", ahk) " (" err ")")
             else if (action = "show_help")
                 helpCombo := ahk
@@ -74,11 +74,12 @@ class SharedHotkeys {
         this.Stamp := stamp
     }
 
-    static Register(ahk, action, &err := "", alternate := false) {
+    static Register(ahk, action, &err := "", alternate := false, rule := "") {
         err := ""
         if this.Bound.Has(ahk)
             return true
-        try Hotkey(ahk, this.Bind(action), "On")
+        text := rule is Map ? rule.Get("template", "") : ""
+        try Hotkey(ahk, this.Bind(action, text), "On")
         catch as caught {
             err := caught.Message
             return false
@@ -90,12 +91,17 @@ class SharedHotkeys {
     }
 
     ; Each call gets its own copy of the action. A loop variable would be shared.
-    static Bind(action) {
+    static Bind(action, text := "") {
         act := action
-        return (*) => SharedHotkeys.Fire(act)
+        typed := text
+        return (*) => SharedHotkeys.Fire(act, typed)
     }
 
-    static Fire(action) {
+    static Fire(action, text := "") {
+        if (action = "paste_text") {
+            SharedHotstrings.Output(text, "paste")
+            return
+        }
         switch action {
             case "open_soc_ticket": OpenSocTicket()
             case "open_cw_ticket": OpenCwTicket()

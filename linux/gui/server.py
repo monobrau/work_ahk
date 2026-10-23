@@ -141,7 +141,7 @@ def import_ahk(payload: ImportPayload) -> dict[str, Any]:
             _store.save_hotkeys(plan["hotkeys"])
     summary = {key: plan[key] for key in (
         "symbol", "mode", "added_hotstrings", "added_hotkeys",
-        "replaced_hotstrings", "replaced_hotkeys", "skipped",
+        "replaced_hotstrings", "replaced_hotkeys", "skipped", "scanned_lines",
     )}
     summary["errors"] = errors
     return summary

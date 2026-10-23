@@ -2,7 +2,7 @@ import json
 import re
 
 from workshortcuts.handlers import RuleHandler
-from workshortcuts.paths import LINUX_ROOT
+from workshortcuts.paths import LINUX_ROOT, REPO_ROOT
 
 
 def _actions() -> list[str]:
@@ -20,3 +20,13 @@ def test_every_hotkey_action_can_be_picked_in_the_gui():
     offered = set(re.findall(r'<option value="([a-z_]+)">', html))
     missing = [action for action in _actions() if action not in offered]
     assert not missing, missing
+
+
+def test_a_hotkey_that_types_text_can_be_added_and_edited():
+    html = (LINUX_ROOT / "gui" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'value="paste_text"' in html
+    assert 'name="template"' in html
+    editor = (LINUX_ROOT / "gui" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "hkPersisted" in editor
+    windows = (REPO_ROOT / "lib" / "hotkeys.ahk").read_text(encoding="utf-8")
+    assert 'action = "paste_text"' in windows
