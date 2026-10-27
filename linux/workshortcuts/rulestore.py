@@ -16,6 +16,11 @@ log = logging.getLogger(__name__)
 
 _FILES = (("hotstrings", "hotstrings.json"), ("hotkeys", "hotkeys.json"), ("banks", "phrase_banks.json"))
 _BANK_REF = re.compile(r"\{\{\s*random:\s*([^{}\s]+)\s*\}\}")
+# Combos this repo used to ship. A machine still on one has not picked its own key, so it follows
+# the current default. Paste used to be V; V is VirusTotal now, and Space is the paste key.
+_RETIRED_HOTKEY_COMBOS = {
+    "keeper_paste": frozenset({"ctrl+alt+shift+v"}),
+}
 
 
 def trigger_symbol(raw: str) -> str:
@@ -67,6 +72,30 @@ def _entry_ids(items: Any) -> list[str]:
     return [str(r["id"]) for r in items if isinstance(r, dict) and r.get("id")]
 
 
+def _follow_retired_hotkey_combos(items: Any, defaults: Any) -> bool:
+    """Point a hotkey still on a retired combo at the combo the repo ships now."""
+    if not isinstance(items, list) or not isinstance(defaults, list):
+        return False
+    by_id = {str(rule.get("id")): rule for rule in defaults if isinstance(rule, dict) and rule.get("id")}
+    changed = False
+    for rule in items:
+        if not isinstance(rule, dict):
+            continue
+        retired = _RETIRED_HOTKEY_COMBOS.get(str(rule.get("id", "")))
+        current = by_id.get(str(rule.get("id", "")))
+        if not retired or not current:
+            continue
+        combo = str(rule.get("combo", "")).strip().lower()
+        new_combo = str(current.get("combo", "")).strip().lower()
+        if combo not in retired or combo == new_combo:
+            continue
+        rule["combo"] = current.get("combo", rule.get("combo"))
+        if current.get("description"):
+            rule["description"] = current["description"]
+        changed = True
+    return changed
+
+
 class RuleStore:
     def __init__(
         self,
@@ -97,7 +126,11 @@ class RuleStore:
 
     def _add_new_defaults(self) -> None:
         """Copy entries that are new in the repo's defaults into this machine's files. Each one is
-        copied once, so an entry changed or deleted on this machine is left that way."""
+        copied once, so an entry changed or deleted on this machine is left that way.
+
+        A hotkey still sitting on a combo this repo no longer ships follows the current default.
+        A combo the user changed is left alone.
+        """
         if self.defaults_dir is None:
             return
         seen_path = self.hotstrings_path.parent / "defaults_seen.json"
@@ -109,11 +142,10 @@ class RuleStore:
                 continue
             known = set(seen.get(key, []))
             new_ids = [entry_id for entry_id in _entry_ids(defaults) if entry_id not in known]
-            if not new_ids:
-                continue
             local_path = locals_by_key[key]
             items = _read_json(local_path, {}).get(key, type(defaults)())
             present = set(_entry_ids(items))
+            added = False
             for entry_id in new_ids:
                 if entry_id in present:
                     continue
@@ -121,9 +153,15 @@ class RuleStore:
                     items[entry_id] = defaults[entry_id]
                 else:
                     items.append(next(r for r in defaults if isinstance(r, dict) and str(r.get("id")) == entry_id))
-            _write_json(local_path, {key: items})
-            seen[key] = sorted(known | set(new_ids))
-            _write_json(seen_path, seen)
+                added = True
+            retired = key == "hotkeys" and _follow_retired_hotkey_combos(items, defaults)
+            if not added and not retired and not new_ids:
+                continue
+            if added or retired:
+                _write_json(local_path, {key: items})
+            if new_ids:
+                seen[key] = sorted(known | set(new_ids))
+                _write_json(seen_path, seen)
 
     def reload(self) -> None:
         with self._lock:

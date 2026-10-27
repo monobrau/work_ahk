@@ -107,6 +107,45 @@ def test_a_custom_trigger_character_replaces_only_a_leading_colon():
             assert store.trigger_map() == {";hi": "hi", "@iso": "iso"}
 
 
+def test_a_paste_hotkey_still_on_v_moves_to_space_and_a_custom_combo_stays():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        old = {
+            "id": "keeper_paste",
+            "combo": "ctrl+alt+shift+v",
+            "description": "Keeper: type the text in the fill panel's paste box",
+        }
+        _defaults(root, [old])
+        store = _store(root)
+        store.upsert_hotkey({"id": "keeper_custom", "combo": "ctrl+alt+shift+v", "description": "mine"})
+        _defaults(root, [
+            {
+                "id": "keeper_paste",
+                "combo": "ctrl+alt+shift+space",
+                "description": "Keeper: type the clipboard, or the fill panel's paste box text when Use box is ticked",
+            },
+            {"id": "virustotal", "combo": "ctrl+alt+shift+v", "description": "VirusTotal lookup"},
+        ])
+        store.reload()
+        paste = store.get_hotkey("keeper_paste")
+        assert paste["combo"] == "ctrl+alt+shift+space"
+        assert "clipboard" in paste["description"]
+        assert store.get_hotkey("virustotal")["combo"] == "ctrl+alt+shift+v"
+        assert store.get_hotkey("keeper_custom")["combo"] == "ctrl+alt+shift+v"
+
+
+def test_a_paste_hotkey_the_user_moved_off_v_stays_where_they_put_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _defaults(root, [{"id": "keeper_paste", "combo": "ctrl+alt+shift+v", "description": "old"}])
+        store = _store(root)
+        store.upsert_hotkey({"id": "keeper_paste", "combo": "ctrl+shift+p", "description": "mine"})
+        _defaults(root, [{"id": "keeper_paste", "combo": "ctrl+alt+shift+space", "description": "new"}])
+        store.reload()
+        assert store.get_hotkey("keeper_paste")["combo"] == "ctrl+shift+p"
+        assert store.get_hotkey("keeper_paste")["description"] == "mine"
+
+
 def test_a_pull_that_changes_the_defaults_is_picked_up_by_the_poller():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
