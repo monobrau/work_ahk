@@ -1,0 +1,65 @@
+import json
+from unittest import mock
+
+from workshortcuts import kwinswallow
+
+
+def test_a_hotkey_becomes_a_kde_shortcut():
+    assert kwinswallow.kde_sequence("ctrl+alt+shift+p") == "Ctrl+Alt+Shift+P"
+    assert kwinswallow.kde_sequence("ctrl+alt+shift+space") == "Ctrl+Alt+Shift+Space"
+    assert kwinswallow.kde_sequence("ctrl+shift+grave") == "Ctrl+Shift+`"
+    assert kwinswallow.kde_sequence("p") is None
+    assert kwinswallow.kde_sequence("ctrl+nope") is None
+
+
+def test_sync_reloads_a_kwin_script_that_registers_exactly_these_shortcuts():
+    calls: list[tuple] = []
+
+    def kwin(method: str, *args: str) -> None:
+        calls.append((method, args))
+
+    with mock.patch.object(kwinswallow, "active", True), \
+            mock.patch.object(kwinswallow, "_kwin", kwin), \
+            mock.patch.object(kwinswallow, "_script_path", lambda: _path()):
+        kwinswallow.sync(["ctrl+alt+shift+p", "ctrl+shift+grave", "ctrl+alt+shift+space"])
+
+    script = _path().read_text(encoding="utf-8")
+    assert json.loads(script.split("=", 1)[1].split(";", 1)[0]) == [
+        "Ctrl+Alt+Shift+P",
+        "Ctrl+Alt+Shift+Space",
+        "Ctrl+Shift+`",
+    ]
+    assert "registerShortcut('ws-' + shortcuts[i], 'Work Shortcuts', shortcuts[i]" in script
+    assert calls == [
+        ("unloadScript", (kwinswallow.PLUGIN,)),
+        ("loadScript", (str(_path()), kwinswallow.PLUGIN)),
+        ("start", ()),
+    ]
+
+
+def test_sync_does_nothing_until_the_daemon_turns_it_on():
+    with mock.patch.object(kwinswallow, "active", False), \
+            mock.patch.object(kwinswallow, "_kwin") as kwin:
+        kwinswallow.sync(["ctrl+alt+shift+p"])
+    kwin.assert_not_called()
+
+
+def test_activate_follows_the_desktop():
+    with mock.patch.dict("os.environ", {"KDE_FULL_SESSION": "true", "HYPRLAND_INSTANCE_SIGNATURE": ""}, clear=True):
+        kwinswallow.activate()
+        assert kwinswallow.active is True
+    with mock.patch.dict(
+        "os.environ",
+        {"KDE_FULL_SESSION": "true", "HYPRLAND_INSTANCE_SIGNATURE": "abc"},
+        clear=True,
+    ):
+        kwinswallow.activate()
+        assert kwinswallow.active is False
+    kwinswallow.active = False
+
+
+def _path():
+    from pathlib import Path
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "workshortcuts-swallow-test.js"

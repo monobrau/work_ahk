@@ -144,15 +144,19 @@ class EvdevListener:
                 self._hotkey_map[combo] = hk["id"]
         self._hotkey_mod_sets = hotkey_modifier_sets(self._hotkey_map)
         log.info("Listener rules reloaded (%d triggers, %d hotkeys)", len(self.matcher._ordered), len(self._hotkey_map))
-        from .hyprswallow import sync
+        from .hyprswallow import sync as swallow_on_hyprland
+        from .kwinswallow import sync as swallow_on_kde
 
-        sync(self._hotkey_map)
+        swallow_on_hyprland(self._hotkey_map)
+        swallow_on_kde(self._hotkey_map)
 
     def stop(self) -> None:
         self._stop.set()
-        from .hyprswallow import clear
+        from .hyprswallow import clear as clear_hyprland
+        from .kwinswallow import clear as clear_kde
 
-        clear()
+        clear_hyprland()
+        clear_kde()
 
     def modifiers_down(self) -> bool:
         return any(self._mods.values())

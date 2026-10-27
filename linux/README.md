@@ -109,7 +109,7 @@ Sign-in details:
 | `Ctrl+Alt+Shift+H` | Hide or show the fill panel. The open record stays (Qt window only) |
 | `Ctrl+Alt+Shift+D` | Ctrl+Alt+Del in the focused ScreenConnect session (Windows: sent as ScreenConnect's `Ctrl+Alt+Home`; Linux: presses the Java viewer's own Ctrl+Alt+Del button, which needs a JDK) |
 
-These use `Ctrl+Alt+Shift` so they are not also a browser or terminal shortcut. On Omarchy, Hyprland swallows the chord before the focused window sees it. That matters in ScreenConnect: Chrome's system print dialog is Ctrl+Alt+P, and holding Shift as well does not stop it, so the guest's Chrome or Firefox opens print. Windows does not do that, because AutoHotkey consumes the chord and only the typed text reaches the guest. Change the hotkeys in the GUI's **Hotkeys** tab.
+These use `Ctrl+Alt+Shift` so they are not also a browser or terminal shortcut. The chord is consumed before the focused window sees it: AutoHotkey on Windows, Hyprland on Omarchy, and KWin on Fedora. That matters in ScreenConnect: Chrome's system print dialog is Ctrl+Alt+P, and holding Shift as well does not stop it, so without this the guest's Chrome or Firefox opens print. Change the hotkeys in the GUI's **Hotkeys** tab.
 
 ### Using it
 
