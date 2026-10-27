@@ -138,7 +138,7 @@ ShowAbout() {
     Press Ctrl+Shift+H (or tray menu) for the shortcuts reference
     )"
 
-    MsgBox(aboutText, "About Work Shortcuts", "Icon i")
+    MsgBox(aboutText, "About Work Shortcuts", "Iconi")
 }
 
 EditConfig() {
