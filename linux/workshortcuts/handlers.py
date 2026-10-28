@@ -21,6 +21,7 @@ from .config import Config
 from .dialogs import DialogBridge
 from .network import SessionKind, fetch_public_ip, open_path_with_fallback, open_url
 from .rulestore import RuleStore, active_trigger, trigger_symbol
+from .keeper_hotkeys import is_keeper_action
 from .keeperservice import KeeperService
 from .template import TemplateEngine, tidy
 
@@ -158,6 +159,8 @@ class RuleHandler:
         if not rule or not rule.get("enabled", True):
             return
         action = rule.get("action", "")
+        if is_keeper_action(action):
+            return
         log.info(
             "Hotkey %s (action=%s, combo=%r, session=%s)",
             rule_id,

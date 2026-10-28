@@ -223,8 +223,13 @@ class RuleStore:
             return [r for r in self.hotstrings if r.get("enabled", True)]
 
     def enabled_hotkeys(self) -> list[dict[str, Any]]:
+        from .keeper_hotkeys import is_keeper_action
+
         with self._lock:
-            return [r for r in self.hotkeys if r.get("enabled", True)]
+            return [
+                r for r in self.hotkeys
+                if r.get("enabled", True) and not is_keeper_action(r.get("action"))
+            ]
 
     def _trigger_symbol(self) -> str:
         try:

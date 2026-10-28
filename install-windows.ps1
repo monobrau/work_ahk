@@ -1,5 +1,6 @@
 # One-step install for Windows: AutoHotkey v2, Python and its packages, config.ini,
-# a Startup shortcut, a Start menu entry for Keeper Fill, then starts Work Shortcuts.
+# Startup shortcuts for Work Shortcuts and Keeper Fill, a Start menu entry for
+# Keeper Fill, then starts both. They are separate apps and share config.ini.
 # Run install-windows.cmd, or: powershell -ExecutionPolicy Bypass -File install-windows.ps1
 # Safe to run again.
 $ErrorActionPreference = "Stop"
@@ -115,24 +116,39 @@ if ($existing) {
     $link.Save()
     Write-Host "Added Work Shortcuts.lnk to your Startup folder"
 }
-
-Step "Start menu"
-$pyw = Find-Pyw
-$programs = [Environment]::GetFolderPath("Programs")
-if (-not $pyw) {
-    Write-Host "pyw.exe was not found, so Keeper Fill was not added to the Start menu."
+$KeeperAhk = Join-Path $Repo "keeper.ahk"
+$keeperIcon = Join-Path $Repo "linux\data\icons\keeper-fill.ico"
+$keeperStartup = Get-ChildItem $startup -Filter *.lnk | Where-Object {
+    $link = $shell.CreateShortcut($_.FullName)
+    ($link.TargetPath + " " + $link.Arguments) -like "*$KeeperAhk*"
+}
+if ($keeperStartup) {
+    Write-Host "Keeper Fill already starts at login ($($keeperStartup[0].Name))"
 } else {
-    $keeper = $shell.CreateShortcut((Join-Path $programs "Keeper Fill.lnk"))
-    $keeper.TargetPath = $pyw
-    $keeper.Arguments = "-3 -m workshortcuts.keeper_win launch"
-    $keeper.WorkingDirectory = Join-Path $Repo "linux"
-    $keeper.Description = "Start Keeper Fill"
-    $keeper.Save()
-    Write-Host "Added Keeper Fill.lnk to the Start menu"
+    $link = $shell.CreateShortcut((Join-Path $startup "Keeper Fill.lnk"))
+    $link.TargetPath = $ahk
+    $link.Arguments = "`"$KeeperAhk`""
+    $link.WorkingDirectory = $Repo
+    $link.Description = "Start Keeper Fill"
+    if (Test-Path -LiteralPath $keeperIcon) { $link.IconLocation = "$keeperIcon,0" }
+    $link.Save()
+    Write-Host "Added Keeper Fill.lnk to your Startup folder"
 }
 
-Step "Starting Work Shortcuts"
+Step "Start menu"
+$programs = [Environment]::GetFolderPath("Programs")
+$keeper = $shell.CreateShortcut((Join-Path $programs "Keeper Fill.lnk"))
+$keeper.TargetPath = $ahk
+$keeper.Arguments = "`"$KeeperAhk`" show"
+$keeper.WorkingDirectory = $Repo
+$keeper.Description = "Start Keeper Fill"
+if (Test-Path -LiteralPath $keeperIcon) { $keeper.IconLocation = "$keeperIcon,0" }
+$keeper.Save()
+Write-Host "Added Keeper Fill.lnk to the Start menu"
+
+Step "Starting Work Shortcuts and Keeper Fill"
 Start-Process $ahk -ArgumentList "/restart", "`"$MainAhk`"" -WorkingDirectory $Repo
+Start-Process $ahk -ArgumentList "/restart", "`"$KeeperAhk`"", "show" -WorkingDirectory $Repo
 
 Step "Done"
 Write-Host "Keeper Fill Setup opens in a few seconds if Keeper is not signed in yet; follow its steps."

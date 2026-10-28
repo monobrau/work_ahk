@@ -1,3 +1,4 @@
+import json
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -31,10 +32,39 @@ def test_sync_replaces_the_previous_binds_and_remembers_them():
     assert "hl.unbind('CTRL + ALT + SHIFT + P')" in script
     assert "hl.bind('CTRL + ALT + SHIFT + P', function() end, { dont_inhibit = true" in script
     assert "hl.bind('CTRL + ALT + SHIFT + SPACE', function() end, { dont_inhibit = true" in script
-    assert state.read_text(encoding="utf-8").splitlines() == [
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["workshortcuts"] == [
         "CTRL + ALT + SHIFT + P",
         "CTRL + ALT + SHIFT + SPACE",
     ]
+
+
+def test_keeper_fill_keeps_its_binds_when_work_shortcuts_restarts():
+    state = Path(tempfile.mkdtemp()) / "binds"
+    state.write_text(
+        json.dumps({"workshortcuts": ["CTRL + ALT + SHIFT + V"]}) + "\n",
+        encoding="utf-8",
+    )
+    sent: list[str] = []
+
+    def command(text: str, timeout: float = 1.0) -> str:
+        sent.append(text)
+        return "ok"
+
+    with mock.patch.object(hyprswallow, "active", True), \
+            mock.patch.object(hyprswallow, "_state_path", lambda: state), \
+            mock.patch.object(hyprswallow, "_command", command):
+        hyprswallow.sync(["ctrl+alt+shift+p"], owner="keeper")
+        hyprswallow.clear(owner="keeper")
+
+    first = sent[0].removeprefix("eval ")
+    assert "hl.bind('CTRL + ALT + SHIFT + P'" in first
+    assert "hl.bind('CTRL + ALT + SHIFT + V'" in first
+    second = sent[1].removeprefix("eval ")
+    assert "hl.unbind('CTRL + ALT + SHIFT + P'" in second
+    assert "hl.bind('CTRL + ALT + SHIFT + V'" in second
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved == {"workshortcuts": ["CTRL + ALT + SHIFT + V"]}
 
 
 def test_sync_does_nothing_until_the_daemon_turns_it_on():

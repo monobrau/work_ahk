@@ -57,7 +57,6 @@ try {
     #Include lib/ticket_responses.ahk
     #Include lib/system_tools.ahk
     #Include lib/subnet_calc.ahk
-    #Include lib/keeper_fill.ahk
     #Include lib/hotstrings.ahk
     #Include lib/hotkeys.ahk
 
@@ -83,7 +82,6 @@ A_TrayMenu.Add("Edit Hotstrings…", (*) => SharedHotstrings.OpenEditor())
 A_TrayMenu.Add("Open Config File", (*) => EditConfig())
 A_TrayMenu.Add("Open Script Folder", (*) => Run(A_ScriptDir))
 A_TrayMenu.Add("View README", (*) => ViewReadme())
-A_TrayMenu.Add("Keeper Fill Setup", (*) => KeeperSetup.Show())
 A_TrayMenu.Add()
 A_TrayMenu.Add("Restart", (*) => RestartWorkShortcuts())
 A_TrayMenu.Add("Reload Script", (*) => Reload())
@@ -94,8 +92,7 @@ A_TrayMenu.Add("Quit", (*) => QuitWorkShortcuts())
 ; =============================================================================
 
 RestartWorkShortcuts(*) {
-    ; Keeper Fill and the hotstring editor are separate processes. A plain reload leaves them
-    ; running on the old code, and the new script's start then skips them.
+    ; The hotstring editor is a separate process. A plain reload leaves it running on the old code.
     StopBackground(true)
     Reload()
 }
@@ -110,9 +107,8 @@ StopBackground(includeEditor) {
         wmi := ComObject("WbemScripting.SWbemLocator").ConnectServer()
         for proc in wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'python.exe' OR Name = 'pythonw.exe'") {
             cmd := proc.CommandLine
-            keeper := InStr(cmd, "workshortcuts.keeper_")
             editor := includeEditor && (InStr(cmd, "gui\launch.py") || InStr(cmd, "gui/launch.py"))
-            if (keeper || editor)
+            if editor
                 try ProcessClose(proc.ProcessId)
         }
     }

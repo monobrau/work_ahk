@@ -19,6 +19,9 @@ if ! systemctl --user cat workshortcuts.service >/dev/null 2>&1; then
 fi
 
 systemctl --user start workshortcuts.service workshortcuts-gui.service
+if systemctl --user cat keeper-fill.service >/dev/null 2>&1; then
+  systemctl --user start keeper-fill.service
+fi
 
 echo "Work Shortcuts is running."
 echo "Settings: http://127.0.0.1:17865/"

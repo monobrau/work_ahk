@@ -385,7 +385,7 @@ def test_after_an_update_each_os_restarts_in_its_own_way():
         with mock.patch.object(keeperqt.sys, "platform", "win32"):
             keeperqt.KeeperApp._update_done(app, ["lib/keeper_fill.ahk", "linux/x.py"])
         assert "Work Shortcuts" in app._show_notice.call_args.args[1]
-        later.assert_called_with(2000, app._restart_windows)
+        later.assert_called_with(2000, app._restart_after_update)
 
         app = _app()
         with mock.patch.object(keeperqt.sys, "platform", "win32"):
@@ -395,11 +395,11 @@ def test_after_an_update_each_os_restarts_in_its_own_way():
         app = _app()
         with mock.patch.object(keeperqt.sys, "platform", "linux"), mock.patch.object(keeperqt, "_service_is_installed", return_value=True):
             keeperqt.KeeperApp._update_done(app, ["linux/x.py"])
-        later.assert_called_with(2000, app.restart_service)
+        later.assert_called_with(2000, app._restart_after_update)
 
         later.reset_mock()
         app = _app()
-        with mock.patch.object(keeperqt.sys, "platform", "linux"), mock.patch.object(keeperqt, "_service_is_installed", return_value=False):
+        with mock.patch.object(keeperqt.sys, "platform", "linux"), mock.patch.object(keeperqt, "_service_is_installed", return_value=False), mock.patch.object(keeperqt, "_keeper_service_installed", return_value=False):
             keeperqt.KeeperApp._update_done(app, ["linux/x.py"])
         later.assert_not_called()
         assert "Restart Keeper Fill" in app._show_notice.call_args.args[1]

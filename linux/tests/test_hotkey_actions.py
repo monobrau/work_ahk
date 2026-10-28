@@ -22,6 +22,16 @@ def test_every_hotkey_action_can_be_picked_in_the_gui():
     assert not missing, missing
 
 
+def test_keeper_chords_are_not_work_shortcut_hotkeys():
+    assert not [action for action in _actions() if action.startswith("keeper_")]
+    html = (LINUX_ROOT / "gui" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "keeper_" not in html
+    windows = (REPO_ROOT / "main.ahk").read_text(encoding="utf-8")
+    assert "keeper_fill.ahk" not in windows
+    keeper = (REPO_ROOT / "keeper.ahk").read_text(encoding="utf-8")
+    assert "^!+k" in keeper and "KeeperFill.Command" in keeper
+
+
 def test_a_hotkey_that_types_text_can_be_added_and_edited():
     html = (LINUX_ROOT / "gui" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'value="paste_text"' in html

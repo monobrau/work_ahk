@@ -7,7 +7,8 @@
 ; default in linux\data is used. A save is picked up within a couple of seconds.
 ;
 ; Ctrl+Alt+S (the subnet calculator) stays in lib\subnet_calc.ahk. It is not
-; in the shared list.
+; in the shared list. Keeper Fill's chords (Ctrl+Alt+Shift+K and the rest)
+; belong to keeper.ahk, not this list. A leftover keeper_* entry is ignored.
 ; =============================================================================
 
 class SharedHotkeys {
@@ -56,7 +57,7 @@ class SharedHotkeys {
                 continue
             action := rule.Get("action", "")
             ahk := this.ToAhk(rule.Get("combo", ""))
-            if (action = "" || ahk = "")
+            if (action = "" || ahk = "" || SubStr(action, 1, 7) = "keeper_")
                 continue
             if !this.Register(ahk, action, &err, false, rule)
                 rejected.Push(rule.Get("combo", ahk) " (" err ")")
@@ -113,15 +114,6 @@ class SharedHotkeys {
             case "open_ahk_folder": OpenAhkFolder()
             case "launch_exchange": LaunchExchangeOnline()
             case "show_help": ShowShortcutsReference()
-            case "keeper_fill_macro": KeeperFill.Command("open")
-            case "keeper_search": KeeperFill.Command("search", "Keeper Fill — search")
-            case "keeper_fill_username": KeeperFill.Command("username")
-            case "keeper_fill_password": KeeperFill.Command("password")
-            case "keeper_fill_totp": KeeperFill.Command("totp")
-            case "keeper_fill_url": KeeperFill.Command("url")
-            case "keeper_fill_paste": KeeperFill.Command("paste")
-            case "keeper_toggle_panel": KeeperFill.Command("toggle", "Keeper Fill")
-            case "keeper_ctrl_alt_del": KeeperFill.Command("ctrlaltdel")
             default: TrayTip(action, "This hotkey has no Windows action", "Icon!")
         }
     }
@@ -167,6 +159,8 @@ class SharedHotkeys {
             return rows
         for rule in rules {
             if !(rule is Map) || !rule.Get("enabled", true)
+                continue
+            if (SubStr(rule.Get("action", ""), 1, 7) = "keeper_")
                 continue
             rows.Push(["Hotkey", this.Pretty(rule.Get("combo", "")), rule.Get("description", "")])
         }

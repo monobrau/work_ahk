@@ -20,6 +20,9 @@ if ! systemctl --user cat workshortcuts.service >/dev/null 2>&1; then
 fi
 
 systemctl --user start workshortcuts.service workshortcuts-gui.service
+if systemctl --user cat keeper-fill.service >/dev/null 2>&1; then
+  systemctl --user start keeper-fill.service
+fi
 "$ROOT/linux/bin/pin-omarchy-tray.sh"
 
 echo "Work Shortcuts is running."

@@ -19,6 +19,7 @@ from workshortcuts.ahkbuiltins import builtin_hotstrings
 from workshortcuts.config import Config
 from workshortcuts.paths import CONFIG_PATH
 from workshortcuts.ahkimport import apply_import
+from workshortcuts.keeper_hotkeys import is_keeper_action
 from workshortcuts.rulestore import RuleStore, bank_references, rule_texts
 from workshortcuts.template import TemplateEngine, tidy
 
@@ -227,10 +228,15 @@ def delete_hotstring(rule_id: str) -> dict[str, str]:
     return {"status": "deleted"}
 
 
+def _shortcut_hotkeys(hotkeys: list) -> list:
+    """Keeper chords belong to Keeper Fill, even if an older copy of the file still has them."""
+    return [hk for hk in hotkeys if isinstance(hk, dict) and not is_keeper_action(hk.get("action"))]
+
+
 @app.get("/api/hotkeys")
 def get_hotkeys() -> dict[str, Any]:
     _store.reload()
-    return {"hotkeys": _store.hotkeys}
+    return {"hotkeys": _shortcut_hotkeys(_store.hotkeys)}
 
 
 @app.put("/api/hotkeys")
@@ -238,6 +244,7 @@ def put_hotkeys(payload: dict[str, Any]) -> dict[str, Any]:
     hotkeys = payload.get("hotkeys")
     if not isinstance(hotkeys, list):
         raise HTTPException(400, "hotkeys must be a list")
+    hotkeys = _shortcut_hotkeys(hotkeys)
     report = conflicts.check_self_conflicts(_store.hotstrings, hotkeys)
     errors = [i for i in report if i["severity"] == "error"]
     if errors:
@@ -249,6 +256,8 @@ def put_hotkeys(payload: dict[str, Any]) -> dict[str, Any]:
 @app.post("/api/hotkeys")
 def upsert_hotkey(payload: HotkeyPayload) -> dict[str, str]:
     rule = payload.rule
+    if is_keeper_action(rule.get("action")):
+        raise HTTPException(400, "Keeper Fill hotkeys belong to Keeper Fill, not Work Shortcuts")
     if not rule.get("id") or not rule.get("combo"):
         raise HTTPException(400, "id and combo are required")
     original = payload.original_id or rule["id"]

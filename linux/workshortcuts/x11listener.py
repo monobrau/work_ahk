@@ -11,6 +11,7 @@ from Xlib.ext import record
 from Xlib.protocol import rq
 
 from .handlers import RuleHandler
+from .keeper_hotkeys import is_keeper_action
 from .listener import _normalize_combo
 from .matcher import HotstringMatcher
 from .rulestore import RuleStore
@@ -25,9 +26,17 @@ log = logging.getLogger(__name__)
 
 
 class X11Listener:
-    def __init__(self, store: RuleStore, handler: RuleHandler, *, allow_local: bool = False) -> None:
+    def __init__(
+        self,
+        store: RuleStore,
+        handler: RuleHandler,
+        *,
+        allow_local: bool = False,
+        hotkeys: list[dict] | None = None,
+    ) -> None:
         self.store = store
         self.handler = handler
+        self._fixed_hotkeys = hotkeys
         # Only fall back to local XWayland when evdev is unavailable.
         self.allow_local = allow_local
         self.matcher = HotstringMatcher()
@@ -41,16 +50,24 @@ class X11Listener:
         self._record_dpy: display.Display | None = None
         self._ctx = None
         self._reload_rules()
-        store.on_reload(self._reload_rules)
+        if hotkeys is None:
+            store.on_reload(self._reload_rules)
 
     def modifiers_down(self) -> bool:
         return any(self._mods.values())
 
     def _reload_rules(self) -> None:
-        self.matcher.set_triggers(self.store.trigger_map())
-        self.handler.templates.set_phrase_banks(self.store.phrase_banks)
+        if self._fixed_hotkeys is None:
+            self.matcher.set_triggers(self.store.trigger_map())
+            self.handler.templates.set_phrase_banks(self.store.phrase_banks)
+            rules = self.store.enabled_hotkeys()
+        else:
+            self.matcher.set_triggers({})
+            rules = self._fixed_hotkeys
         self._hotkey_map = {}
-        for hk in self.store.enabled_hotkeys():
+        for hk in rules:
+            if self._fixed_hotkeys is None and is_keeper_action(hk.get("action")):
+                continue
             combo = _normalize_combo(hk.get("combo", ""))
             if combo:
                 self._hotkey_map[combo] = hk["id"]

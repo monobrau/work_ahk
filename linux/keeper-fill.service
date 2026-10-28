@@ -1,0 +1,15 @@
+[Unit]
+Description=Keeper Fill
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/git/work_ahk/linux
+Environment=PYTHONPATH=%h/git/work_ahk/linux
+ExecStart=%h/git/work_ahk/linux/bin/run-keeper.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

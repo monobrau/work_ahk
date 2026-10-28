@@ -13,7 +13,6 @@ import threading
 from .config import Config
 from .dialogs import DialogBridge, find_local_xwayland
 from .handlers import RuleHandler
-from .keeperservice import KeeperService
 from .listener import EvdevListener
 from .paths import CONFIG_PATH, LINUX_ROOT
 from .rulestore import RuleStore
@@ -52,11 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     store = RuleStore()
-    keeper = KeeperService(config)
     from .kwinwatch import tracker as window_tracker
 
     window_tracker.start()
-    keeper.refresh_index()
     dialogs_started: list[DialogBridge] = []
     templates = TemplateEngine(config, store.phrase_banks)
 
@@ -64,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     store.start_poller(interval_s=1.0, stop_event=stop)
 
     listeners: list[object] = []
-    cleanup: list = [keeper.stop]
+    cleanup: list = []
 
     # Local console: evdev + uinput + wl-copy; dialogs on local Xwayland (not xrdp).
     evdev_listener: EvdevListener | None = None
@@ -88,24 +85,11 @@ def main(argv: list[str] | None = None) -> int:
         activate_hyprland()
         activate_kde()
         evdev_handler = RuleHandler(
-            config, store, uinject, wayland_dialogs, templates, session="wayland", keeper=keeper
+            config, store, uinject, wayland_dialogs, templates, session="wayland"
         )
         evdev_listener = EvdevListener(store, evdev_handler)
         evdev_handler.modifier_tracker = evdev_listener
         listeners.append(evdev_listener)
-        from .keeperui import KeeperUI
-
-        keeper_ui = KeeperUI(keeper, evdev_handler, *(local_x11 or (None, None)))
-        if keeper_ui.start():
-            evdev_handler.keeper_ui = keeper_ui
-            cleanup.append(keeper_ui.stop)
-            try:
-                from .keeper_setup import needs_setup
-
-                if needs_setup(config):
-                    keeper_ui.show_setup()
-            except Exception as exc:  # the setup window is a convenience; never block startup
-                log.warning("Keeper setup check failed: %s", exc)
     except Exception as exc:
         log.warning("evdev/uinput unavailable: %s", exc)
 
@@ -132,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             xinject.open(xrdp_disp)
         cleanup.append(xinject.close)
         x11_handler = RuleHandler(
-            config, store, xinject, x11_dialogs, templates, session="x11", keeper=keeper
+            config, store, xinject, x11_dialogs, templates, session="x11"
         )
         # When evdev is up, never RECORD local XWayland — that double-pastes.
         x11_listener = X11Listener(

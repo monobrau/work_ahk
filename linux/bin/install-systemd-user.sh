@@ -35,9 +35,12 @@ install_unit workshortcuts.service \
 install_unit workshortcuts-gui.service \
   "Work Shortcuts config GUI" \
   "$ROOT/bin/run-gui.sh --no-browser"
+install_unit keeper-fill.service \
+  "Keeper Fill" \
+  "$ROOT/bin/run-keeper.sh"
 
 systemctl --user daemon-reload
-systemctl --user enable --now workshortcuts.service workshortcuts-gui.service
+systemctl --user enable --now workshortcuts.service workshortcuts-gui.service keeper-fill.service
 
 DESKTOP_FILE="$ROOT/workshortcuts-gui.desktop"
 if [[ -f "$DESKTOP_FILE" ]]; then
@@ -60,7 +63,7 @@ if command -v update-desktop-database >/dev/null; then
 fi
 echo "Keeper Fill is in the application menu."
 
-echo "Started: workshortcuts.service workshortcuts-gui.service"
+echo "Started: workshortcuts.service workshortcuts-gui.service keeper-fill.service"
 echo "GUI: http://127.0.0.1:17865/"
 echo "Logs: journalctl --user -u workshortcuts-gui.service -f"
 

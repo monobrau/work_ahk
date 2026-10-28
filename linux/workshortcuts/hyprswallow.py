@@ -14,6 +14,7 @@ password. The guest never receives the chord.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -64,13 +65,20 @@ def hypr_chord(combo: str) -> str | None:
     return " + ".join([*mods, key])
 
 
-def sync(combos) -> None:
-    """Bind exactly these hotkeys so the focused window does not see them."""
+def sync(combos, owner: str = "workshortcuts") -> None:
+    """Bind this app's hotkeys, and keep the other app's binds.
+
+    Work Shortcuts and Keeper Fill each swallow their own chords. The state file
+    remembers both, so one process restarting does not drop the other's keys.
+    """
     if not active:
         return
     wanted = sorted({chord for combo in combos if (chord := hypr_chord(combo))})
-    previous = _read_state()
-    script = _script(sorted(set(previous) | set(wanted)), wanted)
+    state = _read_state()
+    previous = _union(state)
+    state[owner] = wanted
+    current = _union(state)
+    script = _script(sorted(previous | current), sorted(current))
     try:
         reply = _command(f"eval {script}", timeout=2.0)
     except OSError:
@@ -79,23 +87,26 @@ def sync(combos) -> None:
     if reply.strip() not in {"ok", ""}:
         log.warning("Hyprland did not swallow hotkeys: %s", reply.strip()[:200])
         return
-    _write_state(wanted)
-    log.info("Hyprland will swallow %d hotkey%s", len(wanted), "" if len(wanted) == 1 else "s")
+    _write_state(state)
+    log.info("Hyprland will swallow %d hotkey%s", len(current), "" if len(current) == 1 else "s")
 
 
-def clear() -> None:
-    """Remove the binds this process installed."""
+def clear(owner: str = "workshortcuts") -> None:
+    """Remove this app's binds and leave the other app's in place."""
     if not active:
         return
-    previous = _read_state()
-    if not previous:
+    state = _read_state()
+    previous = _union(state)
+    state.pop(owner, None)
+    current = _union(state)
+    if not previous and not current:
         return
     try:
-        _command(f"eval {_script(previous, [])}", timeout=2.0)
+        _command(f"eval {_script(sorted(previous), sorted(current))}", timeout=2.0)
     except OSError:
         log.warning("Could not remove Hyprland hotkey binds", exc_info=True)
         return
-    _write_state([])
+    _write_state(state)
 
 
 def _script(unbind: list[str], bind: list[str]) -> str:
@@ -122,17 +133,40 @@ def _state_path() -> Path:
     return Path(runtime) / "workshortcuts-hypr-binds"
 
 
-def _read_state() -> list[str]:
+def _union(state: dict[str, list[str]]) -> set[str]:
+    found: set[str] = set()
+    for chords in state.values():
+        found.update(chords)
+    return found
+
+
+def _read_state() -> dict[str, list[str]]:
     try:
         text = _state_path().read_text(encoding="utf-8")
     except OSError:
-        return []
-    return [line for line in text.splitlines() if line]
+        return {}
+    text = text.strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            str(owner): [chord for chord in chords if isinstance(chord, str)]
+            for owner, chords in data.items()
+            if isinstance(chords, list)
+        }
+    # Older builds stored one chord per line, all of them Work Shortcuts'.
+    return {"workshortcuts": [line for line in text.splitlines() if line]}
 
 
-def _write_state(chords: list[str]) -> None:
+def _write_state(state: dict[str, list[str]]) -> None:
     path = _state_path()
     try:
-        path.write_text("".join(f"{chord}\n" for chord in chords), encoding="utf-8")
+        path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     except OSError:
         log.warning("Could not remember Hyprland hotkey binds in %s", path)

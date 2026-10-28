@@ -10,6 +10,7 @@ from typing import Callable, Iterable
 from evdev import InputDevice, categorize, ecodes, list_devices
 
 from .handlers import RuleHandler
+from .keeper_hotkeys import is_keeper_action
 from .kwinwatch import tracker
 from .matcher import HotstringMatcher
 from .rulestore import RuleStore
@@ -109,9 +110,18 @@ _KEYMAP: dict[int, tuple[str, str]] = {
 
 
 class EvdevListener:
-    def __init__(self, store: RuleStore, handler: RuleHandler) -> None:
+    def __init__(
+        self,
+        store: RuleStore,
+        handler: RuleHandler,
+        *,
+        hotkeys: list[dict] | None = None,
+        swallow_owner: str = "workshortcuts",
+    ) -> None:
         self.store = store
         self.handler = handler
+        self._fixed_hotkeys = hotkeys
+        self._swallow_owner = swallow_owner
         self.matcher = HotstringMatcher()
         self._buffer = ""
         self._mods = {"ctrl": False, "alt": False, "shift": False, "meta": False}
@@ -132,13 +142,21 @@ class EvdevListener:
         # grab is off unless tests opt in.
         self._grab_hotkey_chords = False
         self._reload_rules()
-        store.on_reload(self._reload_rules)
+        if hotkeys is None:
+            store.on_reload(self._reload_rules)
 
     def _reload_rules(self) -> None:
-        self.matcher.set_triggers(self.store.trigger_map())
-        self.handler.templates.set_phrase_banks(self.store.phrase_banks)
+        if self._fixed_hotkeys is None:
+            self.matcher.set_triggers(self.store.trigger_map())
+            self.handler.templates.set_phrase_banks(self.store.phrase_banks)
+            rules = self.store.enabled_hotkeys()
+        else:
+            self.matcher.set_triggers({})
+            rules = self._fixed_hotkeys
         self._hotkey_map = {}
-        for hk in self.store.enabled_hotkeys():
+        for hk in rules:
+            if self._fixed_hotkeys is None and is_keeper_action(hk.get("action")):
+                continue
             combo = _normalize_combo(hk.get("combo", ""))
             if combo:
                 self._hotkey_map[combo] = hk["id"]
@@ -147,16 +165,16 @@ class EvdevListener:
         from .hyprswallow import sync as swallow_on_hyprland
         from .kwinswallow import sync as swallow_on_kde
 
-        swallow_on_hyprland(self._hotkey_map)
-        swallow_on_kde(self._hotkey_map)
+        swallow_on_hyprland(self._hotkey_map, owner=self._swallow_owner)
+        swallow_on_kde(self._hotkey_map, owner=self._swallow_owner)
 
     def stop(self) -> None:
         self._stop.set()
         from .hyprswallow import clear as clear_hyprland
         from .kwinswallow import clear as clear_kde
 
-        clear_hyprland()
-        clear_kde()
+        clear_hyprland(self._swallow_owner)
+        clear_kde(self._swallow_owner)
 
     def modifiers_down(self) -> bool:
         return any(self._mods.values())

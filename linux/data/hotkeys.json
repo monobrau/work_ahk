@@ -57,69 +57,6 @@
       "action": "show_help"
     },
     {
-      "id": "keeper_fill",
-      "combo": "ctrl+alt+shift+m",
-      "enabled": true,
-      "description": "Keeper: fill the Native App Filler sequence for the focused window",
-      "action": "keeper_fill_macro"
-    },
-    {
-      "id": "keeper_search",
-      "combo": "ctrl+alt+shift+k",
-      "enabled": true,
-      "description": "Keeper: show or hide the search window",
-      "action": "keeper_search"
-    },
-    {
-      "id": "keeper_username",
-      "combo": "ctrl+alt+shift+l",
-      "enabled": true,
-      "description": "Keeper: type the username for the active record",
-      "action": "keeper_fill_username"
-    },
-    {
-      "id": "keeper_password",
-      "combo": "ctrl+alt+shift+p",
-      "enabled": true,
-      "description": "Keeper: type the password for the active record",
-      "action": "keeper_fill_password"
-    },
-    {
-      "id": "keeper_totp",
-      "combo": "ctrl+alt+shift+t",
-      "enabled": true,
-      "description": "Keeper: type the two-factor code for the active record",
-      "action": "keeper_fill_totp"
-    },
-    {
-      "id": "keeper_url",
-      "combo": "ctrl+alt+shift+w",
-      "enabled": true,
-      "description": "Keeper: type the website address for the active record",
-      "action": "keeper_fill_url"
-    },
-    {
-      "id": "keeper_paste",
-      "combo": "ctrl+alt+shift+space",
-      "enabled": true,
-      "description": "Keeper: type the clipboard, or the fill panel's paste box text when Use box is ticked",
-      "action": "keeper_fill_paste"
-    },
-    {
-      "id": "keeper_toggle",
-      "combo": "ctrl+alt+shift+h",
-      "enabled": true,
-      "description": "Keeper: hide or show the fill panel",
-      "action": "keeper_toggle_panel"
-    },
-    {
-      "id": "keeper_ctrl_alt_del",
-      "combo": "ctrl+alt+shift+d",
-      "enabled": true,
-      "description": "Keeper: send Ctrl+Alt+Del to the focused ScreenConnect session",
-      "action": "keeper_ctrl_alt_del"
-    },
-    {
       "id": "virustotal",
       "combo": "ctrl+alt+shift+v",
       "enabled": true,

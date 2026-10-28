@@ -1,7 +1,7 @@
 """Keeper Fill on Windows.
 
 ``python -m workshortcuts.keeper_win`` runs the Keeper service, the Qt tray icon and fill
-panel, and a command listener. AutoHotkey owns the hotkeys. Each one runs
+panel, and a command listener. keeper.ahk owns the hotkeys. Each one runs
 ``python -m workshortcuts.keeper_win send <command>``, which hands the command to the running
 daemon over a named pipe. Typing happens inside the daemon, so passwords never pass through
 AutoHotkey.

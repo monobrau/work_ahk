@@ -262,3 +262,17 @@ ValidateNotEmpty(value, fieldName := "Field") {
 ValidateArrayIndex(arr, index) {
     return IsObject(arr) && index >= 1 && index <= arr.Length
 }
+
+; Python launcher for the hotstring editor. Keeper Fill finds its own.
+EditorPython() {
+    configured := Config.Read("Keeper", "python", "")
+    if (configured != "")
+        return configured
+    for dir in StrSplit(EnvGet("PATH"), ";")
+        if (dir != "" && FileExist(RTrim(dir, "\") "\pyw.exe"))
+            return "pyw -3"
+    for path in [EnvGet("LOCALAPPDATA") "\Programs\Python\Launcher\pyw.exe", A_WinDir "\pyw.exe"]
+        if FileExist(path)
+            return '"' path '" -3'
+    return "pyw -3"
+}

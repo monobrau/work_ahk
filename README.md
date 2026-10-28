@@ -27,13 +27,13 @@ Every installer is safe to run again.
    - installs AutoHotkey v2 and Python 3 with winget if they are missing,
    - installs the Python packages (Keeper Fill and the hotstring editor),
    - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`,
-   - adds a **Work Shortcuts** shortcut to your Startup folder so it starts at login,
+   - adds **Work Shortcuts** and **Keeper Fill** to your Startup folder so each starts at login,
    - adds **Keeper Fill** to the Start menu, and
-   - starts Work Shortcuts.
+   - starts both. They are separate apps and share `config.ini`.
 3. A few seconds later the **Keeper Fill Setup** window opens. Follow [Sign in to Keeper](#sign-in-to-keeper-all-systems) below.
 4. [Check that it works](#check-that-it-works).
 
-To install by hand instead: copy `config.ini.example` to `config.ini` and fill it in (it is gitignored; never commit it), run `main.ahk`, put a shortcut to it in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, and run `pip install -r linux\requirements-windows.txt`.
+To install by hand instead: copy `config.ini.example` to `config.ini` and fill it in (it is gitignored; never commit it), run `main.ahk` and `keeper.ahk`, put a shortcut to each in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, and run `pip install -r linux\requirements-windows.txt`.
 
 ### Fedora (KDE Plasma, Wayland)
 
@@ -46,7 +46,7 @@ To install by hand instead: copy `config.ini.example` to `config.ini` and fill i
    - installs the system packages, adds you to the `input` group, and sets up `/dev/uinput` so the daemon can read the keyboard and type,
    - installs the Python packages,
    - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`, and
-   - installs and starts the daemon and the settings page as systemd user services, adds **Keeper Fill** to the application menu, then offers Keeper Fill setup.
+   - installs and starts Work Shortcuts, the settings page, and Keeper Fill as separate systemd user services, adds **Keeper Fill** to the application menu, then offers Keeper Fill setup.
 3. **Log out and back in once.** The new `input` group only applies to a new session, so hotkeys and hotstrings will not work until you do.
 4. Sign in to Keeper. If you skipped it at the end of the installer, run `./linux/bin/setup-keeper.sh` or choose **Keeper setup…** from the tray icon. See [Sign in to Keeper](#sign-in-to-keeper-all-systems).
 5. [Check that it works](#check-that-it-works).
@@ -66,8 +66,8 @@ To install by hand instead: copy `config.ini.example` to `config.ini` and fill i
 ### Linux extras
 
 - **Ctrl+Alt+Del in ScreenConnect** (the `D` hotkey) presses the Java viewer's own menu item, so it needs a JDK, not only a Java runtime. Install one: `sudo pacman -S jdk-openjdk` on Arch, or `sudo dnf install java-latest-openjdk-devel` on Fedora. The first use builds a small helper into `~/.cache/workshortcuts`.
-- **Running without the services:** `./linux/bin/run-daemon.sh` (add `-v` for verbose output) and `./linux/bin/run-gui.sh`.
-- **Logs:** `journalctl --user -u workshortcuts.service -f`.
+- **Running without the services:** `./linux/bin/run-daemon.sh` for hotkeys and hotstrings, `./linux/bin/run-keeper.sh` for Keeper Fill (add `-v` for verbose output), and `./linux/bin/run-gui.sh` for the settings page.
+- **Logs:** `journalctl --user -u workshortcuts.service -f` and `journalctl --user -u keeper-fill.service -f`.
 - Everything else about Linux, including the settings page, is in [`linux/README.md`](linux/README.md).
 
 ### Sign in to Keeper (all systems)
@@ -162,7 +162,7 @@ More you can do:
 
 **Safety checks:** if another window takes focus while typing, typing stops and a notification says so. If a value has a character the keyboard path cannot type, nothing is typed at all, so you never get a partial password. After 5 idle minutes the open record is dropped and the panel hides.
 
-**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, the settings page, **Quit**, and the update items below. On Linux it also has **Restart hotkeys and hotstrings**, which restarts the keyboard daemon and the editor. On Windows it has **Restart Keeper Fill and Work Shortcuts**.
+**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, a link to the Work Shortcuts settings page, **Restart Keeper Fill**, **Quit**, and the update items below. Quit and Restart affect Keeper Fill only. Work Shortcuts has its own tray menu on Windows and its own systemd service on Linux.
 
 ### Keeping it up to date
 
@@ -172,7 +172,7 @@ When this folder is a git checkout whose branch has an upstream, Keeper Fill che
 - **Check for updates now:** checks immediately and always answers.
 - **Update now (N new):** shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. On Omarchy, if `git` is not installed and `gh` is, it syncs that same fast-forward through the GitHub CLI instead. It refuses while tracked files have local changes, or when your copy has commits the remote lacks.
 
-After the pull, Linux with the systemd service restarts the service; without it, restart Keeper Fill yourself. Windows restarts Keeper Fill and Work Shortcuts together. A folder that is not a git checkout gets none of these menu items.
+After the pull, Linux restarts Keeper Fill and Work Shortcuts when those services are installed; without them, restart each app yourself. Windows restarts both. A folder that is not a git checkout gets none of these menu items.
 
 ## Configuration
 
@@ -208,7 +208,8 @@ tooltip_long=5000
 ## Files
 
 ```
-main.ahk                 entry point
+main.ahk                 Work Shortcuts (hotstrings and ticket hotkeys)
+keeper.ahk               Keeper Fill (vault, panel, its own hotkeys)
 install-windows.cmd      one-step Windows install (runs install-windows.ps1)
 config.ini               your settings (gitignored)
 config.ini.example       settings template
@@ -236,7 +237,7 @@ linux/                   Python daemon, Keeper Fill, settings page, Linux instal
 - **Keeper Fill types nothing:** a notification says why. On Windows, an app running as administrator blocks typing unless Keeper Fill does too.
 - **Ctrl+Alt+Del in ScreenConnect does nothing on Linux:** you need a JDK (see [Linux extras](#linux-extras)); `journalctl` shows the reason.
 - **IP lookup says "Error":** check your connection and firewall, open https://api.ipify.org in a browser, and raise the timeout in `config.ini` under `[API]`.
-- **More detail:** on Windows, add `#Warn All` after the `#Requires` line in `main.ahk` and reload. Keeper Fill's log is `%LOCALAPPDATA%\WorkShortcuts\keeper.log` on Windows and `journalctl --user -u workshortcuts.service` on Linux.
+- **More detail:** on Windows, add `#Warn All` after the `#Requires` line in `main.ahk` and reload. Keeper Fill's log is `%LOCALAPPDATA%\WorkShortcuts\keeper.log` on Windows and `journalctl --user -u keeper-fill.service` on Linux.
 
 ## License
 

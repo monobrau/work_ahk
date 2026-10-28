@@ -548,19 +548,18 @@ def test_hyprland_centering_uses_the_monitor_under_the_cursor():
         assert keeperqt._place_on_hyprland_monitor(title) is False
 
 
-def test_the_tray_restart_restarts_hotkeys_and_the_editor_outside_the_service():
+def test_the_tray_restart_restarts_keeper_fill_outside_the_service():
     if keeperqt is None:
         return
-    units = ["workshortcuts.service", "workshortcuts-gui.service"]
     app = mock.Mock()
-    with mock.patch.object(keeperqt, "installed_user_units", return_value=units):
-        with mock.patch.object(keeperqt.shutil, "which", return_value="/usr/bin/systemd-run"):
-            with mock.patch.object(keeperqt.subprocess, "Popen") as popen:
-                keeperqt.KeeperApp.restart_service(app)
+    with mock.patch.object(keeperqt.shutil, "which", return_value="/usr/bin/systemd-run"):
+        with mock.patch.object(keeperqt.subprocess, "Popen") as popen:
+            keeperqt.KeeperApp.restart_service(app)
     assert popen.call_args.args[0] == [
         "systemd-run", "--user", "--scope", "--collect", "--",
-        "systemctl", "--user", "restart", *units,
+        "systemctl", "--user", "restart", "keeper-fill.service",
     ]
+    units = ["workshortcuts.service", "workshortcuts-gui.service"]
     with mock.patch.object(keeperqt.shutil, "which", return_value=None):
         assert keeperqt.user_service_command("restart", units) == [
             "systemctl", "--user", "--no-block", "restart", *units,

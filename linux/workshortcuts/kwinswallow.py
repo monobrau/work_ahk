@@ -68,15 +68,47 @@ def kde_sequence(combo: str) -> str | None:
     return "+".join([*mods, key])
 
 
-def sync(combos) -> None:
-    """Register exactly these hotkeys so the focused window does not see them."""
+def sync(combos, owner: str = "workshortcuts") -> None:
+    """Register this app's hotkeys, and keep the other app's shortcuts.
+
+    Work Shortcuts and Keeper Fill each swallow their own chords. One script
+    holds both, so a restart of either app does not drop the other's keys.
+    """
     if not active:
         return
     wanted = sorted({seq for combo in combos if (seq := kde_sequence(combo))})
+    state = _read_state()
+    state[owner] = wanted
+    if not _load(sorted(_union(state))):
+        return
+    _write_state(state)
+    log.info("KWin will swallow %d hotkey%s", len(_union(state)), "" if len(_union(state)) == 1 else "s")
+
+
+def clear(owner: str = "workshortcuts") -> None:
+    """Remove this app's shortcuts and leave the other app's in place."""
+    if not active:
+        return
+    state = _read_state()
+    state.pop(owner, None)
+    current = sorted(_union(state))
+    if not current:
+        try:
+            _kwin("unloadScript", PLUGIN)
+        except OSError:
+            log.warning("Could not remove KWin hotkey shortcuts", exc_info=True)
+            return
+        _write_state({})
+        return
+    if _load(current):
+        _write_state(state)
+
+
+def _load(sequences: list[str]) -> bool:
     path = _script_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_script(wanted), encoding="utf-8")
+        path.write_text(_script(sequences), encoding="utf-8")
         try:
             _kwin("unloadScript", PLUGIN)
         except OSError:
@@ -85,18 +117,8 @@ def sync(combos) -> None:
         _kwin("start")
     except OSError:
         log.warning("Could not ask KWin to swallow hotkeys", exc_info=True)
-        return
-    log.info("KWin will swallow %d hotkey%s", len(wanted), "" if len(wanted) == 1 else "s")
-
-
-def clear() -> None:
-    """Remove the shortcuts this process registered."""
-    if not active:
-        return
-    try:
-        _kwin("unloadScript", PLUGIN)
-    except OSError:
-        log.warning("Could not remove KWin hotkey shortcuts", exc_info=True)
+        return False
+    return True
 
 
 def _script(sequences: list[str]) -> str:
@@ -111,6 +133,40 @@ def _script(sequences: list[str]) -> str:
 def _script_path() -> Path:
     runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     return Path(runtime) / "workshortcuts-swallow.js"
+
+
+def _union(state: dict[str, list[str]]) -> set[str]:
+    found: set[str] = set()
+    for sequences in state.values():
+        found.update(sequences)
+    return found
+
+
+def _read_state() -> dict[str, list[str]]:
+    try:
+        data = json.loads(_state_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(name): [seq for seq in sequences if isinstance(seq, str)]
+        for name, sequences in data.items()
+        if isinstance(sequences, list)
+    }
+
+
+def _write_state(state: dict[str, list[str]]) -> None:
+    path = _state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state) + "\n", encoding="utf-8")
+    except OSError:
+        log.warning("Could not remember KWin hotkey shortcuts in %s", path)
+
+
+def _state_path() -> Path:
+    return _script_path().with_name("workshortcuts-swallow-owners.json")
 
 
 def _kwin(method: str, *args: str) -> None:

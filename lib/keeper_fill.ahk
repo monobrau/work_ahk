@@ -5,12 +5,12 @@
 ; (linux\workshortcuts\keeper_win.py). These hotkeys only tell it what to do, so
 ; passwords never pass through AutoHotkey.
 ;
-; The hotkeys are in hotkeys.json (lib\hotkeys.ahk), not hardcoded here.
-; Defaults: Ctrl+Alt+Shift+K search, M fill, L username, P password, T code,
+; keeper.ahk registers the hotkeys and starts this daemon. Work Shortcuts does not.
+; Ctrl+Alt+Shift+K search, M fill, L username, P password, T code,
 ; W website address, Space paste, H hide, D Ctrl+Alt+Del.
 ;
 ; Needs Python 3 and: pip install keepercommander keepersdk PySide6
-; The Keeper Fill Setup window (tray menu) installs these and signs in; it opens
+; The Keeper Fill Setup window installs these and signs in; it opens
 ; by itself at startup until setup is done.
 ; config.ini [Keeper] python=  overrides the launcher ("pyw -3" by default).
 ; config.ini [Keeper] email=   the Keeper login for the first sign-in.

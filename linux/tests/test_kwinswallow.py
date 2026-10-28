@@ -18,6 +18,7 @@ def test_sync_reloads_a_kwin_script_that_registers_exactly_these_shortcuts():
     def kwin(method: str, *args: str) -> None:
         calls.append((method, args))
 
+    _path().with_name("workshortcuts-swallow-owners.json").unlink(missing_ok=True)
     with mock.patch.object(kwinswallow, "active", True), \
             mock.patch.object(kwinswallow, "_kwin", kwin), \
             mock.patch.object(kwinswallow, "_script_path", lambda: _path()):
@@ -35,6 +36,34 @@ def test_sync_reloads_a_kwin_script_that_registers_exactly_these_shortcuts():
         ("loadScript", (str(_path()), kwinswallow.PLUGIN)),
         ("start", ()),
     ]
+
+
+def test_keeper_fill_keeps_its_shortcuts_when_work_shortcuts_restarts():
+    import tempfile
+    from pathlib import Path
+
+    calls: list[tuple] = []
+    scripts: list[str] = []
+    path = Path(tempfile.mkdtemp()) / "swallow.js"
+
+    def kwin(method: str, *args: str) -> None:
+        calls.append((method, args))
+        if method == "loadScript":
+            scripts.append(path.read_text(encoding="utf-8"))
+
+    state = path.with_name("workshortcuts-swallow-owners.json")
+    state.write_text(json.dumps({"workshortcuts": ["Ctrl+Alt+Shift+V"]}) + "\n", encoding="utf-8")
+    with mock.patch.object(kwinswallow, "active", True), \
+            mock.patch.object(kwinswallow, "_kwin", kwin), \
+            mock.patch.object(kwinswallow, "_script_path", lambda: path):
+        kwinswallow.sync(["ctrl+alt+shift+p"], owner="keeper")
+        kwinswallow.clear(owner="keeper")
+
+    first = json.loads(scripts[0].split("=", 1)[1].split(";", 1)[0])
+    assert first == ["Ctrl+Alt+Shift+P", "Ctrl+Alt+Shift+V"]
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved == {"workshortcuts": ["Ctrl+Alt+Shift+V"]}
+    assert calls[-1] == ("start", ())
 
 
 def test_sync_does_nothing_until_the_daemon_turns_it_on():

@@ -83,6 +83,7 @@ def _tray_icon() -> QIcon:
 SETTINGS_URL = "http://127.0.0.1:17865/"
 SERVICE_UNIT = "workshortcuts.service"
 GUI_UNIT = "workshortcuts-gui.service"
+KEEPER_UNIT = "keeper-fill.service"
 # The daemon listens for hotkeys and hotstrings. The GUI unit is the editor.
 USER_UNITS = (SERVICE_UNIT, GUI_UNIT)
 UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not compete with start-up
@@ -1222,10 +1223,44 @@ def user_service_command(verb: str, units: list[str]) -> list[str]:
 
 
 def _service_is_installed() -> bool:
-    """True when the daemon runs as a systemd user service, so there is something to restart."""
+    """True when Work Shortcuts runs as a systemd user service."""
     if sys.platform == "win32" or not shutil.which("systemctl"):
         return False
     return (_user_unit_dir() / SERVICE_UNIT).is_file()
+
+
+def launch_user_restart(units: list[str]) -> None:
+    """Restart these user units from outside the service cgroup."""
+    subprocess.Popen(
+        user_service_command("restart", units),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def _keeper_service_installed() -> bool:
+    """True when Keeper Fill has its own systemd user service."""
+    if sys.platform == "win32" or not shutil.which("systemctl"):
+        return False
+    return (_user_unit_dir() / KEEPER_UNIT).is_file()
+
+
+# Ends the Keeper daemon and keeper.ahk. Leaves Work Shortcuts and its editor running.
+_QUIT_KEEPER = (
+    "import os, subprocess, sys, time\n"
+    "pid, script = sys.argv[1:3]\n"
+    "time.sleep(1)\n"
+    "subprocess.run(['taskkill', '/PID', pid, '/T', '/F'], capture_output=True)\n"
+    "if script:\n"
+    "    safe = script.replace(chr(39), chr(39) + chr(39))\n"
+    "    ps = (\"Get-CimInstance Win32_Process | Where-Object { $c = $_.CommandLine; \"\n"
+    "          \"$c -and $_.ProcessId -ne %d -and $c.Contains('\" + safe + \"') } | \"\n"
+    "          \"ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\")\n"
+    "    subprocess.run(['powershell', '-NoProfile', '-Command', ps % os.getpid()], "
+    "capture_output=True, creationflags=0x08000000)\n"
+)
 
 
 class KeeperApp:
@@ -1271,9 +1306,9 @@ class KeeperApp:
         menu.addAction("Keeper setup…", self.open_setup)
         menu.addSeparator()
         if sys.platform == "win32":
-            menu.addAction("Restart Keeper Fill and Work Shortcuts", self._restart_windows)
-        elif _service_is_installed():
-            menu.addAction("Restart hotkeys and hotstrings", self.restart_service)
+            menu.addAction("Restart Keeper Fill", self._restart_windows)
+        elif _keeper_service_installed():
+            menu.addAction("Restart Keeper Fill", self.restart_service)
         if updatecheck.available():  # a git checkout with an upstream; nothing to check otherwise
             toggle = menu.addAction("Check for updates")
             toggle.setCheckable(True)
@@ -1356,18 +1391,25 @@ class KeeperApp:
         self.panel.begin_new()
 
     def restart_service(self) -> None:
-        """Restart the hotkey daemon and the hotstring editor. This window goes down with the daemon and comes back with it."""
-        units = installed_user_units() or [SERVICE_UNIT]
+        """Restart Keeper Fill. This window goes down with it and comes back with it."""
         try:
-            subprocess.Popen(
-                user_service_command("restart", units),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            launch_user_restart([KEEPER_UNIT])
         except OSError:
-            self._show_notice("Work Shortcuts", "Could not restart hotkeys and hotstrings.", None)
+            self._show_notice("Keeper Fill", "Could not restart.", None)
+
+    def _restart_after_update(self) -> None:
+        """An update changes both apps, so both come back on the new code."""
+        if sys.platform == "win32":
+            self._restart_windows(shortcuts_too=True)
+            return
+        units = [
+            name for name in (KEEPER_UNIT, SERVICE_UNIT, GUI_UNIT)
+            if (_user_unit_dir() / name).is_file()
+        ]
+        try:
+            launch_user_restart(units or [KEEPER_UNIT])
+        except OSError:
+            self._show_notice("Keeper Fill", "Could not restart.", None)
 
     def _updates_enabled(self) -> bool:
         raw = self._prefs.value("updates/enabled")
@@ -1474,60 +1516,69 @@ class KeeperApp:
         if not result:
             self._show_notice("Keeper Fill update", "You already have the latest version.", None)
             return
-        if sys.platform == "win32":
+        if sys.platform == "win32" or _keeper_service_installed() or _service_is_installed():
             self._show_notice("Keeper Fill updated", "Restarting Keeper Fill and Work Shortcuts.", None)
-            QTimer.singleShot(2000, self._restart_windows)
-        elif _service_is_installed():
-            self._show_notice("Keeper Fill updated", "Restarting Keeper Fill and the service.", None)
-            QTimer.singleShot(2000, self.restart_service)
+            QTimer.singleShot(2000, self._restart_after_update)
         else:
             self._show_notice("Keeper Fill updated", "Restart Keeper Fill to use the new version.", None)
 
     def quit_everything(self) -> None:
-        """Stop Keeper Fill, the hotkeys, and the hotstring editor. Hide only closes this icon."""
+        """Stop Keeper Fill. Hide only closes this icon. Work Shortcuts keeps running."""
         if sys.platform == "win32":
             self._quit_windows()
             return
-        if _service_is_installed():
+        if _keeper_service_installed():
             try:
                 subprocess.Popen(
-                    user_service_command("stop", installed_user_units() or [SERVICE_UNIT, GUI_UNIT]),
+                    user_service_command("stop", [KEEPER_UNIT]),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
             except OSError:
-                self._show_notice("Work Shortcuts", "Could not stop the services.", None)
+                self._show_notice("Keeper Fill", "Could not stop Keeper Fill.", None)
             return
-        self._show_notice("Work Shortcuts", "Stop the daemon in a terminal to quit.", None)
+        self._show_notice("Keeper Fill", "Stop the terminal that started Keeper Fill.", None)
 
     def _quit_windows(self) -> None:
+        from .paths import REPO_ROOT
+
         try:
-            _ahk, script = updatecheck.windows_shortcuts()
             subprocess.Popen(
-                updatecheck.windows_quit_command(os.getppid(), script),
+                [sys.executable, "-c", _QUIT_KEEPER, str(os.getppid()), str(REPO_ROOT / "keeper.ahk")],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=0x08000008,  # DETACHED_PROCESS | CREATE_NO_WINDOW; Linux ignores it
+                creationflags=0x08000008,  # DETACHED_PROCESS | CREATE_NO_WINDOW
             )
         except OSError:
-            self._show_notice("Work Shortcuts", "Could not quit. Close it from the other tray icon.", None)
+            self._show_notice("Keeper Fill", "Could not quit. End keeper.ahk from the task manager.", None)
 
-    def _restart_windows(self) -> None:
-        """End the daemon (this window is its child and goes with it) and start it again."""
-        from .paths import LINUX_ROOT
+    def _restart_windows(self, shortcuts_too: bool = False) -> None:
+        """End this Keeper Fill process and start keeper.ahk again. Work Shortcuts stays up unless an update asks."""
+        from .paths import LINUX_ROOT, REPO_ROOT
 
         try:
-            ahk, script = updatecheck.windows_shortcuts()
+            ahk, shortcuts = updatecheck.windows_shortcuts()
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.Popen(
-                updatecheck.windows_restart_command(os.getppid(), str(LINUX_ROOT), ahk, script),
+                updatecheck.windows_restart_command(
+                    os.getppid(), str(LINUX_ROOT), ahk, str(REPO_ROOT / "keeper.ahk")
+                ),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=flags,
             )
+            if shortcuts_too and ahk and shortcuts:
+                subprocess.Popen(
+                    [ahk, "/restart", shortcuts],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
         except OSError:
             self._show_notice("Keeper Fill", "Could not restart. Close Keeper Fill and start it again.", None)
 
