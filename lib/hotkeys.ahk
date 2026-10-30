@@ -23,7 +23,7 @@ class SharedHotkeys {
         SetTimer(() => this.CheckForChanges(), 2000)
     }
 
-    static FilePath() => FileExist(this.Folder "\hotkeys.json") ? this.Folder "\hotkeys.json" : this.Defaults "\hotkeys.json"
+    static FilePath() => ProfileFile("hotkeys.json")
 
     static CheckForChanges() {
         stamp := this.CurrentStamp()

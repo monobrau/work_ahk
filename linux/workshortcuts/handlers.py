@@ -441,6 +441,11 @@ class RuleHandler:
         if keeper is not None:
             keeper.fill_field(self, "username")
 
+    def _hk_keeper_copy_password(self) -> None:
+        keeper = self._require_keeper()
+        if keeper is not None:
+            keeper.copy_password(self)
+
     def _hk_keeper_fill_password(self) -> None:
         keeper = self._require_keeper()
         if keeper is not None:

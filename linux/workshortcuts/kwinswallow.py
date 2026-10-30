@@ -23,6 +23,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 active = False
+_live: set[str] = set()
 PLUGIN = "workshortcuts-swallow"
 
 _MODS = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "meta": "Meta"}
@@ -68,6 +69,13 @@ def kde_sequence(combo: str) -> str | None:
     return "+".join([*mods, key])
 
 
+def live(owner: str = "keeper") -> bool:
+    """True when KWin is not the compositor, or this app's shortcuts were loaded."""
+    if not active:
+        return True
+    return owner in _live
+
+
 def sync(combos, owner: str = "workshortcuts") -> None:
     """Register this app's hotkeys, and keep the other app's shortcuts.
 
@@ -80,7 +88,9 @@ def sync(combos, owner: str = "workshortcuts") -> None:
     state = _read_state()
     state[owner] = wanted
     if not _load(sorted(_union(state))):
+        _live.discard(owner)
         return
+    _live.add(owner)
     _write_state(state)
     log.info("KWin will swallow %d hotkey%s", len(_union(state)), "" if len(_union(state)) == 1 else "s")
 
@@ -98,9 +108,11 @@ def clear(owner: str = "workshortcuts") -> None:
         except OSError:
             log.warning("Could not remove KWin hotkey shortcuts", exc_info=True)
             return
+        _live.discard(owner)
         _write_state({})
         return
     if _load(current):
+        _live.discard(owner)
         _write_state(state)
 
 

@@ -18,6 +18,7 @@ try {
 Hotkey("^!+k", (*) => KeeperFill.Command("search", "Keeper Fill — search"))
 Hotkey("^!+m", (*) => KeeperFill.Command("open"))
 Hotkey("^!+l", (*) => KeeperFill.Command("username"))
+Hotkey("^!+c", (*) => KeeperFill.Command("copypassword"))
 Hotkey("^!+p", (*) => KeeperFill.Command("password"))
 Hotkey("^!+t", (*) => KeeperFill.Command("totp"))
 Hotkey("^!+w", (*) => KeeperFill.Command("url"))

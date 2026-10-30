@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -19,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+log = logging.getLogger(__name__)
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
@@ -90,7 +93,7 @@ UPDATE_FIRST_CHECK_MS = 60 * 1000  # a minute after start, so the check does not
 UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 # Space, not V: on Linux the daemon cannot swallow the key, so V would also paste in the app behind.
 PASTE_KEY = "Space"
-HOTKEY_HINT = f"Ctrl+Alt+Shift +  K search  L login  P password  T token  W website  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
+HOTKEY_HINT = f"Ctrl+Alt+Shift +  K search  L login  C copy  P password  T token  W website  {PASTE_KEY} paste  D Ctrl+Alt+Del  H hide"
 _EDIT_FIELD_NAMES = {
     "title": "title",
     "notes": "notes",
@@ -122,6 +125,8 @@ def _color_characters(entry: QLineEdit) -> None:
 
 
 _PASTE_USE_TIP = f"Unchecked: Ctrl+Alt+Shift+{PASTE_KEY} and Fill type what is on the clipboard. Checked: they type the paste box text"
+_COPY_TIP = "Copy this field, then Ctrl+V. Ctrl+Alt+Shift+C copies the password. Removed after 60 seconds"
+_CLIPBOARD_CLEAR_MS = 60_000
 _EDIT_KEEPALIVE_MS = 20_000  # while an edit is open, tell the daemon the window is in use
 
 
@@ -601,6 +606,10 @@ class PanelWindow(QWidget):
         self._row_labels: dict[str, QLabel] = {}
         self._fill_buttons: list[QPushButton] = []
         self._show_button: QPushButton | None = None
+        self._copied = ""
+        self._clipboard_clear = QTimer(self)
+        self._clipboard_clear.setSingleShot(True)
+        self._clipboard_clear.timeout.connect(self._clear_copied)
         self._typing_paste = False
         self._focus_target: QWidget | None = None
         self._delay_asked = False
@@ -679,6 +688,10 @@ class PanelWindow(QWidget):
         self._paste_use.setFocusPolicy(Qt.NoFocus)
         self._paste_use.setToolTip(_PASTE_USE_TIP)
         self._paste_use.clicked.connect(lambda checked: self._bridge.request("paste_mode", use_box=checked))
+        paste_copy = QPushButton("Copy")
+        paste_copy.setFocusPolicy(Qt.NoFocus)
+        paste_copy.setToolTip(_COPY_TIP)
+        paste_copy.clicked.connect(lambda: self._copy(self._paste))
         paste_fill = QPushButton("Fill")
         paste_fill.setFocusPolicy(Qt.NoFocus)
         paste_fill.clicked.connect(lambda: self._fill("paste"))
@@ -686,6 +699,7 @@ class PanelWindow(QWidget):
         paste_row.addWidget(paste_name)
         paste_row.addWidget(self._paste, 1)
         paste_row.addWidget(self._paste_use)
+        paste_row.addWidget(paste_copy)
         paste_row.addWidget(paste_fill)
         layout.addLayout(paste_row)
 
@@ -784,10 +798,15 @@ class PanelWindow(QWidget):
             show.toggled.connect(lambda _checked: self._mask_secret())
             self._show_button = show
             row.addWidget(show)
+        copy = QPushButton("Copy")
+        copy.setFocusPolicy(Qt.NoFocus)
+        copy.setToolTip(_COPY_TIP)
+        copy.clicked.connect(lambda: self._copy(entry))
         fill = QPushButton("Fill")
         fill.setFocusPolicy(Qt.NoFocus)
         fill.clicked.connect(lambda: self._fill(which))
         self._fill_buttons.append(fill)
+        row.addWidget(copy)
         row.addWidget(fill)
         layout.addLayout(row)
         return entry
@@ -1179,6 +1198,21 @@ class PanelWindow(QWidget):
             QTimer.singleShot(0, self._release_focus)  # so it shows without focus next time
         super().hideEvent(event)
 
+    def _copy(self, entry: QLineEdit) -> None:
+        """Put the field on the clipboard so Ctrl+V can reach a prompt that ignores typed keys."""
+        text = entry.text()
+        if not text:
+            return
+        QGuiApplication.clipboard().setText(text)
+        self._copied = text
+        self._clipboard_clear.start(_CLIPBOARD_CLEAR_MS)
+
+    def _clear_copied(self) -> None:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard.text() == self._copied:
+            clipboard.clear()
+        self._copied = ""
+
     def _fill(self, which: str) -> None:
         def done(reply: dict[str, Any]) -> None:
             if not reply.get("ok"):
@@ -1409,7 +1443,8 @@ class KeeperApp:
         try:
             launch_user_restart(units or [KEEPER_UNIT])
         except OSError:
-            self._show_notice("Keeper Fill", "Could not restart.", None)
+            self._undo_update()
+            self._show_notice("Keeper Fill", "Could not restart. The update was undone.", None)
 
     def _updates_enabled(self) -> bool:
         raw = self._prefs.value("updates/enabled")
@@ -1580,7 +1615,15 @@ class KeeperApp:
                     creationflags=flags,
                 )
         except OSError:
+            if shortcuts_too:
+                self._undo_update()
             self._show_notice("Keeper Fill", "Could not restart. Close Keeper Fill and start it again.", None)
+
+    def _undo_update(self) -> None:
+        try:
+            updatecheck.rollback()
+        except updatecheck.UpdateError:
+            log.warning("Could not undo the update", exc_info=True)
 
     def open_setup(self) -> None:
         """The first-run setup window, in its own process: it installs packages and signs in, which

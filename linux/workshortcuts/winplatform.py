@@ -108,6 +108,10 @@ def load_user32() -> Any:
     user32.IsIconic.argtypes = [wintypes.HWND]
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
     user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
@@ -127,6 +131,7 @@ def load_user32() -> Any:
         ctypes.POINTER(wintypes.DWORD),
     ]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
     user32.kernel32 = kernel32  # type: ignore[attr-defined]
     return user32
 
@@ -150,7 +155,11 @@ class WinTyper:
 
     def _vk_down_up(self, vk: int) -> tuple[Input, Input]:
         scan = self._u.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
-        flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0
+        # The scan-code flag is what Remote Desktop forwards, including to the sign-in screen
+        # drawn inside the session. A virtual key alone, or a Unicode event, is dropped there.
+        flags = KEYEVENTF_SCANCODE
+        if vk in _EXTENDED:
+            flags |= KEYEVENTF_EXTENDEDKEY
         return key_event(vk, scan, flags), key_event(vk, scan, flags | KEYEVENTF_KEYUP)
 
     def tap_named(self, name: str) -> None:
@@ -287,7 +296,33 @@ class WindowWatcher:
         finally:
             kernel32.CloseHandle(handle)
 
+    def same_process(self, left: int, right: int) -> bool:
+        """True when both handles belong to one process. An RDP client uses several windows for one session."""
+        if not left or not right:
+            return False
+        pid = self._pid(left)
+        return bool(pid) and pid == self._pid(right)
+
     def activate(self, hwnd: int) -> None:
         if self._u.IsIconic(hwnd):
             self._u.ShowWindow(hwnd, _SW_RESTORE)
-        self._u.SetForegroundWindow(hwnd)
+        # A background process cannot take the keyboard unless its thread is joined to the
+        # foreground thread. That is what lets typing return to the Remote Desktop window.
+        attach = getattr(self._u, "AttachThreadInput", None)
+        current_thread = getattr(getattr(self._u, "kernel32", None), "GetCurrentThreadId", None)
+        foreground = self.foreground()
+        fg_thread = 0
+        if foreground and attach:
+            fg_thread = self._u.GetWindowThreadProcessId(foreground, ctypes.byref(ctypes.c_uint32()))
+        this_thread = current_thread() if current_thread else 0
+        attached = bool(
+            attach and fg_thread and this_thread and fg_thread != this_thread and attach(this_thread, fg_thread, True)
+        )
+        try:
+            bring = getattr(self._u, "BringWindowToTop", None)
+            if bring:
+                bring(hwnd)
+            self._u.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                attach(this_thread, fg_thread, False)

@@ -4,7 +4,14 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from workshortcuts import updatecheck
+
+
+@pytest.fixture(autouse=True)
+def _pin_allows_the_temporary_origin(monkeypatch):
+    monkeypatch.setattr(updatecheck, "PINNED_ORIGINS", ("*",))
 
 try:
     from workshortcuts import keeperqt
@@ -429,3 +436,40 @@ def test_the_windows_restart_launches_the_helper_detached():
         keeperqt.KeeperApp._restart_windows(app)
     command = popen.call_args.args[0]
     assert command[3] == "777" and command[0] == keeperqt.sys.executable
+
+
+def test_an_unexpected_origin_and_a_git_hook_block_the_update():
+    _origin, mine, other = _repos()
+    _commit(other, "second.txt")
+    _git(other, "push")
+    with mock.patch.object(updatecheck, "REPO_ROOT", mine), mock.patch.object(
+        updatecheck, "PINNED_ORIGINS", ("https://github.com/monobrau/work_ahk",)
+    ):
+        try:
+            updatecheck.apply()
+        except updatecheck.UpdateError as exc:
+            assert "origin" in str(exc)
+        else:
+            raise AssertionError("expected the origin check")
+    assert not (mine / "second.txt").exists()
+
+    hook = mine / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    with mock.patch.object(updatecheck, "REPO_ROOT", mine):
+        try:
+            updatecheck.apply()
+        except updatecheck.UpdateError as exc:
+            assert "pre-commit" in str(exc)
+        else:
+            raise AssertionError("expected the hook check")
+    assert not (mine / "second.txt").exists()
+
+
+def test_rollback_returns_the_checkout_to_the_recorded_commit():
+    _origin, mine, other = _repos()
+    _commit(other, "second.txt")
+    _git(other, "push")
+    with mock.patch.object(updatecheck, "REPO_ROOT", mine):
+        assert updatecheck.apply() == ["second.txt"]
+        updatecheck.rollback()
+    assert not (mine / "second.txt").exists()

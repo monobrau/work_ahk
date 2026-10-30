@@ -1,0 +1,362 @@
+{
+  "banks": {
+    "review": [
+      "I've reviewed the Barracuda XDR ticket and associated activity.",
+      "I've carefully reviewed the Barracuda XDR ticket.",
+      "I've analyzed the Barracuda XDR ticket and corresponding actions.",
+      "I have examined the Barracuda XDR ticket and related events.",
+      "I've taken a look at this Barracuda XDR ticket and the related activity.",
+      "I've gone through the details of this Barracuda XDR alert."
+    ],
+    "review_rmm": [
+      "I've reviewed the RMM alert for this machine, which indicated a possible disk error.",
+      "Upon examining the RMM alert, I noticed a potential disk issue on this device.",
+      "The RMM system flagged this machine for a possible disk problem, which I've investigated.",
+      "I checked the RMM alert that came in for this workstation regarding disk health.",
+      "Looking at the RMM monitoring data, there appears to be a disk-related concern.",
+      "The RMM platform detected what looks like a disk issue on this machine.",
+      "I've been reviewing the RMM alert that triggered for potential disk problems."
+    ],
+    "investigation": [
+      "After digging into this further, I found the following.",
+      "Upon closer examination, I've determined the nature of this activity.",
+      "Following my investigation, I can provide this assessment.",
+      "After looking into the details, here are my findings.",
+      "Based on my analysis, I've reached a conclusion.",
+      "Having investigated this thoroughly, I can now report.",
+      "After reviewing the available evidence, I have these results."
+    ],
+    "conclusion": [
+      "Everything appears to be functioning normally.",
+      "The system looks healthy at this point.",
+      "No further action is needed at this time.",
+      "All systems are operating as expected.",
+      "This doesn't appear to require any additional intervention.",
+      "The issue seems to have resolved itself.",
+      "No ongoing concerns were identified."
+    ],
+    "signoff": [
+      "Thank you,",
+      "Best regards,",
+      "Kind regards,",
+      "Sincerely,",
+      "Regards,"
+    ],
+    "weekend": [
+      "Hope you have a great weekend!",
+      "Enjoy your weekend!",
+      "Have a fantastic weekend!",
+      "Wishing you a wonderful weekend!",
+      "Have a relaxing weekend!",
+      "Hope your weekend is amazing!",
+      "Enjoy some well-deserved downtime this weekend!"
+    ],
+    "authorized": [
+      "I can confirm this is authorized activity.",
+      "This appears to be legitimate, authorized activity.",
+      "After investigation, this is authorized activity.",
+      "I can verify this is authorized activity.",
+      "This is confirmed as authorized activity.",
+      "Based on my review, this is authorized activity.",
+      "I can confirm this activity is legitimate and authorized.",
+      "This represents normal, authorized activity.",
+      "After thorough review, this is authorized activity.",
+      "I can verify this as legitimate, authorized activity."
+    ],
+    "true_positive": [
+      "This represents a legitimate security concern that required remediation. Appropriate steps have been taken to address the issue. Please mark this as a true positive.",
+      "This was indeed a valid security alert. I have implemented the necessary remediation measures. Kindly categorize this as a true positive.",
+      "This constitutes a genuine security threat that has been properly addressed. Please flag this as a true positive.",
+      "This was a legitimate security incident. All necessary corrective actions have been completed. This should be marked as a true positive.",
+      "This represents an actual security risk that required intervention. The threat has been successfully mitigated. Please categorize this as a true positive."
+    ],
+    "false_positive": [
+      "This appears to be benign activity that triggered an incorrect alert. After thorough investigation, I can confirm this is a false positive.",
+      "This represents normal, legitimate activity that was incorrectly flagged. Based on my analysis, this is a false positive.",
+      "This is standard user behavior that was misidentified as suspicious. I can confirm this is a false positive.",
+      "This appears to be routine activity that generated an erroneous alert. After investigation, this is clearly a false positive.",
+      "This represents legitimate user activity that was incorrectly detected as malicious. This is a false positive.",
+      "This is normal business activity that was mistakenly flagged as suspicious. I can verify this is a false positive."
+    ],
+    "disk_intro": [
+      "I ran the standard disk diagnostic tools to check system health.",
+      "I performed comprehensive disk scans to verify system integrity.",
+      "I executed the full suite of disk health checks.",
+      "I ran through our standard disk diagnostic procedures.",
+      "I completed the typical disk scanning process.",
+      "I performed our routine disk health verification steps."
+    ],
+    "task_completion": [
+      "All tasks have been completed successfully.",
+      "Everything has been taken care of.",
+      "All diagnostic procedures are now complete.",
+      "I've finished all the necessary steps.",
+      "All requested tasks are done.",
+      "The work has been completed as requested."
+    ],
+    "hi_general": [
+      "Hello",
+      "Greetings"
+    ],
+    "mobilegeo": [
+      "Mobile ISPs often assign IP addresses from centralized network gateways that serve large regions, rather than from the specific cell tower your device is connected to. Therefore, geo-IP databases frequently pinpoint your location based on this distant gateway equipment, resulting in inaccuracies compared to your actual physical position.",
+      "Mobile carriers typically route traffic through centralized gateway servers that cover wide geographic areas, not your immediate cell tower location. This means geo-IP services often show the location of these gateway hubs rather than where you actually are, leading to significant location discrepancies.",
+      "When you're on mobile data, your IP address comes from your carrier's regional gateway infrastructure rather than your precise location. Geo-IP databases track these gateway locations, which can be hundreds of miles from where you're actually located, causing apparent location mismatches."
+    ],
+    "sw_intro": [
+      "I have correlated this IP to the user's authorized workstation, please add this to the allow list for the user two weeks:",
+      "I've verified this IP belongs to the user's legitimate workstation, please whitelist this for the user for two weeks:",
+      "This IP has been confirmed as the user's authorized device, please add to the allow list for two weeks:"
+    ],
+    "sg_response": [
+      "This is inaccurate geo-IP data and thus a false positive detection. Please add this to the allow list for this user for two weeks:",
+      "This appears to be a geo-IP accuracy issue resulting in a false positive. Please whitelist this for the user for two weeks:",
+      "This looks like incorrect geo-location data causing a false alert. Please add this to the allow list for this user for two weeks:"
+    ],
+    "phish_intro": [
+      "Cybercriminals use phishing emails to steal personal data, login credentials, or infect systems with malware. Here are the most common tactics:",
+      "Phishing attacks are designed to trick you into revealing sensitive information or installing malware. Watch out for these red flags:",
+      "Here's what to look for to protect yourself from phishing attempts that try to steal your data or compromise your systems:"
+    ],
+    "soffline_conclusion": [
+      "it appears that this workstation has been offline for over {{offline_threshold}} days, which triggered this ticket.",
+      "I can see this workstation has been offline for more than {{offline_threshold}} days, causing this alert.",
+      "this machine appears to have been offline for over three weeks, which is what caused this alert."
+    ],
+    "soffline_action": [
+      "I have extended the logging degradation threshold in the Barracuda XDR portal and noted that this is not a sign of malicious activity.",
+      "I've adjusted the logging threshold in Barracuda XDR and documented that this is normal offline behavior, not malicious activity.",
+      "I've updated the logging degradation settings in the portal and confirmed this is just extended offline time, not a security concern."
+    ],
+    "soffline_followup": [
+      "I will let Barracuda XDR know this as well.",
+      "I'll also update the SOC team about this finding.",
+      "I'll make sure the SOC team is aware of this resolution."
+    ],
+    "sec_response": [
+      "I've reviewed the Barracuda XDR ticket and subsequent IP address provided and this traffic is from a well-known internet security firm. This traffic is non-malicious and I will have it whitelisted to stop future alerting.",
+      "After reviewing the Barracuda XDR alert and investigating the IP address, I can confirm this traffic originates from a reputable security company. This is benign activity and I'll add it to the whitelist to prevent future alerts.",
+      "I've analyzed the Barracuda XDR ticket and traced the IP address to a legitimate internet security organization. This traffic poses no threat and I'll whitelist it to avoid additional alerts."
+    ],
+    "pwlist_review": [
+      "I've reviewed the Huntress alert regarding potential unsecured credentials on this endpoint.",
+      "I've looked into the Huntress EDR notification about files that may contain passwords on this system.",
+      "I've reviewed the Huntress incident report for unsecured credential files detected on this host."
+    ],
+    "pwlist_finding": [
+      "Huntress identified one or more files on this endpoint (or a network location accessed from it) that appear to store passwords in plain text. This is a security best-practice concern rather than confirmation of active compromise.",
+      "The alert indicates that password-related content may be stored in local or shared files (for example, documents on a file server). Storing credentials this way makes them easy for users to find, but also easy for an attacker to exploit if they gain access to the machine or share.",
+      "Huntress flagged files that likely contain credentials based on naming and access patterns. They did not extract or verify the contents, but the risk is that exposed password files can be used for follow-on attacks or lateral movement."
+    ],
+    "pwlist_recommendation": [
+      "We recommend working with the affected user(s) to move any needed credentials into an approved password manager and remove plain-text password files from workstations and shared drives. Before deleting anything, make sure required passwords are captured in a secure, encrypted location.",
+      "Please ask the user(s) involved to stop storing passwords in documents or spreadsheets and migrate to your organization's approved password management solution. Any legacy password files should be removed once the data is safely transferred.",
+      "The remediation here is to eliminate insecure password storage: relocate credentials to a password manager, delete or archive the local files securely, and confirm nothing sensitive remains on open shares."
+    ],
+    "pwlist_note": [
+      "This is a low-severity advisory, but it is worth addressing promptly since unsecured credential files are commonly targeted during post-compromise activity.",
+      "Huntress will not be able to verify that these files have been removed, so please confirm cleanup with your team once complete.",
+      "If helpful, consider brief user awareness on why password managers are safer than shared documents or desktop files."
+    ],
+    "sc_console_deploy": [
+      "This was deployed via the ScreenConnect command console.",
+      "I ran this through the ScreenConnect command console.",
+      "For reference, this was executed from the ScreenConnect command console.",
+      "Deployment method: ScreenConnect command console."
+    ],
+    "soc_fp_reported": [
+      "I've reported this to the SOC as a false positive.",
+      "This has been reported to the SOC as a false positive.",
+      "I flagged this with the SOC as a false positive.",
+      "I've also marked this as a false positive with the SOC."
+    ],
+    "whrip_intro": [
+      "Attention Gemini Team Member,",
+      "Hello Gemini Team,",
+      "Hi Gemini Team Member,"
+    ],
+    "whrip_request": [
+      "Please log into the firewall and review the SSL-VPN logs. Find the source IP address for this activity, then verify the appropriate RR-Blocking group is included in the negated allow list for SSL-VPN. After that, request the IP address be blocked by R-TIF.",
+      "Could you please check the firewall SSL-VPN logs, locate the source IP for this activity, confirm the RR-Blocking group is properly configured in the negated allow list, and then submit a request to R-TIF for IP blocking?",
+      "Please access the firewall to review SSL-VPN logs, identify the source IP address for this activity, verify the RR-Blocking group configuration in the negated allow list, and coordinate with R-TIF for IP blocking."
+    ],
+    "whrip_signoff": [
+      "Thank you,\n{{first_name}}",
+      "Thanks,\n{{first_name}}",
+      "Appreciate your help,\n{{first_name}}"
+    ],
+    "hptpnote_finding": [
+      "This is a false positive detection of HP Touchpoint Analytics service.",
+      "This alert is a false positive for HP Touchpoint Analytics.",
+      "This is a false positive for the HP Touchpoint Analytics service.",
+      "I've confirmed this is a false positive detection related to HP Touchpoint Analytics.",
+      "The activity flagged here is HP Touchpoint Analytics and is a false positive."
+    ],
+    "hptpnote_value": [
+      "This is an optional HP telemetry/analytics component and is not required for day-to-day work or core device functionality.",
+      "HP Touchpoint Analytics is optional vendor telemetry and does not provide meaningful value for most clients or end users.",
+      "This software is not needed for normal productivity and can be safely removed without impacting business use of the machine.",
+      "It is an HP analytics/telemetry service rather than a business application, so removing it should not affect end-user work."
+    ],
+    "hptpnote_action": [
+      "I've run a script against the tenant in an attempt to reduce such false positives in the future.",
+      "I've run a cleanup script against the tenant to help reduce these false positives going forward.",
+      "I've executed a tenant cleanup script to reduce future false positives of this type.",
+      "I've applied a cleanup script at the tenant level to help cut down on repeat false positives.",
+      "I ran a script against the tenant to remove HP Touchpoint Analytics where present and reduce future noise."
+    ],
+    "hptpnote_soc": [
+      "I've also reported this as a false positive to the SOC.",
+      "I've reported this to the SOC as a false positive as well.",
+      "This has also been reported to the SOC as a false positive.",
+      "I flagged this with the SOC as a false positive."
+    ],
+    "hptpnote_ref": [
+      "Script reference: https://github.com/monobrau/hp-touchpointanalytics-cleanup\nRaw script: https://raw.githubusercontent.com/monobrau/hp-touchpointanalytics-cleanup/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0",
+      "Cleanup script: https://github.com/monobrau/hp-touchpointanalytics-cleanup\nDirect script URL: https://raw.githubusercontent.com/monobrau/hp-touchpointanalytics-cleanup/main/Remove-HPTouchpointAnalytics.ps1?v=1.2.0"
+    ],
+    "365secret_tasks": [
+      "Logged into Barracuda XDR portal\nReviewed Microsoft Office 365 integration\nIntegration reported that the Entra application secret had expired\nLogged into Microsoft Entra\nReviewed the secret and confirmed it had expired\nGenerated new secret with description SKOUT\nImplemented new secret in Barracuda XDR portal\nWaited until change propagated\nTested new secret\nTest was successful\nSaved secret in the portal\nAll tasks complete",
+      "Accessed Barracuda XDR portal\nChecked Microsoft Office 365 integration status\nFound that the Entra application secret had expired\nSigned into Microsoft Entra admin center\nConfirmed the expiration of the existing secret\nCreated new secret with SKOUT description\nUpdated the secret in Barracuda XDR portal\nAllowed time for changes to propagate\nVerified new secret functionality\nConfirmed successful operation\nSaved configuration changes\nProcess completed successfully"
+    ],
+    "vsdone_summary": [
+      "-Compiled information for an opportunity\n-Generated Opportunity\n-Compiled remediation items for opportunity\n-All scan tasks complete\n-Next Step: Remediation (new ticket)\n-Closing this ticket",
+      "-Gathered data for opportunity creation\n-Created new opportunity record\n-Assembled remediation task list\n-Vulnerability scanning completed\n-Next Step: Remediation work (separate ticket)\n-Ticket closure proceeding",
+      "-Collected opportunity information\n-Opportunity has been generated\n-Remediation items documented\n-Scanning phase completed\n-Next Step: Remediation implementation (new ticket)\n-This ticket is now being closed"
+    ],
+    "condacc_intro": [
+      "Can you please confirm this was legitimate and authorized activity?",
+      "I need to verify if this sign-in attempt was authorized.",
+      "Could you help me confirm whether this was a legitimate login attempt?"
+    ],
+    "condacc_conclusion": [
+      "If you want this user to be able to sign in from this location I could change your conditional access policy.",
+      "I can adjust the conditional access policy if this location should be allowed.",
+      "Let me know if you'd like me to modify the policy to allow this location."
+    ],
+    "sctempnote_purpose": [
+      "I ran a ScreenConnect temp cleanup on this endpoint to remove leftover ScreenConnect temp folders and old installer files.",
+      "I cleaned stale ScreenConnect temp folders and outdated installer copies from this machine.",
+      "I executed a ScreenConnect temp cleanup to clear leftover session temp folders, old installers, and related package-cache clutter.",
+      "I ran cleanup for leftover ScreenConnect temporary files and superseded installer copies on this endpoint."
+    ],
+    "sctempnote_detail": [
+      "This does not remove the currently installed ScreenConnect client; it targets stale temp/cache copies and older installers only.",
+      "The active ScreenConnect client instance is preserved; only stale temp folders and older installer files are targeted.",
+      "The installed ScreenConnect client remains in place. This only removes leftover temp folders and older installer files that are no longer needed."
+    ],
+    "sctempnote_ref": [
+      "Script reference: https://github.com/monobrau/screenconnect-temp-cleanup\nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0",
+      "Cleanup script: https://github.com/monobrau/screenconnect-temp-cleanup\nDirect script URL: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0"
+    ],
+    "scgponote_purpose": [
+      "I ran a ScreenConnect GPO MSI finder against this environment to identify Group Policy objects that deploy ScreenConnect/Control and related install scripts.",
+      "I checked Active Directory GPOs for ScreenConnect/Control software installation packages and scripts that may install ScreenConnect or CW Automate.",
+      "I ran a GPO discovery script to locate ScreenConnect/Control MSI deployments and any GPO scripts that appear to install ScreenConnect or Automate RMM.",
+      "I searched GPOs for ScreenConnect/Control software installation entries and related logon/startup scripts that may deploy remote access or RMM components."
+    ],
+    "scgponote_detail": [
+      "This is a discovery/reporting script only; it does not modify GPOs or remove software.",
+      "No changes were made by this script. It only reports matching GPOs, MSI paths, and related scripts.",
+      "This was used for inventory/investigation only and does not remediate or uninstall anything by itself."
+    ],
+    "scgponote_ref": [
+      "Script reference: https://github.com/monobrau/screenconnect-gpo-msi-finder\nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1",
+      "GPO finder script: https://github.com/monobrau/screenconnect-gpo-msi-finder\nDirect script URL: https://raw.githubusercontent.com/monobrau/screenconnect-gpo-msi-finder/main/Find-ScreenConnectGPO.ps1"
+    ],
+    "cwcert_finding": [
+      "This is a false positive related to ConnectWise ScreenConnect and the revoked code-signing certificate situation.",
+      "This alert is a false positive triggered by ConnectWise/ScreenConnect binaries associated with the revoked signing certificate.",
+      "I've confirmed this is a false positive tied to ConnectWise ScreenConnect certificate revocation detections, not active compromise.",
+      "The detection here matches known false positives from ConnectWise ScreenConnect after the code-signing certificate revocation."
+    ],
+    "cwcert_detail": [
+      "ConnectWise rotated/revoked shared code-signing certificates used by ScreenConnect; security tools often flag older or residual signed binaries even when the activity is legitimate managed remote access.",
+      "EDR/AV commonly flags leftover or older ScreenConnect installers and related binaries after the ConnectWise certificate revocation, which produces false positives in managed environments.",
+      "This is expected noise from ConnectWise certificate changes affecting ScreenConnect signatures, not evidence of malicious remote-access malware on this host."
+    ],
+    "cwcert_action": [
+      "I've reviewed the host, confirmed this is managed ScreenConnect activity/residuals, and cleaned leftover ScreenConnect installer/temp artifacts where appropriate.",
+      "I verified this against our ScreenConnect deployment and removed leftover installer/temp copies that commonly trigger these false positives.",
+      "I cleaned residual ScreenConnect installer/temp files on the endpoint to reduce repeat false positives from revoked-certificate detections."
+    ],
+    "cwcert_deploy": [
+      "Cleanup was deployed via the ScreenConnect command console.",
+      "I ran cleanup through the ScreenConnect command console.",
+      "For reference, remediation was executed from the ScreenConnect command console.",
+      "Deployment method: ScreenConnect command console."
+    ],
+    "cwcert_ref": [
+      "Related cleanup script: https://github.com/monobrau/screenconnect-temp-cleanup\nRaw script: https://raw.githubusercontent.com/monobrau/screenconnect-temp-cleanup/main/Remove-ScreenConnectTempCopies.ps1?v=1.6.0",
+      "ScreenConnect cleanup reference: https://github.com/monobrau/screenconnect-temp-cleanup"
+    ],
+    "dellrem_finding": [
+      "This is a false positive related to Dell SupportAssist Remediation / SARemediation backup activity.",
+      "This alert is a false positive for Dell SupportAssist Remediation backup behavior on this endpoint.",
+      "I've confirmed this is a false positive tied to Dell SARemediation system-repair/backup components, not malicious activity.",
+      "The detection here matches Dell SupportAssist Remediation backup activity, which we treat as a false positive in these cases."
+    ],
+    "dellrem_detail": [
+      "Dell SupportAssist Remediation can create large local system-repair/backup data under ProgramData and generate noisy process/file activity that security tools flag.",
+      "SARemediation backup/system-repair components are Dell OEM software. They often provide little operational value for managed clients and can trigger unnecessary security alerts.",
+      "This is Dell SupportAssist Remediation backup activity rather than attacker tooling. The local remediation/backup data is not required for normal business use of the machine."
+    ],
+    "dellrem_action": [
+      "I've cleaned up Dell SupportAssist Remediation / SARemediation backup components on this endpoint to reduce disk use and repeat false positives.",
+      "I removed Dell SARemediation backup/remediation residuals from the host and will treat matching alerts as false positives going forward.",
+      "I remediated the Dell SupportAssist Remediation backup data/components on this machine to clear the alert and prevent recurrence where possible."
+    ],
+    "delltech_finding": [
+      "This is a false positive for Dell TechHub. SentinelOne is flagging techhub.dll, which belongs to Dell's SupportAssist diagnostics stack, not to malware.",
+      "I've confirmed this detection is Dell TechHub (techhub.dll). It is a known SentinelOne false positive, not malicious activity.",
+      "This alert matches Dell TechHub and DTP, the diagnostics side of SupportAssist. We treat the techhub.dll hit as a false positive.",
+      "The activity flagged here is Dell TechHub. SentinelOne is alerting on techhub.dll from the SupportAssist diagnostics components, not an intrusion."
+    ],
+    "delltech_detail": [
+      "The detection is on techhub.dll. The associated programs are Dell TechHub, DTP, and SupportAssist.",
+      "techhub.dll is installed with Dell TechHub, DTP, and SupportAssist.",
+      "SentinelOne flagged techhub.dll, which belongs to Dell TechHub, DTP, and SupportAssist.",
+      "The file in the alert is techhub.dll, from the Dell TechHub, DTP, and SupportAssist programs."
+    ],
+    "delltech_action": [
+      "I removed techhub.dll and those associated programs from this endpoint.",
+      "techhub.dll and the associated TechHub, DTP, and SupportAssist programs were removed from this machine.",
+      "I removed the flagged DLL and the Dell TechHub, DTP, and SupportAssist programs that go with it.",
+      "techhub.dll, Dell TechHub, DTP, and SupportAssist have been removed from this host."
+    ],
+    "delltech_fleet": [
+      "I removed them from the other online workstations as well.",
+      "The same removal was done on every workstation that was online.",
+      "I also removed techhub.dll and those programs from the rest of the online workstations.",
+      "Every online workstation had techhub.dll and the associated programs removed."
+    ],
+    "bye": [
+      "Sincerely,",
+      "Thank you,",
+      "Thanks,",
+      "Take care,"
+    ],
+    "soc_review": [
+      "I've thoroughly examined the Barracuda XDR ticket and related activities.",
+      "I've carefully considered the Barracuda XDR ticket and associated events.",
+      "I've done analysis of the Barracuda XDR ticket and corresponding actions.",
+      "I have scrutinized the Barracuda XDR ticket and linked occurrences.",
+      "I've made a review of the Barracuda XDR ticket and connected incidents."
+    ],
+    "soc_true": [
+      "Remediation steps have been taken. Please mark this as a true positive and close the ticket.",
+      "The issue has been addressed. Kindly categorize this as a true positive and resolve the ticket.",
+      "Necessary actions have been completed. You can flag this as a true positive and finalize the ticket."
+    ],
+    "soc_false": [
+      "This appears to be a false positive. You can close the ticket without further action.",
+      "After investigation, this alert seems to be unfounded. Please mark it as a false positive and close the ticket.",
+      "The activity in question is benign. You may categorize this as a false positive and resolve the ticket."
+    ],
+    "soc_authorized": [
+      "You can mark this as authorized activity and close the ticket.",
+      "Please proceed to classify this as approved activity and resolve the ticket.",
+      "This can be designated as sanctioned activity, and the ticket may be closed."
+    ]
+  }
+}

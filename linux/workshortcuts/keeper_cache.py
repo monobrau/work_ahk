@@ -31,8 +31,29 @@ def save_search_docs(docs: list[SearchDoc], path: Path = CACHE_PATH) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
         os.replace(temp, path)
+        _restrict_user_file(path)
     except OSError:
         log.warning("Could not save the Keeper search index", exc_info=True)
+
+
+def _restrict_user_file(path: Path) -> None:
+    """The index holds titles, folders and usernames. Only this user should read it."""
+    try:
+        if os.name == "nt":
+            user = os.environ.get("USERNAME")
+            if not user:
+                return
+            import subprocess
+            subprocess.run(
+                ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(R)"],
+                capture_output=True,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return
+        os.chmod(path, 0o600)
+    except OSError:
+        log.warning("Could not restrict the Keeper search index")
 
 
 def load_search_docs(path: Path = CACHE_PATH) -> list[SearchDoc] | None:

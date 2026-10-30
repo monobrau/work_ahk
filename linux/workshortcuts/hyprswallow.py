@@ -24,6 +24,7 @@ from .hyprwatch import _command
 log = logging.getLogger(__name__)
 
 active = False
+_live: set[str] = set()
 
 _MODS = {"ctrl": "CTRL", "alt": "ALT", "shift": "SHIFT", "meta": "SUPER"}
 _KEYS = {
@@ -65,6 +66,13 @@ def hypr_chord(combo: str) -> str | None:
     return " + ".join([*mods, key])
 
 
+def live(owner: str = "keeper") -> bool:
+    """True when Hyprland is not the compositor, or this app's binds were accepted."""
+    if not active:
+        return True
+    return owner in _live
+
+
 def sync(combos, owner: str = "workshortcuts") -> None:
     """Bind this app's hotkeys, and keep the other app's binds.
 
@@ -82,11 +90,14 @@ def sync(combos, owner: str = "workshortcuts") -> None:
     try:
         reply = _command(f"eval {script}", timeout=2.0)
     except OSError:
+        _live.discard(owner)
         log.warning("Could not ask Hyprland to swallow hotkeys", exc_info=True)
         return
     if reply.strip() not in {"ok", ""}:
+        _live.discard(owner)
         log.warning("Hyprland did not swallow hotkeys: %s", reply.strip()[:200])
         return
+    _live.add(owner)
     _write_state(state)
     log.info("Hyprland will swallow %d hotkey%s", len(current), "" if len(current) == 1 else "s")
 
@@ -106,6 +117,7 @@ def clear(owner: str = "workshortcuts") -> None:
     except OSError:
         log.warning("Could not remove Hyprland hotkey binds", exc_info=True)
         return
+    _live.discard(owner)
     _write_state(state)
 
 

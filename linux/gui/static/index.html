@@ -246,6 +246,19 @@
 
     <section id="tab-config" class="panel">
       <div class="toolbar">
+        <label>Profile <select id="profile-select"></select></label>
+        <button id="profile-use" type="button">Use profile</button>
+        <input id="profile-copy-name" placeholder="Name for a copy" />
+        <button id="profile-copy" class="secondary" type="button">Copy profile</button>
+      </div>
+      <p class="hint">Chris and Andrew are built in. Use profile switches the shortcuts. Copy profile makes one you can edit on the other tabs.</p>
+      <p class="hint" id="suggest-hint">Shortcuts another profile has that this one does not. Added ones use this profile's trigger character. A shortcut that would clash is left out.</p>
+      <div class="toolbar">
+        <button id="suggest-selected" type="button">Add selected</button>
+        <button id="suggest-all" class="secondary" type="button">Add all</button>
+      </div>
+      <div class="list" id="suggest-list"></div>
+      <div class="toolbar">
         <button id="cfg-save">Save config.ini</button>
         <button id="cfg-reload" class="secondary">Reload</button>
       </div>

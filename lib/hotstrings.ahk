@@ -12,7 +12,7 @@
 ;
 ; Template tokens, as on Linux: {{greeting}} {{user_name}} {{first_name}}
 ; {{random:bank}} {{config.Section.key}} {{input.field}} {{weekend_wish}}
-; {{date}} {{iso_date}} {{offline_threshold}} {{clipboard}} {{urlencode:token}}
+; {{date}} {{iso_date}} {{mdy_date}} {{offline_threshold}} {{clipboard}} {{urlencode:token}}
 ; Live AI (type "ai" with AI on) is Linux only; Windows types the fallback text.
 ; [Hotstrings] trigger in config.ini can replace the leading colon. Linux does the same.
 ; Triggers that do not start with a colon, such as @iso, stay as written.
@@ -35,7 +35,7 @@ class SharedHotstrings {
         SetTimer(() => this.StartEditor(true), -1000)
     }
 
-    static FilePath(name) => FileExist(this.Folder "\" name) ? this.Folder "\" name : this.Defaults "\" name
+    static FilePath(name) => ProfileFile(name)
 
     static CurrentStamp() {
         stamp := ""
@@ -228,6 +228,7 @@ class SharedHotstrings {
             case "weekend_wish": return (A_WDay = 6) ? this.RandomPhrase("weekend") "`n`n" : ""
             case "date": return FormatTime(, "M/d/yyyy h:mm tt")
             case "iso_date": return FormatTime(, "yyyy-MM-dd")
+            case "mdy_date": return FormatTime(, "MM/dd/yyyy")
             case "user_name": return Config.GetUserName()
             case "first_name": return Config.GetFirstName()
             case "offline_threshold": return Config.Settings["offline_threshold"]

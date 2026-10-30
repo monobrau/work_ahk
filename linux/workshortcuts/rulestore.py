@@ -104,15 +104,17 @@ class RuleStore:
         phrase_banks_path: Path | None = None,
         defaults_dir: Path | None = DATA_DIR,
     ) -> None:
+        self._follows_profile = hotstrings_path is None and hotkeys_path is None and phrase_banks_path is None
+        self._profile_name = ""
+        if self._follows_profile:
+            from .profiles import paths_for_active
+
+            hotstrings_path, hotkeys_path, phrase_banks_path, defaults_dir, self._profile_name = paths_for_active()
         self.hotstrings_path = hotstrings_path or HOTSTRINGS_PATH
         self.hotkeys_path = hotkeys_path or HOTKEYS_PATH
         self.phrase_banks_path = phrase_banks_path or PHRASE_BANKS_PATH
         self.defaults_dir = defaults_dir
-        self._watched = [self.hotstrings_path, self.hotkeys_path, self.phrase_banks_path]
-        if hotstrings_path is None:
-            self._watched.append(CONFIG_PATH)  # a new trigger character takes effect without restarting
-        if defaults_dir is not None:
-            self._watched += [defaults_dir / name for _, name in _FILES]
+        self._watched = self._watch_list()
         self._lock = threading.RLock()
         self.hotstrings: list[dict[str, Any]] = []
         self.hotkeys: list[dict[str, Any]] = []
@@ -192,8 +194,38 @@ class RuleStore:
         except FileNotFoundError:
             return 0.0
 
+    def retarget(self, hotstrings_path: Path, hotkeys_path: Path, phrase_banks_path: Path, defaults_dir: Path | None, profile: str) -> None:
+        """Load a different profile's files. The editor and the running shortcuts follow."""
+        with self._lock:
+            self.hotstrings_path = hotstrings_path
+            self.hotkeys_path = hotkeys_path
+            self.phrase_banks_path = phrase_banks_path
+            self.defaults_dir = defaults_dir
+            self._profile_name = profile
+            self._watched = self._watch_list()
+            self._mtimes = {}
+        self.reload()
+
+    def _watch_list(self) -> list[Path]:
+        watched = [self.hotstrings_path, self.hotkeys_path, self.phrase_banks_path]
+        if self._follows_profile:
+            from .profiles import state_path
+
+            watched.append(state_path())
+            watched.append(CONFIG_PATH)  # a new trigger character takes effect without restarting
+        if self.defaults_dir is not None:
+            watched += [self.defaults_dir / name for _, name in _FILES]
+        return watched
+
     def poll(self) -> bool:
         """Return True if files changed and were reloaded."""
+        if self._follows_profile:
+            from .profiles import active_name, paths_for_active
+
+            name = active_name()
+            if name != self._profile_name:
+                self.retarget(*paths_for_active())
+                return True
         changed = False
         for path in self._watched:
             if self._mtime(path) != self._mtimes.get(path, 0.0):

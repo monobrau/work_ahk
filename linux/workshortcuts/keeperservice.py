@@ -19,6 +19,8 @@ from .keeperfill import (
     match_fillers,
     matches_all_terms,
 )
+from .clipboard import clear_text
+from .clipboard import copy_text as write_clipboard_text
 from .clipboard import read_text as read_clipboard_text
 from .config import keeper_email
 from .keeper_cache import load_search_docs, save_search_docs
@@ -33,20 +35,50 @@ log = logging.getLogger(__name__)
 
 _CHUNK = 6  # characters typed between focus checks
 MAX_PASTE_CHARS = 4000  # the most the paste feature types, from the box or the clipboard
+CLIPBOARD_CLEAR_S = 60  # a copied password stays this long, then leaves if it is still there
 KEY_DELAY_DEFAULT_MS = 35  # pause between typed characters; ScreenConnect drops keys when this is too small
 KEY_DELAY_MAX_MS = 70
 _LOGIN_ALERT_QUIET_S = 300  # after an alert is dismissed, wait this long before offering again
 
 
-class _FocusGuard:
-    """Notices the focus moving to a different window while a sequence is being typed."""
+_chord_window = threading.local()
 
-    def __init__(self, read: Callable[[], object]) -> None:
+
+def _is_security_prompt(info: Any) -> bool:
+    """The local Windows Security credential box. It ignores injected keys.
+
+    The sign-in screen drawn inside the Remote Desktop window is a normal window of the client.
+    """
+    name = str(getattr(info, "resource_name", "") or "").casefold()
+    if name in {"credentialuibroker.exe", "consent.exe", "logonui.exe"}:
+        return True
+    return str(getattr(info, "resource_class", "") or "") == "Credential Dialog Xaml Host"
+
+
+def note_chord_window(window_id: object) -> None:
+    """Remember the window that was focused when the chord was pressed. None clears it."""
+    _chord_window.id = window_id or None
+
+
+def chord_window() -> object:
+    return getattr(_chord_window, "id", None)
+
+
+class _FocusGuard:
+    """Notices the focus moving to a different window while a sequence is being typed.
+
+    ``expected`` is the window from chord time. A different window is never adopted,
+    including after a delay that was waiting for another window to appear.
+    """
+
+    def __init__(self, read: Callable[[], object], expected: object = None) -> None:
         self._read = read
-        self._baseline = read() or None
+        self._baseline = expected or read() or None
 
     def rebase(self) -> None:
-        self._baseline = self._read() or None
+        current = self._read() or None
+        if current == self._baseline:
+            self._baseline = current
 
     def moved(self) -> bool:
         return bool(self._baseline) and (self._read() or None) != self._baseline
@@ -72,6 +104,7 @@ class KeeperService:
         self._active: VaultRecord | None = None
         self._paste_text = ""  # the panel's paste box; memory only, kept across records
         self._paste_use_box = False  # unchecked: the paste hotkey types the clipboard instead
+        self._clipboard_timer: threading.Timer | None = None
         self._target_xid = 0
         # Commander's saved login wins; this email is only used when it has none.
         self._login_user = keeper_email(config)
@@ -312,6 +345,9 @@ class KeeperService:
         if not self._busy.acquire(blocking=False):
             log.info("Keeper %s fill skipped: another Keeper action is still running", which)
             return
+        armed = chord_window() is None
+        if armed:
+            note_chord_window(self._foreground_id(handler))
         try:
             self._remember_target(handler)
             record = self._active
@@ -371,6 +407,8 @@ class KeeperService:
             log.exception("Keeper field fill failed")
             handler.dialogs.message("Keeper", "Fill failed. See the daemon log.", "error")
         finally:
+            if armed:
+                note_chord_window(None)
             self._busy.release()
 
     def send_ctrl_alt_del(self, handler: Any) -> None:
@@ -473,6 +511,42 @@ class KeeperService:
 
     def ui_set_paste_mode(self, use_box: bool) -> None:
         self._paste_use_box = use_box
+
+    def copy_password(self, handler: Any) -> None:
+        """Put the open record's password on the clipboard. Ctrl+V pastes it, including into Windows Security."""
+        record = self._active
+        if record is None:
+            _notify("Keeper", "Open a record first.")
+            return
+        value = record.password
+        if not value:
+            _notify("Keeper", f"{record.title} has no password.")
+            return
+        try:
+            write_clipboard_text(value)
+        except Exception:
+            log.exception("Could not copy a password to the clipboard")
+            _notify("Keeper", "Could not copy the password. The clipboard was busy.")
+            return
+        self._arm_clipboard_clear(value)
+        log.info("Password copied to the clipboard")
+        _notify("Keeper", "Password copied. Paste with Ctrl+V. It leaves the clipboard in 60 seconds.")
+
+    def _arm_clipboard_clear(self, value: str) -> None:
+        if self._clipboard_timer is not None:
+            self._clipboard_timer.cancel()
+        timer = threading.Timer(CLIPBOARD_CLEAR_S, self._clear_clipboard, args=(value,))
+        timer.daemon = True
+        self._clipboard_timer = timer
+        timer.start()
+
+    def _clear_clipboard(self, value: str) -> None:
+        try:
+            if read_clipboard_text() != value:
+                return
+            clear_text()
+        except Exception:
+            log.debug("Could not clear the clipboard", exc_info=True)
 
     def ui_key_delay_ms(self) -> int:
         """The pause between typed characters, in milliseconds."""
@@ -614,6 +688,11 @@ class KeeperService:
 
         Returns False, after telling the user, when nothing (or only part) was typed on purpose.
         """
+        blocked = self._swallow_blocked()
+        if blocked:
+            log.warning("Nothing was typed: %s", blocked)
+            _notify("Keeper", f"Nothing was typed: {blocked}")
+            return False
         self._retarget(handler)
         if tracker.running and getattr(handler, "session", "") != "x11" and tracker.current_is_ours():
             log.warning("Nothing was typed: focus stayed on a Keeper Fill window")
@@ -635,12 +714,16 @@ class KeeperService:
             if callable(release):
                 release()
             gap = self._field_gap_s()
+            total = sum(len(step.text) for step in steps if step.kind == "text")
+            sent_chars = 0
             for step in steps:
                 if guard.moved():
-                    return self._focus_lost()
+                    return self._focus_lost(sent_chars, total)
                 if step.kind == "delay":
                     time.sleep(step.seconds)
-                    guard.rebase()  # a pause is where a macro waits for its next window to appear
+                    guard.rebase()
+                    if guard.moved():
+                        return self._focus_lost(sent_chars, total)
                 elif step.kind == "key":
                     typer.tap_named(step.text)
                     if step.text in ("tab", "enter"):
@@ -650,22 +733,35 @@ class KeeperService:
                 else:
                     for start in range(0, len(step.text), _CHUNK):
                         if guard.moved():
-                            return self._focus_lost()
-                        typer.type_secret(step.text[start : start + _CHUNK])
+                            return self._focus_lost(sent_chars, total)
+                        chunk = step.text[start : start + _CHUNK]
+                        typer.type_secret(chunk)
+                        sent_chars += len(chunk)
             return True
+        except OSError:
+            if _is_security_prompt(self._window(handler)):
+                log.warning("Nothing was typed: the focused window is a Windows Security prompt")
+                _notify(
+                    "Keeper",
+                    "Nothing was typed. Windows Security only accepts the keyboard. "
+                    "Press Ctrl+Alt+Shift+C, then Ctrl+V. The sign-in screen inside the Remote Desktop window accepts typing.",
+                )
+                return False
+            raise
         finally:
             self._close_typer(typer, owned, previous_delay)
 
     def _focus_guard(self, handler: Any) -> _FocusGuard:
         if not self._config.get_int("Keeper", "focus_guard", 1):
             return _FocusGuard(lambda: None)
+        expected = chord_window()
         windows = getattr(handler, "windows", None)
         if windows is not None:
-            return _FocusGuard(windows.foreground)
+            return _FocusGuard(windows.foreground, expected)
         if tracker.running and getattr(handler, "session", "") != "x11":
-            return _FocusGuard(tracker.current_id)
+            return _FocusGuard(tracker.current_id, expected)
         display = self._x_display(handler)
-        return _FocusGuard(lambda: active_x_window(display))
+        return _FocusGuard(lambda: active_x_window(display), expected)
 
     @staticmethod
     def _untypeable(typer: Any, steps: list[Step]) -> int:
@@ -675,10 +771,32 @@ class KeeperService:
         return sum(count(step.text) for step in steps if step.kind == "text")
 
     @staticmethod
-    def _focus_lost() -> bool:
-        log.warning("Stopped typing: the focused window changed")
-        _notify("Keeper", "Typing stopped because another window got focus. Part of it may have been typed.")
+    def _focus_lost(sent_chars: int, total: int) -> bool:
+        log.warning("Stopped typing: the focused window changed after %d of %d characters", sent_chars, total)
+        _notify(
+            "Keeper",
+            "Typing stopped because another window got focus. "
+            f"{sent_chars} of {total} characters were typed.",
+        )
         return False
+
+    def _swallow_blocked(self) -> str:
+        """Linux fills stop when the compositor is not swallowing this app's chords."""
+        from . import hyprswallow, kwinswallow
+
+        if hyprswallow.active and not hyprswallow.live("keeper"):
+            return "Hyprland is not swallowing Keeper Fill chords."
+        if kwinswallow.active and not kwinswallow.live("keeper"):
+            return "KWin is not swallowing Keeper Fill chords."
+        return ""
+
+    def _foreground_id(self, handler: Any) -> object:
+        windows = getattr(handler, "windows", None)
+        if windows is not None:
+            return windows.foreground() or None
+        if tracker.running and getattr(handler, "session", "") != "x11":
+            return tracker.current_id()
+        return active_x_window(self._x_display(handler))
 
     def _open_typer(self, handler: Any) -> tuple[Any, Any, float | None]:
         delay = self._key_delay_s()
@@ -775,6 +893,14 @@ class KeeperService:
         windows = getattr(handler, "windows", None)
         if windows is not None:
             active = windows.foreground()
+            expected = chord_window()
+            same = getattr(windows, "same_process", None)
+            # The Remote Desktop connection bar is another window of the same client. Put the
+            # session window back in front so the sign-in screen inside it receives the keys.
+            if expected and active and active != expected and callable(same) and same(int(expected), active):
+                windows.activate(int(expected))
+                time.sleep(0.2)
+                active = windows.foreground()
             if active and not windows.is_ours(active):
                 self._target_xid = active
             elif self._target_xid:

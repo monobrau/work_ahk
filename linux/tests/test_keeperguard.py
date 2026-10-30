@@ -79,17 +79,27 @@ def test_typing_stops_when_another_window_takes_focus():
     assert "0123" not in sent[0]  # the notification never carries typed text
 
 
-def test_a_macro_delay_is_allowed_to_change_windows():
+def test_a_delay_does_not_follow_focus_onto_a_new_window():
     typer = _Typer()
     state = {"window": "A"}
     service, _ = _service(typer, lambda: state["window"])
     original_sleep = keeperservice.time.sleep
-    keeperservice.time.sleep = lambda seconds: state.update(window="B")  # the next dialog appears while waiting
+    keeperservice.time.sleep = lambda seconds: state.update(window="B")
     try:
         typed, sent = _run(service, [Step("text", "user"), Step("delay", seconds=1), Step("text", "pass")])
     finally:
         keeperservice.time.sleep = original_sleep
-    assert typed is True and sent == [] and "".join(typer.chunks) == "userpass"
+    assert typed is False and "".join(typer.chunks) == "user"
+    assert sent == ["Typing stopped because another window got focus. 4 of 8 characters were typed."]
+
+
+def test_typing_does_not_start_when_focus_already_left_the_chord_window():
+    typer = _Typer()
+    service, _ = _service(typer, lambda: "B")
+    service._focus_guard = lambda handler: _FocusGuard(lambda: "B", "A")
+    typed, sent = _run(service, [Step("text", "secret")])
+    assert typed is False and typer.chunks == []
+    assert sent == ["Typing stopped because another window got focus. 0 of 6 characters were typed."]
 
 
 def test_guard_ignores_a_window_it_cannot_read_and_can_be_turned_off():

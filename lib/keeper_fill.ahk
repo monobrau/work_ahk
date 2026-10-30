@@ -6,7 +6,7 @@
 ; passwords never pass through AutoHotkey.
 ;
 ; keeper.ahk registers the hotkeys and starts this daemon. Work Shortcuts does not.
-; Ctrl+Alt+Shift+K search, M fill, L username, P password, T code,
+; Ctrl+Alt+Shift+K search, M fill, L username, C copy password, P password, T code,
 ; W website address, Space paste, H hide, D Ctrl+Alt+Del.
 ;
 ; Needs Python 3 and: pip install keepercommander keepersdk PySide6
@@ -75,7 +75,8 @@ class KeeperFill {
 
     static Command(name, focusTitle := "", waitForWindow := 2) {
         code := ""
-        try code := RunWait(this.Python " -m workshortcuts.keeper_win send " name, this.Folder, "Hide")
+        hwnd := WinGetID("A")
+        try code := RunWait(this.Python " -m workshortcuts.keeper_win send " name " " hwnd, this.Folder, "Hide")
         catch as err {
             TrayTip(err.Message, "Keeper Fill", 3)
             return

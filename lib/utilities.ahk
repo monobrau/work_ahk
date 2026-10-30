@@ -276,3 +276,30 @@ EditorPython() {
             return '"' path '" -3'
     return "pyw -3"
 }
+
+; The shortcut file for the profile in use. Chris uses the original folder.
+; Another profile uses WorkShortcuts\profiles\<name>, or the copy shipped in linux\data\profiles.
+ProfileFile(name) {
+    folder := EnvGet("LOCALAPPDATA") "\WorkShortcuts"
+    defaults := A_ScriptDir "\linux\data"
+    active := "chris"
+    state := folder "\profiles.json"
+    if FileExist(state) {
+        try {
+            parsed := JsonParse(FileRead(state, "UTF-8"))
+            candidate := parsed.Get("active", "chris")
+            if (candidate is String && RegExMatch(candidate, "^[A-Za-z][A-Za-z0-9_-]{0,40}$"))
+                active := candidate
+        }
+    }
+    if (active != "chris") {
+        user := folder "\profiles\" active "\" name
+        if FileExist(user)
+            return user
+        shipped := defaults "\profiles\" active "\" name
+        if FileExist(shipped)
+            return shipped
+    }
+    local := folder "\" name
+    return FileExist(local) ? local : defaults "\" name
+}

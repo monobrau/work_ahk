@@ -22,6 +22,15 @@ def test_every_hotkey_action_can_be_picked_in_the_gui():
     assert not missing, missing
 
 
+def test_keeper_chords_match_between_windows_and_linux():
+    keeper = (REPO_ROOT / "keeper.ahk").read_text(encoding="utf-8")
+    windows = {f"ctrl+alt+shift+{key.lower()}" for key in re.findall(r'Hotkey\("\^!\+([^"]+)"', keeper)}
+    from workshortcuts.keeper_hotkeys import KEEPER_HOTKEYS
+
+    linux = {str(rule["combo"]) for rule in KEEPER_HOTKEYS}
+    assert windows == linux
+
+
 def test_keeper_chords_are_not_work_shortcut_hotkeys():
     assert not [action for action in _actions() if action.startswith("keeper_")]
     html = (LINUX_ROOT / "gui" / "static" / "index.html").read_text(encoding="utf-8")

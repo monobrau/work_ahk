@@ -63,6 +63,34 @@ def _confirm(answer):
     return mock.patch.object(keeperqt.QMessageBox, "question", return_value=answer)
 
 
+def test_copy_puts_the_field_on_the_clipboard_and_clears_only_that_text():
+    if keeperqt is None:
+        return
+    from PySide6.QtWidgets import QPushButton
+
+    panel, _bridge = _panel()
+    copies = [button for button in panel.findChildren(QPushButton) if button.text() == "Copy"]
+    assert len(copies) == 5  # login, password, token, website, paste box
+    clipboard = mock.Mock()
+    clipboard.text.return_value = "pw"
+    with mock.patch.object(keeperqt.QGuiApplication, "clipboard", return_value=clipboard):
+        panel._copy(panel._password)
+        clipboard.setText.assert_called_once_with("pw")
+        assert panel._clipboard_clear.isActive()
+        panel._clear_copied()
+        clipboard.clear.assert_called_once()
+        clipboard.clear.reset_mock()
+        panel._copied = "pw"
+        clipboard.text.return_value = "something else"
+        panel._clear_copied()
+        clipboard.clear.assert_not_called()
+        panel._login.clear()
+        panel._copy(panel._login)
+        clipboard.setText.assert_called_once_with("pw")
+    panel._clipboard_clear.stop()
+    panel.hide()
+
+
 def test_edit_fetches_the_secret_then_makes_the_fields_editable():
     if keeperqt is None:
         return

@@ -92,3 +92,22 @@ def _path():
     import tempfile
 
     return Path(tempfile.gettempdir()) / "workshortcuts-swallow-test.js"
+
+
+def test_swallow_is_live_only_after_kwin_loads_the_script():
+    kwinswallow._live.clear()
+    with mock.patch.object(kwinswallow, "active", True), \
+            mock.patch.object(kwinswallow, "_script_path", _path), \
+            mock.patch.object(kwinswallow, "_kwin"):
+        assert kwinswallow.live("keeper") is False
+        kwinswallow.sync(["ctrl+alt+shift+p"], owner="keeper")
+        assert kwinswallow.live("keeper") is True
+
+
+def test_a_failed_kwin_swallow_is_not_live():
+    kwinswallow._live.clear()
+    with mock.patch.object(kwinswallow, "active", True), \
+            mock.patch.object(kwinswallow, "_script_path", _path), \
+            mock.patch.object(kwinswallow, "_kwin", side_effect=OSError("down")):
+        kwinswallow.sync(["ctrl+alt+shift+p"], owner="keeper")
+        assert kwinswallow.live("keeper") is False

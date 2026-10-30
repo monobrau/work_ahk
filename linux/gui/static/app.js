@@ -82,6 +82,7 @@ function switchTab(name) {
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
   if (name === "conflicts") refreshConflicts();
   if (name === "ai") refreshAiStatus();
+  if (name === "config") loadSuggestions().catch((e) => toast(e.message, true));
 }
 
 document.getElementById("tabs").addEventListener("click", (e) => {
@@ -1200,6 +1201,98 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
+/* ---- Profiles ---- */
+async function loadProfiles() {
+  const data = await api("/api/profiles");
+  const select = $("profile-select");
+  const chosen = select.value;
+  select.innerHTML = "";
+  for (const profile of data.profiles || []) {
+    const option = document.createElement("option");
+    option.value = profile.name;
+    option.textContent = profile.builtin ? profile.name : `${profile.name} (yours)`;
+    if (profile.name === (chosen || data.active)) option.selected = true;
+    select.appendChild(option);
+  }
+}
+
+$("profile-use").onclick = () => api("/api/profiles/select", {
+  method: "POST",
+  body: JSON.stringify({ name: $("profile-select").value }),
+}).then(() => Promise.all([loadHotstrings(), loadHotkeys(), loadBanks(), loadProfiles(), loadSuggestions()]))
+  .then(() => toast("That profile is in use"))
+  .catch((e) => toast(e.message, true));
+
+$("profile-copy").onclick = () => {
+  const name = $("profile-copy-name").value.trim();
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(name)) return toast("Start the name with a letter. Use letters, digits, _ and -", true);
+  return api("/api/profiles/copy", {
+    method: "POST",
+    body: JSON.stringify({ source: $("profile-select").value, name }),
+  }).then(() => loadProfiles())
+    .then(() => { $("profile-copy-name").value = ""; toast(`Copied to ${name}`); })
+    .catch((e) => toast(e.message, true));
+};
+
+async function loadSuggestions() {
+  const data = await api("/api/profiles/suggestions");
+  const list = $("suggest-list");
+  const rows = data.suggestions || [];
+  list.innerHTML = "";
+  if (!rows.length) {
+    list.append(el("div", "suggest-row", "Nothing to add from the other profiles."));
+    return;
+  }
+  for (const row of rows) {
+    const line = el("div", "suggest-row");
+    const label = el("label", "row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = row.key;
+    const text = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = row.label;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    let detail = `from ${row.source}`;
+    if (row.original && row.original !== row.label) detail += `, was ${row.original}`;
+    if (row.description && row.description !== row.label && row.description !== row.original) {
+      detail += ` — ${row.description}`;
+    }
+    meta.textContent = detail;
+    text.append(title, meta);
+    label.append(box, text);
+    const add = el("button", "secondary", "Add");
+    add.type = "button";
+    add.onclick = () => addSuggestions([row.key]);
+    line.append(label, add);
+    list.append(line);
+  }
+}
+
+function addSuggestions(keys) {
+  const body = keys ? { keys } : { all: true };
+  return api("/api/profiles/suggestions", { method: "POST", body: JSON.stringify(body) })
+    .then((result) => Promise.all([loadHotstrings(), loadHotkeys(), loadBanks(), loadSuggestions()]).then(() => result))
+    .then((result) => {
+      const added = (result.added || []).length;
+      const skipped = (result.skipped || []).length;
+      if (!added) return toast(skipped ? "Nothing was added. Those shortcuts clash with this profile." : "Nothing to add", true);
+      const noun = added === 1 ? "shortcut" : "shortcuts";
+      const left = skipped ? ` ${skipped} clashed and ${skipped === 1 ? "was" : "were"} left out.` : "";
+      toast(`Added ${added} ${noun}.${left}`);
+    })
+    .catch((e) => toast(e.message, true));
+}
+
+$("suggest-selected").onclick = () => {
+  const keys = [...document.querySelectorAll("#suggest-list input:checked")].map((box) => box.value);
+  if (!keys.length) return toast("Select one or more shortcuts", true);
+  return addSuggestions(keys);
+};
+
+$("suggest-all").onclick = () => addSuggestions(null);
+
 /* ---- Config ---- */
 async function loadConfig() {
   const data = await api("/api/config");
@@ -1396,7 +1489,7 @@ function escapeHtml(s) {
 
 (async function init() {
   try {
-    await Promise.all([loadHotstrings(), loadBanks(), loadMeta(), loadIssues(), loadHotkeys(), loadConfig(), refreshAiStatus()]);
+    await Promise.all([loadHotstrings(), loadBanks(), loadMeta(), loadIssues(), loadHotkeys(), loadConfig(), loadProfiles(), refreshAiStatus()]);
     if (state.hotkeys[0]) selectHk(state.hotkeys[0].id);
   } catch (err) {
     toast(err.message, true);

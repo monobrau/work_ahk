@@ -20,6 +20,15 @@ from workshortcuts.config import Config
 from workshortcuts.paths import CONFIG_PATH
 from workshortcuts.ahkimport import apply_import
 from workshortcuts.keeper_hotkeys import is_keeper_action
+from workshortcuts.profiles import (
+    active_name,
+    adopt_profile,
+    copy_profile,
+    list_profiles,
+    paths_for_active,
+    profile_suggestions,
+    set_active,
+)
 from workshortcuts.rulestore import RuleStore, bank_references, rule_texts
 from workshortcuts.template import TemplateEngine, tidy
 
@@ -100,6 +109,20 @@ class ImportPayload(BaseModel):
     mode: str
 
 
+class ProfileSelect(BaseModel):
+    name: str
+
+
+class ProfileCopy(BaseModel):
+    source: str
+    name: str
+
+
+class ProfileSuggestions(BaseModel):
+    keys: list[str] = Field(default_factory=list)
+    all: bool = False
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -119,6 +142,58 @@ def get_config() -> dict[str, Any]:
 def put_config(payload: ConfigPayload) -> dict[str, str]:
     _config.replace_all(payload.data)
     return {"status": "saved"}
+
+
+@app.get("/api/profiles")
+def get_profiles() -> dict[str, Any]:
+    return {"active": active_name(), "profiles": list_profiles()}
+
+
+@app.post("/api/profiles/select")
+def select_profile(payload: ProfileSelect) -> dict[str, str]:
+    try:
+        name = set_active(payload.name)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    _store.retarget(*paths_for_active())
+    return {"active": name}
+
+
+@app.post("/api/profiles/copy")
+def copy_profile_route(payload: ProfileCopy) -> dict[str, str]:
+    try:
+        name = copy_profile(payload.source, payload.name)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    return {"name": name}
+
+
+@app.get("/api/profiles/suggestions")
+def get_profile_suggestions() -> dict[str, Any]:
+    """Shortcuts other profiles have that the one in use does not."""
+    _store.reload()
+    return profile_suggestions(_store.hotstrings, _store.hotkeys)
+
+
+@app.post("/api/profiles/suggestions")
+def add_profile_suggestions(payload: ProfileSuggestions) -> dict[str, Any]:
+    """Add one, several, or all of those shortcuts, using this profile's trigger character."""
+    if not payload.all and not payload.keys:
+        raise HTTPException(400, "Choose one or more shortcuts")
+    _store.reload()
+    result = adopt_profile(
+        _store.hotstrings,
+        _store.hotkeys,
+        _store.phrase_banks,
+        None if payload.all else set(payload.keys),
+    )
+    if result["hotstrings"] != _store.hotstrings:
+        _store.save_hotstrings(result["hotstrings"])
+    if result["hotkeys"] != _store.hotkeys:
+        _store.save_hotkeys(result["hotkeys"])
+    if result["banks"] != _store.phrase_banks:
+        _store.save_phrase_banks(result["banks"])
+    return {"added": result["added"], "skipped": result["skipped"]}
 
 
 @app.post("/api/import")

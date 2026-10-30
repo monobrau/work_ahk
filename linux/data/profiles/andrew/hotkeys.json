@@ -1,0 +1,53 @@
+{
+  "hotkeys": [
+    {
+      "id": "soc_ticket",
+      "combo": "ctrl+shift+s",
+      "enabled": true,
+      "description": "Open a Barracuda XDR ticket",
+      "action": "open_soc_ticket"
+    },
+    {
+      "id": "cw_ticket",
+      "combo": "ctrl+shift+c",
+      "enabled": true,
+      "description": "Open a ConnectWise ticket",
+      "action": "open_cw_ticket"
+    },
+    {
+      "id": "ip_lookup",
+      "combo": "ctrl+alt+shift+i",
+      "enabled": true,
+      "description": "AbuseIPDB lookup for the IP on the clipboard",
+      "action": "open_ip_lookup"
+    },
+    {
+      "id": "virustotal",
+      "combo": "ctrl+alt+shift+v",
+      "enabled": true,
+      "description": "VirusTotal lookup for the hash on the clipboard",
+      "action": "open_virustotal"
+    },
+    {
+      "id": "vuln_followup",
+      "combo": "ctrl+alt+shift+z",
+      "enabled": true,
+      "description": "Outlook follow-up for a vulnerability scan",
+      "action": "vuln_followup_email"
+    },
+    {
+      "id": "open_general",
+      "combo": "ctrl+alt+shift+g",
+      "enabled": true,
+      "description": "Open the General client folder",
+      "action": "open_general_folder"
+    },
+    {
+      "id": "open_ahk",
+      "combo": "ctrl+alt+shift+a",
+      "enabled": true,
+      "description": "Open the scripts folder",
+      "action": "open_ahk_folder"
+    }
+  ]
+}

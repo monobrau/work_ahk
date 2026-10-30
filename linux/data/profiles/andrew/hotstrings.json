@@ -1,0 +1,434 @@
+{
+  "hotstrings": [
+    {
+      "id": "soc",
+      "trigger": "@soc",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@soc",
+      "template": "{{config.Emails.soc}}",
+      "output": "paste"
+    },
+    {
+      "id": "ahrr",
+      "trigger": "@ahrr",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@ahrr",
+      "template": "{{config.Emails.personal_riverrun}}",
+      "output": "paste"
+    },
+    {
+      "id": "ex",
+      "trigger": "@ex",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@ex",
+      "template": "{{config.Emails.personal_gmail}}",
+      "output": "paste"
+    },
+    {
+      "id": "tya",
+      "trigger": "@tya",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@tya",
+      "template": "Thank you,\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "soct",
+      "trigger": "@soct",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@soct",
+      "template": "{{greeting}}, Barracuda XDR SOC,\n\n{{random:soc_review}}\n\n{{random:soc_true}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "socf",
+      "trigger": "@socf",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@socf",
+      "template": "{{greeting}}, Barracuda XDR SOC,\n\n{{random:soc_review}}\n\n{{random:soc_false}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "soca",
+      "trigger": "@soca",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@soca",
+      "template": "{{greeting}}, Barracuda XDR SOC,\n\n{{random:soc_review}}\n\n{{random:soc_authorized}}\n\n{{random:signoff}}\n\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "socawu",
+      "trigger": "@socawu",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@socawu",
+      "template": "@SOC,\nYou can mark this as Authorized activity and close the ticket.\nYou can whitelist this IP for this user.\n\nThank you,\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "socawf",
+      "trigger": "@socawf",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@socawf",
+      "template": "@SOC,\nYou can mark this as Authorized activity and close the ticket.\nI whitelisted this hash for this device.\n\nThank you,\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "review",
+      "trigger": "@review",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Reviewed ticket notes and activity.",
+      "template": "Reviewed ticket notes and activity.",
+      "output": "paste"
+    },
+    {
+      "id": "s1offline",
+      "trigger": "@s1offline",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "@s1offline",
+      "template": "I've reviewed this Barracuda XDR alert and associated activity. After checking in ScreenConnect and RMM, it appears that this workstation has been offline for over 21 days, which triggered this ticket.\n\nI have extended the logging degradation threshold in the Barracuda XDR portal and noted that this is not a sign of malicious activity. I will let Barracuda XDR know this as well.\n\nThank you,\n\nA",
+      "output": "paste"
+    },
+    {
+      "id": "chkdsk",
+      "trigger": "@chkdsk",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "}",
+      "template": "I ran Check Disk on this computer. \nC:\\ came back with 0 bad sectors. \n\nI ran System File Check on this PC. \nIt found some corrupt files and repaired them.",
+      "output": "paste"
+    },
+    {
+      "id": "sfc",
+      "trigger": "@sfc",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "sfc /scannow",
+      "template": "sfc /scannow",
+      "output": "paste"
+    },
+    {
+      "id": "dism",
+      "trigger": "@dism",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "DISM /Online /Cleanup-Image /RestoreHealth",
+      "template": "DISM /Online /Cleanup-Image /RestoreHealth",
+      "output": "paste"
+    },
+    {
+      "id": "date",
+      "trigger": "@date",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "}",
+      "template": "{{date}}",
+      "output": "paste"
+    },
+    {
+      "id": "date_2",
+      "trigger": "@:date",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "@:date",
+      "template": "{{mdy_date}}",
+      "output": "paste"
+    },
+    {
+      "id": "malw",
+      "trigger": "@malw",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "@malw",
+      "template": "This is a known Malicious IP.\nI am going to add this known malicious IP to the block list.\nThis will be implemented on your firewall. ",
+      "output": "paste"
+    },
+    {
+      "id": "malwf",
+      "trigger": "@malwf",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "@malwf",
+      "template": "I reviewed this IP address, \nThis is a known Cyber Security Company that does port scanning on the internet.\nThis is not a Malicious IP.\nI emailed the company to exclude your Public IPs from the port scan. ",
+      "output": "paste"
+    },
+    {
+      "id": "s1",
+      "trigger": "@s1",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Sentinel One",
+      "template": "Sentinel One",
+      "output": "paste"
+    },
+    {
+      "id": "bxdr",
+      "trigger": "@bxdr",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Barracuda XDR",
+      "template": "Barracuda XDR",
+      "output": "paste"
+    },
+    {
+      "id": "legauth",
+      "trigger": "@legauth",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Can you please confirm this was legitimate and authorized activity?",
+      "template": "Can you please confirm this was legitimate and authorized activity?",
+      "output": "paste"
+    },
+    {
+      "id": "mfa",
+      "trigger": "@mfa",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "@mfa",
+      "template": "I highly recommend having MFA enabled.\nMulti-Factor Authentication (MFA) is extremely important for accounts because it significantly enhances security by requiring multiple forms of verification, making it much harder for unauthorized users to gain access even if they have compromised one form of authentication, such as a password.",
+      "output": "paste"
+    },
+    {
+      "id": "m365update",
+      "trigger": "@m365update",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "@m365update",
+      "template": "Logged into Barracuda XDR portal\nReviewed Microsoft Office 365 integration\nIntegration reported that the Entra Application secret had expired\nLogged into Microsoft Entra\nReviewed the secret and confirmed it had expired\nGenerated new secret with description SKOUT\nImplemented new secret in Barracuda XDR portal\nWaited until change propagated\nTested new secret\nTest was successful\nSaved secret in the portal\nAll tasks complete\n",
+      "output": "paste"
+    },
+    {
+      "id": "csemail",
+      "trigger": "@csemail",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "}",
+      "template": "Good morning,\n\nI hope you are having a great week. This email is to inform you that I will be deploying Connect Secure Vulnerability Agents and Probe on your network today. There will be no impact on production. You and other users will not see any pop ups or notifications. No reboots are expected.\n\nOnce deployed, I will initiate a vulnerability scan of your network. Results will be available later this week.\n\nPlease let me know if you have any questions or concerns.\n\nHave a great rest of your day!\n\n",
+      "output": "paste"
+    },
+    {
+      "id": "geoloc",
+      "trigger": "@geoloc",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "@geoloc",
+      "template": "Geo-location based on IP addresses is a helpful tool for estimating a user's physical location. However, it's important to understand that this process isn't an exact science. IP addresses are tied to internet service providers (ISPs) and their infrastructure, which might not directly correspond to a user's precise location.\n\nInstead, geo-location provides a best-guess estimate that can indicate a general area\u2014such as a city or region\u2014but it's not always pinpoint accurate. \n\nThink of it as a rough guide rather than a GPS-level precision.",
+      "output": "paste"
+    },
+    {
+      "id": "greet",
+      "trigger": "@greet",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "Time-of-day greeting",
+      "template": "{{greeting}}!",
+      "output": "paste"
+    },
+    {
+      "id": "bye",
+      "trigger": "@bye",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "Random sign-off and name",
+      "template": "{{random:bye}}\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "condacc",
+      "trigger": "@condacc",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "Conditional access blocked a sign-in. The location is on the clipboard.",
+      "template": "Can you please confirm this was legitimate and authorized activity?\n\nThis user tried to sign in from the country/location:\n{{clipboard}}\n\nYour conditional access policy blocked this user from signing in from this location.\n\nIf you want this user to be able to sign in from this location I could change your conditional access policy.\n\nHowever if this is not legitimate I would recommend changing this users password immediately.\n\nThank you,\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "vpn",
+      "trigger": "@vpn",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "VPN sign-in. The location is on the clipboard.",
+      "template": "Can you please confirm this was legitimate and authorized activity?\n\nThis user logged in through VPN from this location:\n\n{{clipboard}}",
+      "output": "paste"
+    },
+    {
+      "id": "3rdvpn",
+      "trigger": "@3rdvpn",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "Commercial VPN sign-in. The VPN name is on the clipboard.",
+      "template": "We detected a sign-in to this account that was routed through a commercial VPN service. We wanted to flag this for your awareness and confirm whether this was expected activity.\n\nCan you confirm \u2014 was this you or an authorized user?\n\nThis user logged in through VPN using:\n{{clipboard}}\n\nWhat this means:\nVPNs like NordVPN encrypt a user's internet traffic and mask their true location by routing their connection through servers in other cities or countries.\n\nThere are two common reasons someone might use a VPN.\n- Legitimate use such as protecting their connection on public WiFi, working remotely, or personal privacy preference.\n- Malicious use where a threat actor hides their real location after gaining unauthorized access to an account.\n\nNext steps based on your response:\nIf this was legitimate activity, let us know and we can whitelist NordVPN for this account so future sign-ins do not trigger alerts.\nIf this was NOT authorized activity, we recommend changing the account password, revoking active session tokens, and reviewing recent account activity.\n\n{{random:signoff}}\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "chkscan",
+      "trigger": "@chkscan",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Disk repair commands",
+      "template": "chkdsk c:\nsfc /scannow\nDISM /Online /Cleanup-Image /RestoreHealth",
+      "output": "paste"
+    },
+    {
+      "id": "winip",
+      "trigger": "@winip",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "action",
+      "description": "Type this computer's public IP",
+      "action": "fetch_ip"
+    },
+    {
+      "id": "ip",
+      "trigger": "@ip",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "action",
+      "description": "Type this computer's public IP",
+      "action": "fetch_ip"
+    },
+    {
+      "id": "phish",
+      "trigger": "@phish",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Phishing tactics to send to a user",
+      "template": "Cybercriminals use phishing emails to steal personal data, login credentials, or infect systems with malware. Here are the most common tactics:\n\n- Suspicious sender address. Attackers spoof legitimate emails, using slight variations.\n- Fake links. Hover before clicking.\n- Fake URL redirects to a look-alike website.\n- Urgent or threatening language.\n- Unexpected attachments.\n- Impersonation of trusted brands.\n- Mismatched display name and address.\n- Fake invoices or payment requests.\n\nSafety tips: check the sender for typos, hover over links, look at the URL before entering credentials, be skeptical of urgency, avoid unexpected attachments, and turn on two-factor authentication.",
+      "output": "paste"
+    },
+    {
+      "id": "s1disabled",
+      "trigger": "@s1disabled",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "SentinelOne disabled. The computer name is on the clipboard.",
+      "template": "Sentinel One is currently disabled and is not reporting to the management dashboard for this computer:\n\n{{clipboard}}\n\nPlease have this user restart their computer at the earliest convenience.\n\nThis should automatically re-enable Sentinel One and restore reporting.\n\n{{random:signoff}}\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "block",
+      "trigger": "@block",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "SentinelOne blocked a program. The details are on the clipboard.",
+      "template": "Can you please confirm whether this activity was legitimate and authorized?\n\n{{clipboard}}\n\nYour EDR/AV Sentinel One blocked this program on this device.\nIf this program is legitimate and authorized by your company, I could get this program whitelisted for this device.\n\n{{random:signoff}}\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "pwdfile",
+      "trigger": "@pwdfile",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "template",
+      "description": "Password file found. The path is on the clipboard.",
+      "template": "We been alerted about a possible password file sitting on the network or users PC.\n\n{{clipboard}}\n\nStoring passwords in files or shared network locations introduces significant security risk. These files often contain credentials in plain text or weakly protected formats. Password managers store credentials in encrypted vaults and can generate a strong password for each system.\n\nTo reduce organizational risk, we recommend removing any password files stored in Excel or similar formats and transitioning to an approved password management solution.\n\n{{random:signoff}}\n{{user_name}}",
+      "output": "paste"
+    },
+    {
+      "id": "cfc",
+      "trigger": "@cfc",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "action",
+      "description": "Ask for a client-facing version, then Shift+Enter",
+      "action": "client_facing_prompt"
+    },
+    {
+      "id": "wakeonlan",
+      "trigger": "@wakeonlan",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Server offline, Wake-on-LAN brought it back",
+      "template": "Received an alert indicating that the server went offline.\nAttempted to bring the server back online using Wake-on-LAN.\nAllowance was given for the server to reconnect.\n\nServer came back online and is now reporting in.",
+      "output": "paste"
+    },
+    {
+      "id": "wakeonlanoff",
+      "trigger": "@wakeonlanoff",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "static",
+      "description": "Server offline, Wake-on-LAN did not bring it back",
+      "template": "Received an alert indicating that the server went offline.\nAttempted to bring the server back online using Wake-on-LAN.\nAllowance was given for the server to reconnect.\n\nThe server did not come back online.\n\nIf you require further assistance, please contact support for additional troubleshooting.",
+      "output": "paste"
+    },
+    {
+      "id": "socauth",
+      "trigger": "@socauth",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "prompt",
+      "description": "SOC note. Asks for the message body first.",
+      "template": "{{greeting}} @soc,\n\nI've reviewed the Barracuda XDR ticket and associated activity.\n\n**{{input.body}}**\n\nYou can mark this as authorized activity and close the ticket.\n\n{{random:signoff}}\n\n{{user_name}}",
+      "output": "paste",
+      "prompt": {
+        "fields": [
+          {
+            "id": "body",
+            "label": "Message to SOC",
+            "type": "text",
+            "multiline": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "scan",
+      "trigger": ":scan",
+      "enabled": true,
+      "category": "Andrew",
+      "type": "prompt",
+      "description": "Disk scan results. Type :scan",
+      "prompt": {
+        "form": "scan"
+      },
+      "template": "{{greeting}},\n\nI've reviewed the RMM alert for this machine, which indicated a possible disk error.\n\nI've done the following:\n\nchkdsk c:\nscreenshot\n{{input.chkdsk_status}}\n\nsfc /scannow\nscreenshot\n{{input.sfc_status}}\n\nDISM /Online /Cleanup-Image /RestoreHealth\nscreenshot\n{{input.dism_status}}\n\nAll tasks complete.\n\n{{random:signoff}}\n{{user_name}}",
+      "output": "paste"
+    }
+  ]
+}

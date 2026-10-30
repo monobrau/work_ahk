@@ -72,3 +72,24 @@ def test_sync_does_nothing_until_the_daemon_turns_it_on():
             mock.patch.object(hyprswallow, "_command") as command:
         hyprswallow.sync(["ctrl+alt+shift+p"])
     command.assert_not_called()
+
+
+def test_swallow_is_live_only_after_hyprland_accepts_the_binds():
+    hyprswallow._live.clear()
+    state = Path(tempfile.mkdtemp()) / "binds"
+    with mock.patch.object(hyprswallow, "active", True), \
+            mock.patch.object(hyprswallow, "_state_path", lambda: state), \
+            mock.patch.object(hyprswallow, "_command", lambda *args, **kwargs: "ok"):
+        assert hyprswallow.live("keeper") is False
+        hyprswallow.sync(["ctrl+alt+shift+p"], owner="keeper")
+        assert hyprswallow.live("keeper") is True
+    assert hyprswallow.live("keeper") is True
+
+
+def test_a_failed_hyprland_swallow_is_not_live():
+    hyprswallow._live.clear()
+    with mock.patch.object(hyprswallow, "active", True), \
+            mock.patch.object(hyprswallow, "_state_path", lambda: Path(tempfile.mkdtemp()) / "binds"), \
+            mock.patch.object(hyprswallow, "_command", side_effect=OSError("down")):
+        hyprswallow.sync(["ctrl+alt+shift+p"], owner="keeper")
+        assert hyprswallow.live("keeper") is False

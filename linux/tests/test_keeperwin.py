@@ -6,7 +6,7 @@ from multiprocessing import AuthenticationError
 from unittest import mock
 
 from workshortcuts import keeperservice
-from workshortcuts.keeperservice import KeeperService, NotifyHooks
+from workshortcuts.keeperservice import KeeperService, NotifyHooks, _is_security_prompt, note_chord_window
 from workshortcuts.keeperui import KeeperUI
 from workshortcuts.keeper_win import CommandServer, load_key, make_dispatch, send_command
 from workshortcuts.keeperfill import VaultRecord, WindowInfo
@@ -145,6 +145,7 @@ class _Windows:
         self.ours = set()
         self.activated = []
         self.infos = {}
+        self.pids = {}
 
     def foreground(self):
         return self.now
@@ -152,8 +153,12 @@ class _Windows:
     def is_ours(self, hwnd):
         return hwnd in self.ours
 
+    def same_process(self, left, right):
+        return self.pids.get(left) == self.pids.get(right) and self.pids.get(left) not in (None, 0)
+
     def activate(self, hwnd):
         self.activated.append(hwnd)
+        self.now = hwnd
 
     def info(self, hwnd=None):
         return self.infos.get(hwnd or self.now, WindowInfo())
@@ -192,6 +197,30 @@ def test_the_app_behind_the_panel_is_the_fill_target_and_focus_returns_to_it():
     handler.windows.now = 10
     service._retarget(handler)
     assert handler.windows.activated == [10]  # focus was already on the app
+
+
+def test_rdp_chrome_returns_focus_to_the_session_window():
+    service = KeeperService(_Config())
+    handler = _Handler()
+    handler.windows.pids = {10: 50, 11: 50, 12: 99}
+    note_chord_window(10)
+    try:
+        handler.windows.now = 11  # the connection bar, same Remote Desktop process
+        service._retarget(handler)
+        assert handler.windows.activated == [10]
+        assert handler.windows.now == 10
+        handler.windows.activated.clear()
+        handler.windows.now = 12  # a different program
+        service._retarget(handler)
+        assert handler.windows.activated == []
+    finally:
+        note_chord_window(None)
+
+
+def test_a_windows_security_prompt_is_recognized_and_a_remote_desktop_window_is_not():
+    assert _is_security_prompt(WindowInfo(resource_name="CredentialUIBroker.exe")) is True
+    assert _is_security_prompt(WindowInfo(resource_class="Credential Dialog Xaml Host")) is True
+    assert _is_security_prompt(WindowInfo(resource_name="mstsc.exe", resource_class="TscShellContainerClass")) is False
 
 
 def test_window_matching_uses_the_app_not_our_panel():
@@ -355,6 +384,43 @@ def test_the_website_address_is_typed_without_a_notification():
         assert "website address" in handler.dialogs.message.call_args[0][1]
     finally:
         NotifyHooks.notify = None
+
+
+def test_copy_password_puts_it_on_the_clipboard_without_repeating_it():
+    shown = []
+    NotifyHooks.notify = lambda title, body: shown.append(body)
+    try:
+        service = KeeperService(_Config())
+        service._active = VaultRecord("u", "Zoom", "ada", "pw", "", "", {}, [])
+        armed = []
+        service._arm_clipboard_clear = lambda value: armed.append(value)
+        with mock.patch("workshortcuts.keeperservice.write_clipboard_text") as copy:
+            service.copy_password(_Handler())
+        copy.assert_called_once_with("pw")
+        assert armed == ["pw"]
+        assert shown == ["Password copied. Paste with Ctrl+V. It leaves the clipboard in 60 seconds."]
+        assert "pw" not in shown[0]
+        shown.clear()
+        service._active = None
+        service.copy_password(_Handler())
+        assert shown == ["Open a record first."] and copy.call_count == 1
+        service._active = VaultRecord("u", "Zoom", "ada", "", "", "", {}, [])
+        service.copy_password(_Handler())
+        assert "no password" in shown[-1] and copy.call_count == 1
+    finally:
+        NotifyHooks.notify = None
+
+
+def test_a_later_copy_is_left_on_the_clipboard():
+    service = KeeperService(_Config())
+    with mock.patch("workshortcuts.keeperservice.read_clipboard_text", return_value="other"), \
+            mock.patch("workshortcuts.keeperservice.clear_text") as clear:
+        service._clear_clipboard("pw")
+    clear.assert_not_called()
+    with mock.patch("workshortcuts.keeperservice.read_clipboard_text", return_value="pw"), \
+            mock.patch("workshortcuts.keeperservice.clear_text") as clear:
+        service._clear_clipboard("pw")
+    clear.assert_called_once_with()
 
 
 def test_notifications_can_be_taken_over_by_another_platform():

@@ -67,7 +67,7 @@ class _User32:
         buffer.value = self.cls
 
     def GetWindowThreadProcessId(self, hwnd, ref):
-        ref._obj.value = self.pid
+        ref._obj.value = getattr(self, "pids", {}).get(hwnd, self.pid)
 
 
 def _typer(user32=None):
@@ -125,10 +125,11 @@ def test_a_combination_holds_the_modifiers_around_the_key_and_home_is_an_extende
     keys = [(vk, flags) for vk, _scan, flags in user32.events]
     home = winplatform.VK_HOME
     extended = winplatform.KEYEVENTF_EXTENDEDKEY
+    scan = winplatform.KEYEVENTF_SCANCODE
     assert keys == [
-        (VK_CONTROL, 0), (winplatform.VK_MENU, 0),
-        (home, extended), (home, extended | KEYEVENTF_KEYUP),
-        (winplatform.VK_MENU, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP),
+        (VK_CONTROL, scan), (winplatform.VK_MENU, scan),
+        (home, extended | scan), (home, extended | scan | KEYEVENTF_KEYUP),
+        (winplatform.VK_MENU, scan | KEYEVENTF_KEYUP), (VK_CONTROL, scan | KEYEVENTF_KEYUP),
     ]
     try:
         typer.tap_combo(["ctrl", "delete"])
@@ -153,7 +154,9 @@ def test_only_modifiers_that_are_down_are_released():
     typer, user32 = _typer()
     user32.pressed = {VK_CONTROL}
     typer.release_modifiers()
-    assert [(vk, f) for vk, _s, f in user32.events] == [(VK_CONTROL, KEYEVENTF_KEYUP)]
+    assert [(vk, f) for vk, _s, f in user32.events] == [
+        (VK_CONTROL, winplatform.KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)
+    ]
     user32.events.clear()
     user32.pressed = set()
     typer.release_modifiers()
@@ -199,6 +202,15 @@ def test_our_own_windows_are_not_a_fill_target():
     watcher.own_pids.add(555)
     assert watcher.is_ours(99) is True
     assert watcher.is_ours(0) is False
+
+
+def test_the_rdp_session_and_its_connection_bar_are_the_same_process():
+    user32 = _User32()
+    user32.pids = {10: 5, 11: 5, 12: 9}
+    watcher = WindowWatcher(user32)
+    assert watcher.same_process(10, 11) is True
+    assert watcher.same_process(10, 12) is False
+    assert watcher.same_process(0, 10) is False
 
 
 def test_no_foreground_window_gives_empty_info():

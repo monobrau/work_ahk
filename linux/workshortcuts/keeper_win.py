@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -29,7 +30,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("workshortcuts.keeper_win")
 
-COMMANDS = ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel", "login", "show", "ping")
+COMMANDS = ("search", "open", "username", "password", "copypassword", "totp", "url", "paste", "toggle", "ctrlaltdel", "login", "show", "ping")
 _REPLY_TIMEOUT_S = 10
 
 
@@ -50,12 +51,37 @@ def load_key(path: Path) -> bytes:
     try:
         key = path.read_bytes()
         if len(key) >= 16:
+            _restrict_user_file(path)
             return key
     except OSError:
         pass
     key = os.urandom(32)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(key)
+    _restrict_user_file(path)
     return key
+
+
+def _restrict_user_file(path: Path) -> None:
+    """Leave the file readable by this user only."""
+    if sys.platform != "win32":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            log.warning("Could not restrict %s", path.name)
+        return
+    user = os.environ.get("USERNAME")
+    if not user:
+        return
+    try:
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(R,W)"],
+            capture_output=True,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError:
+        log.warning("Could not restrict %s", path.name)
 
 
 class WinHandler:
@@ -79,6 +105,7 @@ def make_dispatch(keeper: Any, handler: Any) -> Callable[[str], str]:
         "open": lambda: keeper.fill_macro(handler),
         "username": lambda: keeper.fill_field(handler, "username"),
         "password": lambda: keeper.fill_field(handler, "password"),
+        "copypassword": lambda: keeper.copy_password(handler),
         "totp": lambda: keeper.fill_field(handler, "totp"),
         "url": lambda: keeper.fill_field(handler, "url"),
         "paste": lambda: keeper.fill_field(handler, "paste"),
@@ -90,13 +117,35 @@ def make_dispatch(keeper: Any, handler: Any) -> Callable[[str], str]:
     }
 
     def dispatch(command: str) -> str:
-        action = actions.get(command)
+        name, window = _split_command(command)
+        action = actions.get(name)
         if action is None:
             return "error: unknown command"
-        threading.Thread(target=_guarded, args=(command, action), name=f"keeper-{command}", daemon=True).start()
+
+        def run(window_id: int | None = window) -> None:
+            from .keeperservice import note_chord_window
+
+            note_chord_window(window_id)
+            try:
+                action()
+            finally:
+                note_chord_window(None)
+
+        threading.Thread(target=_guarded, args=(name, run), name=f"keeper-{name}", daemon=True).start()
         return "ok"
 
     return dispatch
+
+
+def _split_command(command: str) -> tuple[str, int | None]:
+    name, _, rest = command.strip().partition(" ")
+    window = None
+    if rest.strip():
+        try:
+            window = int(rest.strip(), 0) or None
+        except ValueError:
+            window = None
+    return name, window
 
 
 def _guarded(command: str, action: Callable[[], None]) -> None:
@@ -245,14 +294,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="mode")
     send = sub.add_parser("send", help="Send a command to the running daemon")
     send.add_argument("command", choices=COMMANDS)
+    send.add_argument("window", nargs="?", default="")
     sub.add_parser("launch", help="Start Keeper Fill, or open it when it is already running")
     args = parser.parse_args(argv)
 
     if args.mode == "launch":
         return launch()
     if args.mode == "send":
+        command = args.command if not args.window else f"{args.command} {args.window}"
         try:
-            reply = send_command(args.command, pipe_address(), load_key(data_dir() / "keeper.key"), "AF_PIPE")
+            reply = send_command(command, pipe_address(), load_key(data_dir() / "keeper.key"), "AF_PIPE")
         except (OSError, EOFError):
             print("Keeper Fill is not running", file=sys.stderr)
             return 1

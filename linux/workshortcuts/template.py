@@ -106,6 +106,8 @@ class TemplateEngine:
             return f"{now.month}/{now.day}/{now.year} {now.hour % 12 or 12}:{now:%M %p}"
         if expr == "iso_date":
             return datetime.now().strftime("%Y-%m-%d")
+        if expr == "mdy_date":
+            return datetime.now().strftime("%m/%d/%Y")
         if expr == "user_name":
             return self.config.get_user_name()
         if expr == "first_name":

@@ -27,6 +27,13 @@ from .paths import REPO_ROOT
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _FETCH_TIMEOUT_S = 90
 _PULL_TIMEOUT_S = 120
+# apply() refuses any other origin. Tests replace this with the temporary remote.
+PINNED_ORIGINS = (
+    "https://github.com/monobrau/work_ahk",
+    "https://github.com/monobrau/work_ahk.git",
+    "git@github.com:monobrau/work_ahk.git",
+    "ssh://git@github.com/monobrau/work_ahk.git",
+)
 
 
 class UpdateError(Exception):
@@ -376,15 +383,79 @@ def check() -> UpdateStatus:
     return UpdateStatus(behind, ahead, _git("rev-parse", "@{u}"), tuple(subjects))
 
 
+def _normalize_origin(url: str) -> str:
+    text = url.strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    if text.startswith("git@"):
+        host, _, path = text[4:].partition(":")
+        text = f"{host}/{path}"
+    elif "://" in text:
+        parsed = urllib.parse.urlparse(text)
+        host = parsed.hostname or ""
+        text = f"{host}{parsed.path}".rstrip("/")
+    return text.lower()
+
+
+def _origin_allowed(url: str) -> bool:
+    if "*" in PINNED_ORIGINS:
+        return True
+    wanted = {_normalize_origin(item) for item in PINNED_ORIGINS}
+    return _normalize_origin(url) in wanted
+
+
+def _check_origin() -> None:
+    url = _git("remote", "get-url", "origin")
+    if not _origin_allowed(url):
+        raise UpdateError("This checkout's origin is not the Work Shortcuts repository. The update was not applied.")
+
+
+def _hook_names() -> list[str]:
+    hooks = REPO_ROOT / ".git" / "hooks"
+    if not hooks.is_dir():
+        return []
+    names = []
+    for path in sorted(hooks.iterdir()):
+        if not path.is_file() or path.suffix == ".sample" or path.stat().st_size == 0:
+            continue
+        names.append(path.name)
+    return names
+
+
+def _rollback_path() -> Path:
+    return REPO_ROOT / ".git" / "workshortcuts-rollback"
+
+
+def rollback() -> None:
+    """Return the checkout to the commit recorded before the last update."""
+    path = _rollback_path()
+    try:
+        ref = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise UpdateError("There is no update to undo.") from exc
+    if not ref:
+        raise UpdateError("There is no update to undo.")
+    _git("reset", "--hard", ref)
+
+
 def apply() -> list[str]:
     """Fast-forward to the upstream branch. Returns the files that changed. Raises UpdateError."""
     if not shutil.which("git"):
         return _omarchy_gh_apply()
+    _check_origin()
+    hooks = _hook_names()
+    if hooks:
+        shown = ", ".join(hooks[:3])
+        raise UpdateError(f"Git hooks are installed ({shown}). Remove them, then update.")
     dirty = [line[3:] for line in _git("status", "--porcelain", "--untracked-files=no").splitlines()]
     if dirty:
         shown = ", ".join(dirty[:3]) + (f" and {len(dirty) - 3} more" if len(dirty) > 3 else "")
         raise UpdateError(f"Local changes are in the way ({shown}). Commit or stash them, then update.")
     before = _git("rev-parse", "HEAD")
+    try:
+        _rollback_path().write_text(before + "\n", encoding="utf-8")
+    except OSError:
+        raise UpdateError("Could not record the current version, so the update was not applied.")
     try:
         _git("pull", "--ff-only", "--quiet", timeout=_PULL_TIMEOUT_S)
     except UpdateError as exc:
