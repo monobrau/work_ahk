@@ -63,6 +63,23 @@ def _confirm(answer):
     return mock.patch.object(keeperqt.QMessageBox, "question", return_value=answer)
 
 
+def test_closing_the_fill_window_hides_it_and_keeps_the_record():
+    if keeperqt is None:
+        return
+    from PySide6.QtGui import QCloseEvent
+
+    panel, _bridge = _panel()
+    panel.show()
+    event = QCloseEvent()
+    panel.closeEvent(event)
+    assert not event.isAccepted()
+    assert not panel.isVisible()
+    assert panel.has_record
+    assert panel._password.text() == "pw"
+    panel.present()
+    assert panel.isVisible()
+
+
 def test_copy_puts_the_field_on_the_clipboard_and_clears_only_that_text():
     if keeperqt is None:
         return

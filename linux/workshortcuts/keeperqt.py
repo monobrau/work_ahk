@@ -1191,6 +1191,11 @@ class PanelWindow(QWidget):
         for widget in (self._delay_slider, self._delay_box):
             widget.blockSignals(False)
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        """The title bar close hides the panel. The open record stays."""
+        event.ignore()
+        self.hide()
+
     def hideEvent(self, event) -> None:  # noqa: N802
         self._bridge.request("panel", visible=False)
         self._tick.stop()
