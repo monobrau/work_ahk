@@ -123,6 +123,7 @@ class KeeperUI:
 
         tracker.add_own_pid(self._proc.pid)
         self._service.on_forget = self.clear_panel
+        self._service.panel_is_open = lambda: self.panel_open
         threading.Thread(target=self._serve, name="keeper-ui", daemon=True).start()
         threading.Thread(target=self._log_stderr, args=(self._proc,), name="keeper-ui-err", daemon=True).start()
         if sys.platform != "win32":
@@ -252,7 +253,10 @@ class KeeperUI:
                     return {"ok": True, "ms": self._service.ui_set_key_delay_ms(request.get("ms"))}
                 return {"ok": True, "ms": self._service.ui_key_delay_ms()}
             if op == "panel":
-                self.panel_open = bool(request.get("visible"))
+                visible = bool(request.get("visible"))
+                self.panel_open = visible
+                if visible:
+                    self._service.ui_touch()  # a panel brought back should not expire from time spent hidden
                 return {"ok": True}
             if op == "clicked":
                 if request.get("token") == self._notice_serial:

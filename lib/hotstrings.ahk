@@ -394,6 +394,9 @@ class SharedHotstrings {
     }
 }
 
+; A random line from a phrase bank. Lives here so it can see SharedHotstrings.
+GetRandomPhrase(type) => SharedHotstrings.RandomPhrase(type)
+
 StrJoin(items, separator) {
     out := ""
     for item in items
@@ -410,6 +413,33 @@ JsonParse(text) {
     if (pos <= StrLen(text))
         throw Error("Unexpected text after the JSON at character " pos)
     return value
+}
+
+; The shortcut file for the profile in use. Chris uses the original folder.
+; Another profile uses WorkShortcuts\profiles\<name>, or the copy shipped in linux\data\profiles.
+ProfileFile(name) {
+    folder := EnvGet("LOCALAPPDATA") "\WorkShortcuts"
+    defaults := A_ScriptDir "\linux\data"
+    active := "chris"
+    state := folder "\profiles.json"
+    if FileExist(state) {
+        try {
+            parsed := JsonParse(FileRead(state, "UTF-8"))
+            candidate := parsed.Get("active", "chris")
+            if (candidate is String && RegExMatch(candidate, "^[A-Za-z][A-Za-z0-9_-]{0,40}$"))
+                active := candidate
+        }
+    }
+    if (active != "chris") {
+        user := folder "\profiles\" active "\" name
+        if FileExist(user)
+            return user
+        shipped := defaults "\profiles\" active "\" name
+        if FileExist(shipped)
+            return shipped
+    }
+    own := folder "\" name
+    return FileExist(own) ? own : defaults "\" name
 }
 
 _JsonSkip(text, &pos) {

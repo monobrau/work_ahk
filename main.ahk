@@ -52,12 +52,14 @@ try {
     ; 2. Load utilities (provides helper functions)
     #Include lib/utilities.ahk
 
-    ; 3. Load feature modules (can be loaded in any order)
+    ; 3. Hotstrings next, so phrase banks and profile paths exist for the modules below
+    #Include lib/hotstrings.ahk
+
+    ; 4. Load feature modules (can be loaded in any order)
     #Include lib/email_shortcuts.ahk
     #Include lib/ticket_responses.ahk
     #Include lib/system_tools.ahk
     #Include lib/subnet_calc.ahk
-    #Include lib/hotstrings.ahk
     #Include lib/hotkeys.ahk
 
     ; Startup complete

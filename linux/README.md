@@ -129,7 +129,7 @@ Keeper Fill checks this repo for new versions every 6 hours, and the tray menu c
 
 - **Focus guard:** the focused window is checked every few characters. If another window takes focus, typing stops and a notification says so. A `{DELAY:x}` macro step counts as a place where focus may change. Turn it off with `focus_guard=0`.
 - **No partial passwords:** if a value has a character this keyboard path cannot type (for example `é` or `€`), nothing is typed and a notification gives the count, not the characters. Use the panel's Show button.
-- **Idle clear:** after `panel_idle_minutes` (default 5) without opening, filling, or switching a record, the record is dropped, the fields are emptied, and the panel hides. Search again to open one.
+- **Idle clear:** after `panel_idle_minutes` (default 5) with the fill panel left on screen and no opening, filling, or switching a record, the record is dropped and the panel hides. Hiding the panel keeps that record, so the show hotkey brings it back.
 
 ### Keeper Fill on Windows
 

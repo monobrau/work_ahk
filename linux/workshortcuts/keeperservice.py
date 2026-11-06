@@ -117,6 +117,7 @@ class KeeperService:
         self._touched = time.monotonic()
         self._idle_thread: threading.Thread | None = None
         self.on_forget: Callable[[], None] | None = None  # the window clears itself through this
+        self.panel_is_open: Callable[[], bool] | None = None  # hidden means the user kept the record
         # Sync while nobody is using the session. Searching used to start it, and the open then waited.
         threading.Thread(target=self._watch_vault, name="keeper-sync", daemon=True).start()
 
@@ -134,7 +135,13 @@ class KeeperService:
         return max(0, self._config.get_int("Keeper", "panel_idle_minutes", 5)) * 60.0
 
     def expire_if_idle(self, now: float | None = None) -> bool:
-        """Drop the open record, and clear the window, once it has gone unused for too long."""
+        """Drop a record left on screen once it has gone unused for too long.
+
+        A hidden panel is the user keeping that record. It stays until they open another one.
+        """
+        visible = self.panel_is_open
+        if visible is not None and not visible():
+            return False
         limit = self._idle_limit_s()
         if self._active is None or not limit:
             return False

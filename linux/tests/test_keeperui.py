@@ -45,6 +45,9 @@ class FakeService:
         self.delay = ms
         return ms
 
+    def ui_touch(self) -> None:
+        pass
+
 
 def _ui() -> KeeperUI:
     return KeeperUI(FakeService(), object(), None, None)
@@ -73,6 +76,37 @@ def test_open_returns_the_record_for_the_panel_and_repr_stays_hidden():
     assert reply["record"]["login"] == "ada" and reply["record"]["notes"] == "note"
     assert reply["record"]["has_totp"] is False
     assert "hunter2-test" not in repr(VaultRecord("u", "t", "ada", "hunter2-test", "", "", {}, []))
+
+
+def test_a_hidden_fill_panel_keeps_its_record_past_the_idle_limit():
+    from workshortcuts.keeperservice import KeeperService
+
+    class _Config:
+        def get(self, section, key, default=""):
+            return default
+
+        def get_int(self, section, key, default=0):
+            return 5
+
+    service = KeeperService(_Config())
+    service._active = VaultRecord("Abcdefghijklmnopqr1234", "Zoom", "ada", "pw", "", "", {}, [])
+    service._touched = 1000.0
+    service.panel_is_open = lambda: False
+    assert service.expire_if_idle(now=1000.0 + 301) is False
+    assert service._active is not None
+    service.panel_is_open = lambda: True
+    assert service.expire_if_idle(now=1000.0 + 301) is True
+    assert service._active is None
+
+
+def test_showing_the_panel_restarts_the_idle_clock():
+    ui = _ui()
+    calls: list[bool] = []
+    ui._service.ui_touch = lambda: calls.append(True)
+    ui.handle({"op": "panel", "visible": True})
+    assert calls == [True]
+    ui.handle({"op": "panel", "visible": False})
+    assert calls == [True]
 
 
 def test_fill_only_accepts_known_kinds_and_panel_state_is_tracked():
