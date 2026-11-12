@@ -1331,9 +1331,19 @@ class KeeperApp:
 
     def _make_tray(self) -> QSystemTrayIcon | None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
-            if sys.platform == "win32" and getattr(self, "_tray_wait", 0) <= 15:
+            # The bar publishes its tray a moment after login. One check then
+            # misses it for the whole session, on Hyprland as well as Windows.
+            if getattr(self, "_tray_wait", 0) <= 15:
                 self._tray_wait = getattr(self, "_tray_wait", 0) + 1
+                if self._tray_wait == 1:
+                    print(
+                        "Keeper Fill tray is not available yet; waiting for the status bar",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 QTimer.singleShot(2000, self._retry_tray)
+            else:
+                print("Keeper Fill tray never became available", file=sys.stderr, flush=True)
             return None
         tray = QSystemTrayIcon(_tray_icon())
         tray.setToolTip("Keeper Fill")
@@ -1726,6 +1736,9 @@ def main() -> int:
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Keeper Fill")
+    # Qt 6.12 will not register with the desktop portal without this.
+    # The installed entry is ~/.local/share/applications/keeper-fill.desktop.
+    app.setDesktopFileName("keeper-fill")
     app.setWindowIcon(_tray_icon())
     keeper = KeeperApp(app)  # noqa: F841 - keeps windows and the tray alive
     return app.exec()

@@ -736,6 +736,16 @@ def test_search_during_a_sign_in_says_in_progress():
     assert "in progress" in seen["error"]
 
 
+def test_logged_out_alert_has_one_sign_in_button():
+    done = mock.Mock(stdout="default\n")
+    with mock.patch.object(keeperservice.shutil, "which", return_value="/usr/bin/notify-send"), \
+            mock.patch.object(keeperservice.subprocess, "run", return_value=done) as run, \
+            mock.patch.object(keeperservice.NotifyHooks, "notify_action", None):
+        assert keeperservice._notify_action("Keeper is logged out", "Click") is True
+    actions = [arg for arg in run.call_args.args[0] if str(arg).startswith("--action=")]
+    assert actions == ["--action=default=Sign in to Keeper"]
+
+
 def test_code_prompt_falls_back_to_tk_when_kdialog_is_missing():
     from workshortcuts import keeper_login
 

@@ -990,7 +990,11 @@ class NotifyHooks:
 
 
 def _notify_action(title: str, body: str) -> bool:
-    """Show a notification that can be clicked. Waits for it to close; True if it was clicked."""
+    """Show a notification that can be clicked. Waits for it to close; True if it was clicked.
+
+    ``default`` is that click. A second action with the same label is drawn as
+    another button by xfce4-notifyd, so there is only this one.
+    """
     if NotifyHooks.notify_action is not None:
         return NotifyHooks.notify_action(title, body)
     if not shutil.which("notify-send"):
@@ -1001,8 +1005,7 @@ def _notify_action(title: str, body: str) -> bool:
                 "notify-send",
                 "--app-name=Work Shortcuts",
                 "--expire-time=0",
-                "--action=default=Sign in",
-                "--action=login=Sign in",
+                "--action=default=Sign in to Keeper",
                 title,
                 body,
             ],
@@ -1012,7 +1015,7 @@ def _notify_action(title: str, body: str) -> bool:
         )
     except OSError:
         return False
-    return done.stdout.strip() in ("default", "login")
+    return done.stdout.strip() == "default"
 
 
 def _notify(title: str, body: str) -> None:
