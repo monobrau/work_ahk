@@ -1,4 +1,4 @@
-from workshortcuts.dialogs import dialog_origin
+from workshortcuts.dialogs import dialog_origin, return_key_cancels
 
 # Landscape primary at the left, portrait monitor on the right. Matches this desk.
 MONITORS = [
@@ -17,6 +17,11 @@ def test_dialog_on_portrait_monitor_is_not_past_the_bottom() -> None:
     x, y, width, height = dialog_origin(480, 160, MONITORS, (3000, 400))
     assert 2560 <= x and x + width <= 2560 + 1440
     assert 0 <= y and y + height <= 2560
+
+
+def test_enter_on_an_empty_form_closes_without_saving() -> None:
+    assert return_key_cancels(True) is True
+    assert return_key_cancels(False) is False
 
 
 def test_dialog_uses_primary_when_the_pointer_is_unknown() -> None:

@@ -19,6 +19,14 @@ from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
+# Hyprland matches this class and floats the prompt instead of tiling it.
+DIALOG_CLASS = "WorkShortcutsDialog"
+
+
+def return_key_cancels(blank: bool) -> bool:
+    """Enter closes a form with nothing in it. A filled form still submits."""
+    return blank
+
 
 def find_local_xwayland() -> tuple[str, str | None] | None:
     """Return (DISPLAY, XAUTHORITY) for local Xwayland, not xrdp."""
@@ -172,16 +180,49 @@ def _place_on_active_monitor(win: tk.Toplevel, display: str | None, xauthority: 
     log.info("Dialog %r placed at %sx%s+%s+%s", win.title(), width, height, x, y)
 
 
+def _new_dialog(root: tk.Misc, title: str) -> tk.Toplevel:
+    """A small prompt. The class is what Omarchy uses to float it above other windows."""
+    win = tk.Toplevel(root, class_=DIALOG_CLASS)
+    win.title(title)
+    try:
+        win.attributes("-topmost", True)
+    except tk.TclError:
+        pass
+    try:
+        win.attributes("-type", "dialog")
+    except tk.TclError:
+        pass
+    return win
+
+
+def _fields_blank(widgets: list[tk.Entry | tk.Text]) -> bool:
+    for widget in widgets:
+        if isinstance(widget, tk.Text):
+            text = widget.get("1.0", "end")
+        else:
+            text = widget.get()
+        if text.strip():
+            return False
+    return True
+
+
 def _wire_dialog_keys(
     win: tk.Toplevel,
     submit: Callable[[], None],
     cancel: Callable[[], None],
     text_widgets: list[tk.Text] | None = None,
+    blank: Callable[[], bool] | None = None,
 ) -> None:
-    """Enter submits; Escape cancels. In Text widgets, Shift+Enter inserts a newline."""
+    """Enter submits a filled form and closes an empty one. Escape always cancels.
+
+    In Text widgets, Shift+Enter inserts a newline.
+    """
 
     def on_return(_event: tk.Event | None = None) -> str:
-        submit()
+        if blank is not None and return_key_cancels(blank()):
+            cancel()
+        else:
+            submit()
         return "break"
 
     def on_shift_return(event: tk.Event) -> str:
@@ -318,9 +359,7 @@ class DialogBridge:
     def input_box(self, title: str, prompt: str, initial: str = "") -> str | None:
         def _do() -> str | None:
             assert self._root is not None
-            win = tk.Toplevel(self._root)
-            win.title(title)
-            win.attributes("-topmost", True)
+            win = _new_dialog(self._root, title)
             result: dict[str, str | None] = {"value": None}
             tk.Label(win, text=prompt, wraplength=420, justify="left").pack(
                 anchor="w", padx=10, pady=(10, 4)
@@ -343,7 +382,7 @@ class DialogBridge:
             tk.Button(buttons, text="OK", command=submit, width=12).pack(side="left", padx=6)
             tk.Button(buttons, text="Cancel", command=cancel, width=12).pack(side="left", padx=6)
             win.protocol("WM_DELETE_WINDOW", cancel)
-            _wire_dialog_keys(win, submit, cancel)
+            _wire_dialog_keys(win, submit, cancel, blank=lambda: not entry.get().strip())
             entry.focus_set()
             _place_on_active_monitor(win, self.display, self.xauthority)
             win.focus_force()
@@ -367,9 +406,7 @@ class DialogBridge:
     def scan_dialog(self) -> dict[str, Any] | None:
         def _do() -> dict[str, Any] | None:
             assert self._root is not None
-            win = tk.Toplevel(self._root)
-            win.title("Disk Scan Results")
-            win.attributes("-topmost", True)
+            win = _new_dialog(self._root, "Disk Scan Results")
             result: dict[str, Any] = {"submitted": False}
 
             tk.Label(win, text="Results of disk scans:", font=("sans-serif", 10)).grid(
@@ -405,8 +442,14 @@ class DialogBridge:
                 row=4, column=0, sticky="e", padx=10, pady=10
             )
             win.protocol("WM_DELETE_WINDOW", cancel)
-            _wire_dialog_keys(win, submit, cancel)
+            _wire_dialog_keys(
+                win,
+                submit,
+                cancel,
+                blank=lambda: not (chkdsk.get() or sfc.get() or dism.get()),
+            )
             win.focus_force()
+            _place_on_active_monitor(win, self.display, self.xauthority)
             win.wait_window()
             if not result.get("submitted"):
                 return None
@@ -431,9 +474,7 @@ class DialogBridge:
 
         def _do() -> dict[str, Any] | None:
             assert self._root is not None
-            win = tk.Toplevel(self._root)
-            win.title("Schedule Request Form")
-            win.attributes("-topmost", True)
+            win = _new_dialog(self._root, "Schedule Request Form")
             entries: dict[str, tk.Entry | tk.Text] = {}
             result: dict[str, Any] = {"submitted": False}
 
@@ -473,11 +514,18 @@ class DialogBridge:
             tk.Button(btn_frame, text="Cancel", command=cancel, width=12).pack(side="left", padx=6)
             win.protocol("WM_DELETE_WINDOW", cancel)
             text_widgets = [w for w in entries.values() if isinstance(w, tk.Text)]
-            _wire_dialog_keys(win, submit, cancel, text_widgets)
+            _wire_dialog_keys(
+                win,
+                submit,
+                cancel,
+                text_widgets,
+                blank=lambda: _fields_blank(list(entries.values())),
+            )
             first = next(iter(entries.values()), None)
             if first is not None:
                 first.focus_set()
             win.focus_force()
+            _place_on_active_monitor(win, self.display, self.xauthority)
             win.wait_window()
             if not result.get("submitted"):
                 return None
@@ -497,9 +545,7 @@ class DialogBridge:
                     return None
                 return {fields[0]["id"]: val}
 
-            win = tk.Toplevel(self._root)
-            win.title(title)
-            win.attributes("-topmost", True)
+            win = _new_dialog(self._root, title)
             widgets: dict[str, tk.Entry | tk.Text] = {}
             result: dict[str, Any] = {"submitted": False}
             row = 0
@@ -532,11 +578,18 @@ class DialogBridge:
             tk.Button(win, text="Cancel", command=cancel).grid(row=row, column=0, sticky="e", padx=10, pady=10)
             win.protocol("WM_DELETE_WINDOW", cancel)
             text_widgets = [w for w in widgets.values() if isinstance(w, tk.Text)]
-            _wire_dialog_keys(win, submit, cancel, text_widgets)
+            _wire_dialog_keys(
+                win,
+                submit,
+                cancel,
+                text_widgets,
+                blank=lambda: _fields_blank(list(widgets.values())),
+            )
             first = next(iter(widgets.values()), None)
             if first is not None:
                 first.focus_set()
             win.focus_force()
+            _place_on_active_monitor(win, self.display, self.xauthority)
             win.wait_window()
             if not result.get("submitted"):
                 return None
@@ -552,9 +605,7 @@ class DialogBridge:
 
         def _do() -> str | None:
             assert self._root is not None
-            win = tk.Toplevel(self._root)
-            win.title(title)
-            win.attributes("-topmost", True)
+            win = _new_dialog(self._root, title)
             result: dict[str, str | None] = {"id": None}
             tk.Label(win, text=prompt, wraplength=420, justify="left").pack(
                 anchor="w", padx=10, pady=(10, 4)

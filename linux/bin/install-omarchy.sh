@@ -39,6 +39,10 @@ o.window(
 )
 o.window({ title = "^Keeper Fill — search$" }, { float = true, center = true })
 o.window({ title = "^Keeper Fill Setup$" }, { float = true, center = true, size = { 760, 720 } })
+o.window(
+  { class = "^WorkShortcutsDialog$" },
+  { float = true, pin = true, center = true, focus_on_activate = true, max_size = { 720, 640 } }
+)
 LUA
   hyprctl reload >/dev/null 2>&1 || true
   after="$(hyprctl configerrors 2>/dev/null || true)"
