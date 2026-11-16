@@ -3,6 +3,7 @@ from workshortcuts.keeperfill import (
     filler_index_rows,
     match_fillers,
     matches_all_terms,
+    preferred_login,
     parse_record,
     pattern_matches,
     record_search_text,
@@ -164,6 +165,16 @@ def test_search_words_are_partial_and_matches():
     assert matches_all_terms(text, "Contoso  FortiGate")
     assert not matches_all_terms(text, "contoso missing")
     assert not matches_all_terms(text, "   ")
+
+
+def test_shared_admin_usernames_are_preferred():
+    assert preferred_login("RRCAdmin")
+    assert preferred_login("svc-rradmin")
+    assert preferred_login("ada@riverrun.example")
+    assert preferred_login("ada@example.com")
+    assert preferred_login("rrc")
+    assert not preferred_login("admin")
+    assert not preferred_login("")
 
 
 def test_folder_paths_name_the_client_and_are_searchable():

@@ -332,6 +332,26 @@ def test_search_does_not_start_a_refresh_when_the_catalog_is_already_loaded():
     service.refresh_index.assert_not_called()
 
 
+def test_search_lists_shared_admin_usernames_first():
+    from workshortcuts.keeperfill import SearchDoc
+
+    service = KeeperService(_Config())
+    service._search_docs = [
+        SearchDoc("a", "Guest VPN", "vpn guest", "Contoso", "guest"),
+        SearchDoc("b", "Admin VPN", "vpn admin", "Contoso", "rrcadmin"),
+        SearchDoc("c", "Other VPN", "vpn other", "", "ada"),
+        SearchDoc("d", "Break Glass", "vpn glass", "Contoso › Net", "svc-rradmin"),
+    ]
+    service._index = []
+    hits = service._search("vpn")
+    assert [(hit.title, hit.login) for hit in hits] == [
+        ("Admin VPN", "rrcadmin"),
+        ("Break Glass", "svc-rradmin"),
+        ("Guest VPN", "guest"),
+        ("Other VPN", "ada"),
+    ]
+
+
 def test_the_sync_notice_shows_while_the_live_vault_is_still_downloading():
     service = KeeperService(_Config())
     service._search_docs = [object()]  # last run's list is not the live vault

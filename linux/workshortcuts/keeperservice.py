@@ -18,6 +18,7 @@ from .keeperfill import (
     VaultRecord,
     match_fillers,
     matches_all_terms,
+    preferred_login,
 )
 from .clipboard import clear_text
 from .clipboard import copy_text as write_clipboard_text
@@ -867,8 +868,8 @@ class KeeperService:
             for doc in docs
             if matches_all_terms(doc.text, term)
         ]
-        # Grouped by client folder (the top of the path), then sub folder, then title; no folder last.
-        hits.sort(key=lambda hit: (not hit.folder, hit.folder.casefold(), hit.title.casefold()))
+        # Shared admin usernames first, then client folder, sub folder, and title. No folder last.
+        hits.sort(key=lambda hit: (not preferred_login(hit.login), not hit.folder, hit.folder.casefold(), hit.title.casefold()))
         return hits
 
     def _vault(self) -> KeeperVault:

@@ -288,6 +288,16 @@ def search_tokens(query: str) -> list[str]:
     return [part.casefold() for part in query.split() if part.strip()]
 
 
+# Preferred accounts. A result whose username contains one of these is listed first.
+_PREFERRED_LOGINS = ("rrc", "rrcadmin", "riverrun", "river-run", "rradmin")
+
+
+def preferred_login(login: str) -> bool:
+    """True when the username contains a preferred account name."""
+    folded = login.casefold()
+    return any(part in folded for part in _PREFERRED_LOGINS)
+
+
 def matches_all_terms(text: str, query: str) -> bool:
     """Every word must appear somewhere, in any order. Each word is a partial match."""
     tokens = search_tokens(query)
