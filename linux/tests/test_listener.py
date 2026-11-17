@@ -112,6 +112,36 @@ def test_grab_releases_compositor_modifiers_and_replays_plain_keys():
     assert ("emit", ecodes.KEY_R, 1) in handler.injector.events
 
 
+def test_the_launcher_chord_closes_it_while_a_prompt_is_open():
+    from unittest import mock
+
+    class _Store(_FakeStore):
+        def enabled_hotkeys(self):
+            return [
+                {
+                    "id": "sc_tool_launcher",
+                    "combo": "ctrl+alt+shift+s",
+                    "enabled": True,
+                    "action": "open_sc_tool_launcher",
+                }
+            ]
+
+    handler = _FakeHandler()
+    lst = EvdevListener(_Store(), handler)
+    lst._grab_hotkey_chords = True
+    dev = _FakeDev()
+    lst._on_key(_key(ecodes.KEY_LEFTCTRL, 1), dev)
+    lst._on_key(_key(ecodes.KEY_LEFTALT, 1), dev)
+    lst._on_key(_key(ecodes.KEY_LEFTSHIFT, 1), dev)
+    lst._handling = True
+    handler.injector.events.clear()
+    with mock.patch("workshortcuts.sclauncher.hide_open_launcher", return_value=True) as hide:
+        lst._on_key(_key(ecodes.KEY_S, 1), dev)
+    hide.assert_called_once()
+    assert handler.hotkeys == []
+    assert ("emit", ecodes.KEY_S, 1) not in handler.injector.events
+
+
 def test_handling_still_replays_grabbed_keys():
     lst, handler, dev = _listener()
     lst._on_key(_key(ecodes.KEY_LEFTCTRL, 1), dev)

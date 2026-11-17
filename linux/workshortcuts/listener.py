@@ -126,6 +126,7 @@ class EvdevListener:
         self._buffer = ""
         self._mods = {"ctrl": False, "alt": False, "shift": False, "meta": False}
         self._hotkey_map: dict[str, str] = {}
+        self._hotkey_actions: dict[str, str] = {}
         self._stop = threading.Event()
         self._handling = False
         # (trigger, rule_id, keycode) waiting for key-up before expand.
@@ -154,12 +155,14 @@ class EvdevListener:
             self.matcher.set_triggers({})
             rules = self._fixed_hotkeys
         self._hotkey_map = {}
+        self._hotkey_actions = {}
         for hk in rules:
             if self._fixed_hotkeys is None and is_keeper_action(hk.get("action")):
                 continue
             combo = _normalize_combo(hk.get("combo", ""))
             if combo:
                 self._hotkey_map[combo] = hk["id"]
+                self._hotkey_actions[combo] = str(hk.get("action") or "")
         self._hotkey_mod_sets = hotkey_modifier_sets(self._hotkey_map)
         log.info("Listener rules reloaded (%d triggers, %d hotkeys)", len(self.matcher._ordered), len(self._hotkey_map))
         from .hyprswallow import sync as swallow_on_hyprland
@@ -404,8 +407,13 @@ class EvdevListener:
             return
 
         if self._handling:
-            # Still replay grabbed keys; skipping this is what ate W/R while a
-            # prompt was up or a previous hotkey had not finished.
+            # The launcher blocks in its own window, so the chord that opened it
+            # has to close it from here. Other keys are replayed: skipping them
+            # is what ate W/R while a prompt was up.
+            if down and self._dismiss_launcher(code):
+                if grabbed:
+                    self._consumed.add(code)
+                return
             self._replay_if_grabbed(code, event.value, grabbed)
             return
 
@@ -473,6 +481,13 @@ class EvdevListener:
             log.info("Hotstring pending %r -> %s", match.trigger, match.rule_id)
             self._buffer = ""
             self._pending = (match.trigger, match.rule_id, code)
+
+    def _dismiss_launcher(self, code: int) -> bool:
+        if self._hotkey_actions.get(self._current_combo(code)) != "open_sc_tool_launcher":
+            return False
+        from .sclauncher import hide_open_launcher
+
+        return hide_open_launcher()
 
     def _current_combo(self, code: int) -> str:
         parts = []

@@ -7,6 +7,7 @@ Windows does not use this module; ScToolLauncher.ahk already owns the chord.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tkinter as tk
@@ -552,12 +553,257 @@ def _paste_automate_ticket(field_vars: dict[str, tk.StringVar], summary: tk.Labe
     summary.config(text="Filled server, location, client, and token from the ticket. Not saved.")
 
 
+@dataclass(frozen=True)
+class ColorScheme:
+    dark: bool
+    bg: str
+    fg: str
+    field: str
+    button: str
+    select: str
+    select_fg: str
+    trough: str
+
+
+def color_scheme(*, dark: bool) -> ColorScheme:
+    """Adwaita-like colors. The window uses these so Tk does not stay light gray."""
+    if dark:
+        return ColorScheme(
+            True, "#242424", "#f6f5f4", "#303030", "#3a3a3a", "#1c71d8", "#ffffff", "#1a1a1a"
+        )
+    return ColorScheme(
+        False, "#fafafa", "#241f31", "#ffffff", "#e8e6e3", "#1c71d8", "#ffffff", "#d6d6d6"
+    )
+
+
+def portal_color_scheme(text: str) -> int | None:
+    """xdg-desktop-portal prints ``v u 1``. 1 is dark, 2 is light, 0 is no preference."""
+    parts = text.split()
+    if len(parts) >= 3 and parts[0] == "v" and parts[1] == "u" and parts[2].isdigit():
+        return int(parts[2])
+    return None
+
+
+def prefers_dark_from(*, portal: int | None, gsettings: str = "", kde: str = "") -> bool:
+    """An explicit portal choice wins. Otherwise GNOME/Hyprland, then Plasma."""
+    if portal == 1:
+        return True
+    if portal == 2:
+        return False
+    if "prefer-dark" in gsettings:
+        return True
+    for raw in kde.splitlines():
+        line = raw.strip()
+        if line.startswith(("ColorScheme=", "LookAndFeelPackage=")):
+            if "dark" in line.split("=", 1)[1].lower():
+                return True
+    return False
+
+
+def desktop_color_scheme() -> ColorScheme:
+    return color_scheme(dark=_desktop_prefers_dark())
+
+
+def _desktop_prefers_dark() -> bool:
+    return prefers_dark_from(
+        portal=_portal_color_scheme(),
+        gsettings=_gsettings_color_scheme(),
+        kde=_kde_color_scheme(),
+    )
+
+
+def _portal_color_scheme() -> int | None:
+    try:
+        done = subprocess.run(
+            [
+                "busctl",
+                "--user",
+                "call",
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                "ReadOne",
+                "ss",
+                "org.freedesktop.appearance",
+                "color-scheme",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode:
+        return None
+    return portal_color_scheme(done.stdout)
+
+
+def _gsettings_color_scheme() -> str:
+    try:
+        done = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout or ""
+
+
+def _kde_color_scheme() -> str:
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    chunks: list[str] = []
+    for path in (config_home / "kdeglobals", config_home / "kdedefaults" / "kdeglobals"):
+        try:
+            chunks.append(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    return "\n".join(chunks)
+
+
+def apply_color_scheme(widget: tk.Misc, scheme: ColorScheme) -> None:
+    """Paint a launcher window and the controls inside it."""
+    _style_for(widget, scheme)
+    _paint(widget, scheme, top=True)
+
+
+def _style_for(widget: tk.Misc, scheme: ColorScheme) -> None:
+    style = ttk.Style(widget)
+    try:
+        if style.theme_use() != "clam":
+            style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style.configure(
+        "WorkShortcuts.Treeview",
+        background=scheme.field,
+        fieldbackground=scheme.field,
+        foreground=scheme.fg,
+        bordercolor=scheme.button,
+        lightcolor=scheme.field,
+        darkcolor=scheme.field,
+    )
+    style.map(
+        "WorkShortcuts.Treeview",
+        background=[("selected", scheme.select)],
+        foreground=[("selected", scheme.select_fg)],
+    )
+    style.configure(
+        "WorkShortcuts.TCombobox",
+        fieldbackground=scheme.field,
+        background=scheme.button,
+        foreground=scheme.fg,
+        arrowcolor=scheme.fg,
+        bordercolor=scheme.button,
+    )
+    style.map(
+        "WorkShortcuts.TCombobox",
+        fieldbackground=[("readonly", scheme.field)],
+        foreground=[("readonly", scheme.fg)],
+    )
+
+
+def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
+    kind = widget.winfo_class()
+    if kind == "Treeview":
+        try:
+            widget.configure(style="WorkShortcuts.Treeview")
+        except tk.TclError:
+            pass
+    elif kind == "TCombobox":
+        try:
+            widget.configure(style="WorkShortcuts.TCombobox")
+        except tk.TclError:
+            pass
+    else:
+        options = _classic_colors(kind, scheme, top=top)
+        if options:
+            try:
+                widget.configure(**options)
+            except tk.TclError:
+                pass
+    for child in widget.winfo_children():
+        _paint(child, scheme)
+
+
+def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, str]:
+    if top or kind in ("Frame", "Labelframe", "Toplevel", "WorkShortcutsDialog"):
+        return {"bg": scheme.bg}
+    if kind == "Label":
+        return {"bg": scheme.bg, "fg": scheme.fg}
+    if kind == "Button":
+        return {
+            "bg": scheme.button,
+            "fg": scheme.fg,
+            "activebackground": scheme.select,
+            "activeforeground": scheme.select_fg,
+            "highlightbackground": scheme.bg,
+        }
+    if kind == "Entry":
+        return {
+            "bg": scheme.field,
+            "fg": scheme.fg,
+            "insertbackground": scheme.fg,
+            "highlightbackground": scheme.button,
+        }
+    if kind == "Text":
+        return {"bg": scheme.field, "fg": scheme.fg, "insertbackground": scheme.fg}
+    if kind == "Checkbutton":
+        return {
+            "bg": scheme.bg,
+            "fg": scheme.fg,
+            "selectcolor": scheme.field,
+            "activebackground": scheme.bg,
+            "activeforeground": scheme.fg,
+            "highlightbackground": scheme.bg,
+        }
+    if kind == "Scrollbar":
+        return {"bg": scheme.button, "troughcolor": scheme.trough, "activebackground": scheme.select}
+    return {}
+
+
+_open_launcher: tk.Misc | None = None
+
+
+def hide_open_launcher() -> bool:
+    """Close the tool launcher if it is up. The same chord opens it and hides it."""
+    win = _open_launcher
+    if win is None:
+        return False
+    try:
+        if not win.winfo_exists():
+            return False
+    except tk.TclError:
+        return False
+
+    def close() -> None:
+        try:
+            if win.winfo_exists():
+                win.destroy()
+        except tk.TclError:
+            pass
+
+    try:
+        win.after(0, close)
+    except tk.TclError:
+        return False
+    return True
+
+
 def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthority: str | None) -> ToolChoice | None:
     """Searchable picker. Scan copies a no-change snippet. Apply copies the change snippet."""
     from .dialogs import _new_dialog, _place_on_active_monitor
 
+    global _open_launcher
     win = _new_dialog(root, "SC Tool Launcher")
     win.withdraw()
+    _open_launcher = win
+    scheme = desktop_color_scheme()
     result: dict[str, ToolChoice | None] = {"choice": None}
 
     tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(anchor="w", padx=10, pady=(10, 4))
@@ -685,6 +931,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
                 variable=var,
                 command=toggle,
             ).pack(anchor="w", fill="x")
+        apply_color_scheme(win, scheme)
 
     def refill(*_args: object) -> None:
         tree.delete(*tree.get_children())
@@ -736,14 +983,22 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
         tallest = max(tallest, right.winfo_reqheight())
     show_selection()
     win.update_idletasks()
-    # Lock the options column at the tallest tool so a shorter selection
-    # does not shrink the window, and nothing in the column has to scroll.
-    right.configure(height=max(tallest, right.winfo_reqheight()) + 8)
+    # Lock both axes. pack_propagate stops the children from sizing the frame,
+    # and a frame's default width is 0, which hid the whole column.
+    right.configure(
+        width=max(right.winfo_reqwidth(), 360),
+        height=max(tallest, right.winfo_reqheight()) + 8,
+    )
     right.pack_propagate(False)
     _place_on_active_monitor(win, display, xauthority)
+    apply_color_scheme(win, scheme)
     win.deiconify()
     win.focus_force()
-    win.wait_window()
+    try:
+        win.wait_window()
+    finally:
+        if _open_launcher is win:
+            _open_launcher = None
     return result["choice"]
 
 

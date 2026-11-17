@@ -43,6 +43,7 @@ class X11Listener:
         self._buffer = ""
         self._mods = {"ctrl": False, "alt": False, "shift": False, "meta": False}
         self._hotkey_map: dict[str, str] = {}
+        self._hotkey_actions: dict[str, str] = {}
         self._stop = threading.Event()
         self._handling = False
         self._pending: tuple[str, str, int] | None = None
@@ -65,12 +66,14 @@ class X11Listener:
             self.matcher.set_triggers({})
             rules = self._fixed_hotkeys
         self._hotkey_map = {}
+        self._hotkey_actions = {}
         for hk in rules:
             if self._fixed_hotkeys is None and is_keeper_action(hk.get("action")):
                 continue
             combo = _normalize_combo(hk.get("combo", ""))
             if combo:
                 self._hotkey_map[combo] = hk["id"]
+                self._hotkey_actions[combo] = str(hk.get("action") or "")
         log.info(
             "X11 listener rules reloaded (%d triggers, %d hotkeys)",
             len(self.matcher._ordered),
@@ -207,6 +210,11 @@ class X11Listener:
             return
 
         if self._handling:
+            if down and self._hotkey_actions.get(self._current_combo(keysym, name)) == "open_sc_tool_launcher":
+                from .sclauncher import hide_open_launcher
+
+                if hide_open_launcher():
+                    return
             return
 
         if self._pending is not None:

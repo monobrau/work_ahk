@@ -397,3 +397,60 @@ def test_windows_hotkey_does_not_open_the_picker(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     handler = RuleHandler(None, None, None, _Dialogs(), None)  # type: ignore[arg-type]
     handler._hk_open_sc_tool_launcher()
+
+
+def test_color_scheme_follows_an_explicit_desktop_choice():
+    from workshortcuts.sclauncher import color_scheme, portal_color_scheme, prefers_dark_from
+
+    assert portal_color_scheme("v u 1") == 1
+    assert portal_color_scheme("v u 2") == 2
+    assert portal_color_scheme("nope") is None
+    assert prefers_dark_from(portal=1, gsettings="")
+    assert not prefers_dark_from(portal=2, gsettings="prefer-dark")
+    assert prefers_dark_from(portal=None, gsettings="'prefer-dark'")
+    assert prefers_dark_from(portal=0, kde="ColorScheme=BreezeDark\n")
+    assert not prefers_dark_from(portal=0, gsettings="'default'", kde="ColorScheme=Breeze")
+    assert color_scheme(dark=True).bg != color_scheme(dark=False).bg
+    assert color_scheme(dark=True).field != color_scheme(dark=False).field
+
+
+def test_launcher_controls_use_the_dark_scheme():
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import apply_color_scheme, color_scheme
+
+    scheme = color_scheme(dark=True)
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        frame = tk.Frame(root)
+        label = tk.Label(frame, text="Tool")
+        entry = tk.Entry(frame)
+        button = tk.Button(frame, text="Cancel")
+        apply_color_scheme(root, scheme)
+        assert label.cget("bg") == scheme.bg
+        assert label.cget("fg") == scheme.fg
+        assert entry.cget("bg") == scheme.field
+        assert entry.cget("fg") == scheme.fg
+        assert button.cget("bg") == scheme.button
+    finally:
+        root.destroy()
+
+
+def test_the_same_chord_closes_an_open_launcher():
+    import tkinter as tk
+
+    from workshortcuts import sclauncher
+
+    root = tk.Tk()
+    root.withdraw()
+    win = tk.Toplevel(root)
+    sclauncher._open_launcher = win
+    try:
+        assert sclauncher.hide_open_launcher()
+        root.update()
+        assert not win.winfo_exists()
+        assert not sclauncher.hide_open_launcher()
+    finally:
+        sclauncher._open_launcher = None
+        root.destroy()
