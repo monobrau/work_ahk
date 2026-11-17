@@ -339,6 +339,8 @@ def mode_labels(tool: ScTool) -> tuple[str | None, str | None]:
             scan, apply = "Scan BIOS / firmware", "Install firmware (no reboot unless option)"
         else:
             scan, apply = "Scan pending updates + pre-check", "Install (no reboot unless option)"
+    if "MicrosoftEdgeUpdate" in path:
+        scan, apply = "Check Edge version", "Update Microsoft Edge"
     if "PythonCleanup" in path:
         scan, apply = "List vulnerable Python", "Remove vulnerable Python"
     if "ScreenConnectRogueHunt" in path and "Remediate" in flags:

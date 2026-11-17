@@ -279,6 +279,28 @@ def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
     assert "Help" not in [item.name for item in tools]
 
 
+def test_real_catalog_builds_microsoft_edge_when_mytools_is_checked_out():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    tool = next(item for item in tools if item.name == "Microsoft Edge")
+    assert tool.path == "MicrosoftEdgeUpdate"
+    assert mode_labels(tool) == ("Check Edge version", "Update Microsoft Edge")
+    scan = build_snippet(tool, scan=True)
+    assert "MicrosoftEdgeUpdate/Update-MicrosoftEdge.ps1?ref=main" in scan
+    assert "#timeout=180000" in scan
+    assert scan.rstrip().endswith("-CheckOnly -Exit")
+    apply = build_snippet(tool, scan=False)
+    assert "-CheckOnly" not in apply
+    assert "#timeout=600000" in apply
+    assert apply.rstrip().endswith("-Exit")
+    forced = build_snippet(tool, scan=False, force=True)
+    assert forced.rstrip().endswith("-Force -Exit")
+
+
 def test_pasted_agent_scripts_fill_the_snippet():
     from workshortcuts.sclauncher import UnsupportedTool, sc_tool_launcher_script
     from workshortcuts.scfields import parse_automate_deployment_ticket, parse_connectsecure_install_script
