@@ -2,7 +2,14 @@
 
 import sys
 
-from workshortcuts.sclauncher import build_snippet, parse_catalog, tool_matches
+from workshortcuts.sclauncher import (
+    build_snippet,
+    fit_button_label,
+    mode_labels,
+    option_specs,
+    parse_catalog,
+    tool_matches,
+)
 
 FIXTURE = """
 Tools := [
@@ -186,6 +193,40 @@ def test_browsers_are_opt_in():
     assert "-CheckOnly" not in text
 
 
+def test_each_tool_shows_only_its_own_options():
+    tools = {tool.name: tool for tool in parse_catalog(FIXTURE)}
+    updater = tools["Vulnerable software updater (catalog)"]
+    assert [key for key, _label in option_specs(updater)] == [
+        "Force",
+        "ForceAppShutdown",
+        "IncludeBrowsers",
+    ]
+    python = tools["Vulnerable Python cleanup"]
+    assert option_specs(python) == []
+    scan, apply = mode_labels(python)
+    assert scan == "List vulnerable Python"
+    assert apply == "Remove vulnerable Python"
+    assert mode_labels(tools["HP bloat"])[0] is None
+    text = build_snippet(updater, scan=False, options=frozenset({"Force", "ForceAppShutdown"}))
+    assert "-Force" in text
+    assert "-ForceAppShutdown" in text
+    assert "-IncludeBrowsers" not in text
+
+
+def test_long_button_labels_wrap_inside_the_button():
+    from workshortcuts.sclauncher import _BUTTON_CHARS
+
+    for tool in parse_catalog(FIXTURE):
+        for label in mode_labels(tool):
+            if not label:
+                continue
+            for line in fit_button_label(label).split("\n"):
+                assert len(line) <= _BUTTON_CHARS
+        for _key, label in option_specs(tool):
+            for line in fit_button_label(label).split("\n"):
+                assert len(line) <= _BUTTON_CHARS
+
+
 def test_filter_requires_every_word():
     tools = parse_catalog(FIXTURE)
     assert [tool.name for tool in tools if tool_matches(tool, "python cleanup")] == ["Vulnerable Python cleanup"]
@@ -236,6 +277,111 @@ def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
     assert "Update-VulnSoftware.ps1?ref=main" in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "Help" not in [item.name for item in tools]
+
+
+def test_pasted_agent_scripts_fill_the_snippet():
+    from workshortcuts.sclauncher import UnsupportedTool, sc_tool_launcher_script
+    from workshortcuts.scfields import parse_automate_deployment_ticket, parse_connectsecure_install_script
+
+    parsed = parse_connectsecure_install_script("powershell -c 4242 -e 7 -j abcdef123 -i")
+    assert parsed == {"company": "4242", "env": "7", "token": "abcdef123"}
+    ticket = parse_automate_deployment_ticket(
+        "Client: Northwind\nLocation: Main (55)\nMSI\n"
+        "https://automate.example.com/labtech/deployment.aspx?InstallerToken=ab12\n"
+    )
+    assert ticket["client"] == "Northwind"
+    assert ticket["locationId"] == "55"
+    assert ticket["server"] == "automate.example.com"
+    assert ticket["token"] == "ab12"
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = {item.name: item for item in parse_catalog(path.read_text(encoding="utf-8"))}
+    sentinel = tools["SentinelOne silent install"]
+    try:
+        build_snippet(sentinel, scan=False, fields={})
+        raise AssertionError("a missing site token must not copy")
+    except UnsupportedTool:
+        pass
+    installed = build_snippet(
+        sentinel,
+        scan=False,
+        fields={"s1_token": "site-token", "s1_path": r"C:\Windows\Temp\SentinelOneInstaller.exe", "s1_quiet": "1"},
+    )
+    assert "-SiteToken 'site-token'" in installed
+    assert "-Quiet" in installed
+
+    connect = tools["ConnectSecure silent install"]
+    try:
+        build_snippet(connect, scan=False, fields={"cs_script": "no ids here"})
+        raise AssertionError("an unreadable install script must not copy")
+    except UnsupportedTool as exc:
+        assert "-c" in str(exc)
+    linux = build_snippet(
+        connect,
+        scan=False,
+        fields={"cs_os": "Linux", "cs_company": "11", "cs_env": "22", "cs_token": "tok"},
+    )
+    assert linux.startswith("#!sh\n")
+    assert "-c '11'" in linux and "-j 'tok'" in linux
+    windows = build_snippet(connect, scan=False, fields={"cs_script": "x -c 11 -e 22 -j tok -i"})
+    assert "-CompanyId '11'" in windows
+    assert "-InstallToken 'tok'" in windows
+    assert "api.github.com" in windows
+
+    huntress = tools["Huntress silent install"]
+    inline = build_snippet(huntress, scan=False, fields={"huntress_acct": "a" * 32, "huntress_org": "north"})
+    assert "/ACCT_KEY=" in inline
+    assert "a" * 32 in inline
+    assert "api.github.com" not in inline
+    scheduled = build_snippet(
+        huntress,
+        scan=False,
+        options=frozenset({"AutoReboot"}),
+        fields={"huntress_acct": "b" * 32, "huntress_org": "north", "huntress_reboot": "2026-11-17 17:30"},
+    )
+    assert "schtasks.exe /Create /TN HuntressSC-Install" in scheduled
+    assert "shutdown.exe /r" in scheduled
+
+    unloaded = build_snippet(
+        tools["SentinelOne unload (passphrase)"],
+        scan=False,
+        fields={"s1_pass": "secret phrase"},
+    )
+    assert "unload -slam -k 'secret phrase'" in unloaded
+    enrolled = build_snippet(
+        tools["RemoteOps enroll (token)"],
+        scan=False,
+        fields={"ro_portal": "https://ops.example", "ro_token": "once"},
+    )
+    assert "https://ops.example/s.ps1" in enrolled
+    assert "Start-RemoteOps -Token 'once'" in enrolled
+
+    power = tools["No sleep or hibernate while plugged in"]
+    assert "No changes" in build_snippet(power, scan=True)
+    assert "powercfg /change" in build_snippet(power, scan=False)
+    stale = next(item for item in tools.values() if "StaleAge" in item.flags)
+    assert "-Weeks 3" in build_snippet(stale, scan=True, fields={"stale_amount": "3", "stale_unit": "Weeks"})
+    pup = next(item for item in tools.values() if item.product_list.startswith("All on host"))
+    assert "-Name AskToolbar" in build_snippet(pup, scan=False, fields={"pup_family": "AskToolbar"})
+    assert "-Name " not in build_snippet(pup, scan=True, fields={"pup_family": "All on host"})
+
+
+def test_omarchy_note_stays_dismissed():
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from workshortcuts.sclauncher import dismiss_omarchy_note, omarchy_note_pending
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sc_launcher_omarchy_seen"
+        with patch("workshortcuts.sclauncher.omarchy_note_path", return_value=path):
+            assert omarchy_note_pending()
+            dismiss_omarchy_note()
+            assert path.read_text(encoding="utf-8") == "dismissed\n"
+            assert not omarchy_note_pending()
 
 
 def test_windows_hotkey_does_not_open_the_picker(monkeypatch):

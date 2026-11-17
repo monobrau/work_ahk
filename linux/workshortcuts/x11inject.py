@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import time
 from pathlib import Path
+
+try:
+    _x11 = ctypes.CDLL("libX11.so.6")
+    _x11.XInitThreads.restype = ctypes.c_int
+    _x11.XInitThreads()
+except OSError:
+    pass
 
 from Xlib import XK, X, display
 from Xlib.ext import xtest

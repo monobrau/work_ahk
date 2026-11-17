@@ -7,31 +7,31 @@ Windows does not use this module; ScToolLauncher.ahk already owns the chord.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import tkinter as tk
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from tkinter import ttk
 from pathlib import Path
 
 DEFAULT_OWNER = "monobrau"
 DEFAULT_REPO = "mytools"
 DEFAULT_REF = "main"
-MAX_LENGTH = "200000"
-
-# These snippets are filled from values typed in the Windows window.
-_NEEDS_TYPED_VALUES = frozenset(
-    {
-        "HuntressInstall",
-        "SentinelOneInstall",
-        "SentinelOneUnload",
-        "ConnectSecure",
-        "RemoteOpsEnroll",
-        "RemoteOpsRemove",
-        "AutomateGpo",
-        "ScreenConnectGpo",
-        "WebrootUninstallGpo",
-        "EolAuditGpo",
-        "AdReview",
-    }
+CATEGORY_ORDER = (
+    "Updates",
+    "ScreenConnect",
+    "OEM",
+    "Antivirus",
+    "Hardening",
+    "Agents",
+    "Power",
+    "Forensics",
+    "Microsoft 365",
+    "This PC",
+    "Untested",
+    "Clients",
 )
+MAX_LENGTH = "200000"
 
 _PS5 = (
     "if($PSVersionTable.PSVersion.Major -lt 5){$exe=$null; foreach($c in @("
@@ -77,6 +77,9 @@ class ScTool:
     flags: frozenset[str]
     timeout_scan: int
     timeout_update: int
+    product_list: str = ""
+    scan_body: str = ""
+    apply_body: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,8 @@ class ToolChoice:
     scan: bool
     force: bool
     include_browsers: bool
+    options: frozenset[str] = frozenset()
+    fields: dict[str, str] = field(default_factory=dict)
 
 
 def sc_tool_launcher_script(configured: str = "") -> Path | None:
@@ -133,6 +138,9 @@ def parse_catalog(text: str) -> list[ScTool]:
                 flags=flags,
                 timeout_scan=_timeout(fields.get("TimeoutScan")),
                 timeout_update=_timeout(fields.get("TimeoutUpdate")),
+                product_list=str(fields.get("ProductList", "")),
+                scan_body=str(fields.get("ScanBody", "")),
+                apply_body=str(fields.get("ApplyBody", "")),
             )
         )
     return tools
@@ -159,19 +167,42 @@ def build_snippet(
     scan: bool,
     force: bool = False,
     include_browsers: bool = False,
+    options: frozenset[str] | None = None,
+    fields: dict[str, str] | None = None,
 ) -> str:
     """A ScreenConnect Commands snippet. Paste it on the Commands tab."""
-    missing = tool.flags & _NEEDS_TYPED_VALUES
-    if missing or tool.path == "PhpUse":
+    from .scfields import catalog_defaults_path, prepare_fields, special_body, validate_fields
+
+    if tool.path == "PhpUse":
         raise UnsupportedTool(
-            f"{tool.name} needs a token or other value that stays in the Windows launcher. Nothing was copied."
+            f"{tool.name} is assembled in the Windows launcher. Nothing was copied."
         )
+    chosen = set(options or ())
+    if force:
+        chosen.add("Force")
+    if include_browsers:
+        chosen.add("IncludeBrowsers")
+    chosen_options = frozenset(chosen)
+    try:
+        values = prepare_fields(tool.flags, fields, catalog_defaults_path(sc_tool_launcher_script("")))
+        validate_fields(tool.flags, values, scan=scan, options=chosen_options)
+    except ValueError as exc:
+        raise UnsupportedTool(str(exc)) from exc
+    built = special_body(tool.flags, values, scan=scan, options=chosen_options, ps5=_PS5)
+    if built is not None:
+        body, wrapped = built
+        return body if wrapped else _wrap(tool, body, scan=scan)
     if tool.fetch == "Inline":
-        if not tool.body:
+        if scan and tool.scan_body:
+            body = tool.scan_body
+        elif not scan and tool.apply_body:
+            body = tool.apply_body
+        else:
+            body = tool.body
+        if not body:
             raise UnsupportedTool(
                 f"{tool.name} is assembled in the Windows launcher. Nothing was copied."
             )
-        body = tool.body
     elif tool.fetch == "DownloadExe":
         if not tool.url:
             raise UnsupportedTool(f"{tool.name} has no download URL.")
@@ -181,9 +212,344 @@ def build_snippet(
             f"Start-Process -FilePath $out -ArgumentList {tool.exe_args} -Wait"
         )
     else:
-        switches = _switches(tool, scan=scan, force=force, include_browsers=include_browsers)
+        switches = _switches(
+            tool,
+            scan=scan,
+            force=force,
+            include_browsers=include_browsers,
+            options=options,
+            fields=values,
+        )
         body = _download_body(tool) + switches
     return _wrap(tool, body, scan=scan)
+
+
+def option_specs(tool: ScTool) -> list[tuple[str, str]]:
+    """Checkboxes the Windows launcher shows for this tool, in the same order."""
+    flags = tool.flags
+    rows: list[tuple[str, str]] = []
+    if "Force" in flags:
+        if "HuntressInstall" in flags:
+            label = "Rip and replace (wipe leftover Huntress, then install now; no reboot)"
+        elif "Reinstall" in flags:
+            label = "Force (reinstall a probe agent)"
+        elif "AutomateUninstall" in tool.path:
+            label = "Force (uninstall a probe agent)"
+        elif "HpImageAssistant" in tool.path:
+            label = "Re-download HPIA"
+        else:
+            label = "Force (skip soft guards / re-run)"
+        rows.append(("Force", label))
+    if "ForceAppShutdown" in flags:
+        rows.append(("ForceAppShutdown", "Close Office apps (Word, Excel, Outlook, …)"))
+    if "IncludeBrowsers" in flags:
+        rows.append(("IncludeBrowsers", "Include browsers (Chrome, Edge, Firefox)"))
+    if "Uninstall" in flags:
+        rows.append(("Uninstall", "Uninstall HP Support Assistant"))
+    if "Detailed" in flags:
+        rows.append(("Detailed", "Detailed Teams check (shortcuts count as fail)"))
+    if "BlockReinstall" in flags:
+        rows.append(("BlockReinstall", "Block Windows Update reinstall"))
+    if "RemoveSupportAssistant" in flags:
+        rows.append(("RemoveSupportAssistant", "Also remove HP Support Assistant"))
+    if "ClearAllBackupContent" in flags:
+        rows.append(("ClearAllBackupContent", "Clear entire Backup folder contents (not just CW/SC)"))
+    if "SkipIfRunning" in flags:
+        rows.append(("SkipIfRunning", "Only if agent is not running (fleet / scan-prep)"))
+    if "ResetPlatform" in flags:
+        rows.append(("ResetPlatform", "Nuclear: MpCmdRun -ResetPlatform"))
+    if "AutoReboot" in flags:
+        if "HuntressInstall" in flags:
+            label = "Schedule SYSTEM install + cleanup + reboot at chosen time"
+        else:
+            label = "Auto reboot when required"
+        rows.append(("AutoReboot", label))
+    if "AllowServer" in flags:
+        rows.append(("AllowServer", "Allow Windows Server (asks before copy)"))
+    if "SkipFido" in flags:
+        rows.append(("SkipFido", "Skip Fido (download the hosted ISO)"))
+    if "IncludeSummary" in flags:
+        rows.append(("IncludeSummary", "Include summary and suggestions"))
+    return rows
+
+
+def mode_labels(tool: ScTool) -> tuple[str | None, str | None]:
+    """Scan and apply button text. None hides that button (scan-only or run-only)."""
+    flags = tool.flags
+    path = tool.path
+    run_only = "RunOnly" in flags
+    scan_only = "ScanOnly" in flags
+    scan = "Scan only (no changes)"
+    apply = "Apply changes (update / remove)"
+    if "Remediate" in flags:
+        scan, apply = "Scan only (report leftovers)", "Clean up / remediate"
+    elif "Delete" in flags and "BackupsOnlyDefault" in flags:
+        scan, apply = "Scan CW/SC files in Backup", "Remove CW/SC files from Backup"
+    elif "Delete" in flags or "PositionalDry" in flags:
+        scan, apply = "Scan only (dry-run)", "Remove matched items"
+    elif run_only and "SentinelOneInstall" in flags:
+        apply = "Silent install (token)"
+    elif run_only and "SentinelOneUnload" in flags:
+        apply = "Unload agent (passphrase)"
+    elif run_only and "HuntressInstall" in flags:
+        apply = "Silent install (/ACCT_KEY)"
+    elif run_only and tool.fetch == "Inline":
+        apply = "Run command"
+    elif run_only and "ConnectSecure" in flags:
+        apply = "Silent install (-c/-e/-j)"
+    elif run_only and "HPbloatware" in tool.temp_name:
+        apply = "Remove HP bloat / Wolf"
+    elif run_only and tool.script == "Start-PaleMoonPortable.ps1":
+        apply = "Launch Pale Moon"
+    elif run_only and tool.script == "Get-EntraIntuneEvidence.ps1":
+        apply = "Export to OneDrive"
+    elif run_only and tool.script == "Export-M365AccessReview.ps1":
+        apply = "Export workbook"
+    elif run_only:
+        apply = "Download and run"
+    elif "PowerIdle" in flags:
+        scan, apply = "Show plugged-in sleep and hibernate", "Set plugged-in sleep and hibernate to Never"
+    elif "FastStartup" in flags:
+        scan, apply = "Show Fast Startup", "Turn Fast Startup off"
+    elif "EolAudit" in flags:
+        scan, apply = "Measure log space (no audit changes)", "Audit sentinel DLLs"
+    elif "EolAuditGpo" in flags:
+        scan, apply = "Dry-run (no download, no GPO)", "Download script and create GPO"
+    elif "PupBlock" in flags:
+        scan, apply = "List program names (no block)", "Block these programs and warn"
+    elif scan_only and tool.fetch == "Inline":
+        scan = "Check pending reboot"
+    elif scan_only:
+        scan = "Find / report"
+    else:
+        scan, apply = "Scan only (no changes)", "Apply updates"
+    if "ConnectSecure" in flags and "Remediate" in flags:
+        scan, apply = "Check agent health", "Repair + reinstall"
+    if "WindowsDefender" in path:
+        scan, apply = "Check RTP + services", "Re-enable Defender RTP"
+    if "AcrobatXiRemoval" in path:
+        scan, apply = "Scan Acrobat XI + Foxit", "Uninstall Acrobat XI"
+    if "Reinstall" in flags:
+        scan, apply = "Scan server, location, cached MSI", "Reinstall from this PC"
+    elif "AutomateUninstall" in path:
+        scan, apply = "Scan Automate agent", "Uninstall Automate agent"
+    if "WindowsUpdate" in path:
+        if "-Firmware" in tool.default_args:
+            scan, apply = "Scan BIOS / firmware", "Install firmware (no reboot unless option)"
+        else:
+            scan, apply = "Scan pending updates + pre-check", "Install (no reboot unless option)"
+    if "PythonCleanup" in path:
+        scan, apply = "List vulnerable Python", "Remove vulnerable Python"
+    if "ScreenConnectRogueHunt" in path and "Remediate" in flags:
+        scan, apply = "List rogue IDs", "Remove rogue installs"
+    if "HpImageAssistant" in path:
+        scan, apply = "List unattended SoftPaqs", "Install unattended SoftPaqs"
+    if "OutlookDisableCache" in path:
+        scan, apply = "Scan profiles and cache size", "Force online mode and delete cache"
+    if "StaleUserProfile" in path:
+        scan, apply = "List profiles that would be removed", "Remove those profiles"
+    if "WinVerifyTrustPadding" in path:
+        scan, apply = "Check padding registry", "Enable strict signature check"
+    if "SpeculativeStoreBypass" in path:
+        scan, apply = "Check SSBD mitigation", "Enable SSBD mitigation"
+    if "PowerShellV2Disable" in path:
+        apply = "Disable PowerShell 2.0"
+    if "PhpUse" in path:
+        scan = "Check whether this host uses PHP"
+    if "Delete" in flags and "Inky" in path:
+        scan, apply = "List matching rules", "Delete matching rules"
+    if "Delete" in flags and "EntraVendorAppRemoval" in path:
+        scan, apply = "List matching apps", "Pick apps and delete"
+    if "AdReview" in flags:
+        apply = "Review AD over the tunnel"
+    if "AutomateGpo" in flags:
+        scan, apply = "Dry-run (transform only)", "Stage MSI + create GPO"
+    if "ScreenConnectGpo" in flags:
+        scan, apply = "Dry-run (no SYSVOL write)", "Stage MSI + create GPO"
+    if "WebrootUninstallGpo" in flags:
+        scan, apply = "Dry-run (print startup script)", "Create uninstall GPO"
+    if scan_only:
+        return scan, None
+    if run_only:
+        return None, apply
+    return scan, apply
+
+
+_BUTTON_CHARS = 32
+
+OMARCHY_NOTE = """
+
+Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the ScreenConnect snippet itself.
+
+Ctrl+Alt+Shift+S. That's the whole ceremony. Categories are folders, so open one instead of scrolling a wall of headers. The column on the right belongs to the tool you actually picked. Copy scan or Copy apply puts the Commands snippet on the clipboard. Paste it on the Commands tab. You already know that part.
+
+Agent installs take a paste, same as Windows. ConnectSecure's portal script, the Automate ticket, tokens, passphrases. Fill the boxes. None of that is saved, and none of it is written to the log. I have standards.
+
+PHP use still lives on the Windows launcher. Even I have limits.
+
+You're welcome."""
+
+
+def omarchy_note_path() -> Path:
+    from .paths import USER_DATA_DIR
+
+    return USER_DATA_DIR / "sc_launcher_omarchy_seen"
+
+
+def omarchy_note_pending() -> bool:
+    return not omarchy_note_path().is_file()
+
+
+def dismiss_omarchy_note() -> None:
+    path = omarchy_note_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("dismissed\n", encoding="utf-8")
+
+
+def fit_button_label(text: str, width: int = _BUTTON_CHARS) -> str:
+    """Break a label so each line fits inside a button of this many characters."""
+    words = text.split()
+    if not words:
+        return text
+    lines: list[str] = []
+    line = words[0]
+    for word in words[1:]:
+        trial = f"{line} {word}"
+        if len(trial) <= width:
+            line = trial
+        else:
+            lines.append(line)
+            line = word
+    lines.append(line)
+    return "\n".join(lines)
+
+
+def _clipboard_text(widget: tk.Misc) -> str:
+    try:
+        return widget.clipboard_get()
+    except tk.TclError:
+        pass
+    if not shutil.which("wl-paste"):
+        return ""
+    try:
+        return subprocess.check_output(["wl-paste", "-n"], text=True, timeout=3)
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def _build_fields(
+    tool: ScTool,
+    parent: tk.Frame,
+    field_vars: dict[str, tk.StringVar],
+    field_checks: dict[str, tk.BooleanVar],
+    field_texts: dict[str, tk.Text],
+    summary: tk.Label,
+    win: tk.Misc,
+) -> None:
+    from .scfields import (
+        catalog_defaults_path,
+        default_values,
+        input_specs,
+        parse_automate_deployment_ticket,
+        parse_connectsecure_install_script,
+    )
+
+    defaults = default_values(tool.flags, catalog_defaults_path(sc_tool_launcher_script("")))
+    if "AutomateGpo" in tool.flags:
+        tk.Button(
+            parent,
+            text=fit_button_label("Paste deployment ticket"),
+            width=_BUTTON_CHARS,
+            anchor="w",
+            justify="left",
+            command=lambda: _paste_automate_ticket(field_vars, summary, win),
+        ).pack(fill="x", pady=(0, 4))
+    for spec in input_specs(tool.flags, tool.product_list):
+        initial = defaults.get(spec.key, spec.default)
+        if spec.kind == "check":
+            var = tk.BooleanVar(value=initial != "0")
+            field_checks[spec.key] = var
+            tk.Checkbutton(
+                parent,
+                text=fit_button_label(spec.label),
+                width=_BUTTON_CHARS,
+                anchor="w",
+                justify="left",
+                variable=var,
+            ).pack(anchor="w", fill="x")
+            continue
+        tk.Label(parent, text=fit_button_label(spec.label), anchor="w", justify="left").pack(anchor="w")
+        if spec.kind == "lines":
+            text = tk.Text(parent, height=4, width=_BUTTON_CHARS, wrap="word")
+            if initial:
+                text.insert("1.0", initial)
+            text.pack(fill="x")
+            field_texts[spec.key] = text
+            if spec.key == "cs_script":
+                tk.Button(
+                    parent,
+                    text=fit_button_label("Fill company, environment, and token"),
+                    width=_BUTTON_CHARS,
+                    anchor="w",
+                    justify="left",
+                    command=lambda: _fill_connectsecure(field_texts, field_vars, summary),
+                ).pack(fill="x", pady=2)
+            continue
+        var = tk.StringVar(value=initial)
+        field_vars[spec.key] = var
+        if spec.kind == "choice":
+            ttk.Combobox(
+                parent,
+                textvariable=var,
+                values=spec.choices,
+                state="readonly",
+                width=_BUTTON_CHARS - 2,
+            ).pack(fill="x", pady=(0, 2))
+        else:
+            tk.Entry(
+                parent,
+                textvariable=var,
+                width=_BUTTON_CHARS,
+                show="*" if spec.kind == "secret" else "",
+            ).pack(fill="x", pady=(0, 2))
+
+
+def _fill_connectsecure(
+    field_texts: dict[str, tk.Text],
+    field_vars: dict[str, tk.StringVar],
+    summary: tk.Label,
+) -> None:
+    from .scfields import parse_connectsecure_install_script
+
+    script = field_texts["cs_script"].get("1.0", "end")
+    parsed = parse_connectsecure_install_script(script)
+    if not parsed["company"] or not parsed["env"] or not parsed["token"]:
+        summary.config(text="Could not read -c, -e, and -j from the install script.")
+        return
+    field_vars["cs_company"].set(parsed["company"])
+    field_vars["cs_env"].set(parsed["env"])
+    field_vars["cs_token"].set(parsed["token"])
+    summary.config(text=f"Parsed company {parsed['company']}, environment {parsed['env']}, token set. Not saved.")
+
+
+def _paste_automate_ticket(field_vars: dict[str, tk.StringVar], summary: tk.Label, win: tk.Misc) -> None:
+    from .scfields import parse_automate_deployment_ticket
+
+    parsed = parse_automate_deployment_ticket(_clipboard_text(win))
+    if not any(parsed.values()):
+        summary.config(text="Copy the deployment ticket first.")
+        return
+    mapping = {
+        "server": "auto_server",
+        "locationId": "auto_loc_id",
+        "token": "auto_token",
+        "client": "auto_client",
+        "locationName": "auto_loc_name",
+    }
+    for source, key in mapping.items():
+        if parsed[source] and key in field_vars:
+            field_vars[key].set(parsed[source])
+    summary.config(text="Filled server, location, client, and token from the ticket. Not saved.")
 
 
 def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthority: str | None) -> ToolChoice | None:
@@ -191,73 +557,191 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
     from .dialogs import _new_dialog, _place_on_active_monitor
 
     win = _new_dialog(root, "SC Tool Launcher")
+    win.withdraw()
     result: dict[str, ToolChoice | None] = {"choice": None}
-    shown: list[ScTool] = []
 
     tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(anchor="w", padx=10, pady=(10, 4))
-    query = tk.StringVar()
-    tk.Entry(win, textvariable=query, width=72).pack(fill="x", padx=10)
 
-    frame = tk.Frame(win)
-    frame.pack(fill="both", expand=True, padx=10, pady=6)
+    body = tk.Frame(win)
+    body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+    left = tk.Frame(body)
+    left.pack(side="left", fill="both", expand=True)
+    right = tk.Frame(body)
+    right.pack(side="left", fill="both", padx=(12, 0))
+
+    tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
+    query = tk.StringVar()
+    tk.Entry(left, textvariable=query, width=42).pack(fill="x", pady=(4, 0))
+
+    frame = tk.Frame(left)
+    frame.pack(fill="both", expand=True, pady=(6, 0))
     scroll = tk.Scrollbar(frame)
     scroll.pack(side="right", fill="y")
-    box = tk.Listbox(frame, height=16, width=72, yscrollcommand=scroll.set)
-    box.pack(side="left", fill="both", expand=True)
-    scroll.config(command=box.yview)
+    tree = ttk.Treeview(frame, height=18, show="tree", selectmode="browse", yscrollcommand=scroll.set)
+    tree.column("#0", width=320, minwidth=220)
+    tree.pack(side="left", fill="both", expand=True)
+    scroll.config(command=tree.yview)
 
-    summary = tk.Label(win, text="", wraplength=520, justify="left", anchor="w")
-    summary.pack(fill="x", padx=10)
-    force = tk.BooleanVar(value=False)
-    browsers = tk.BooleanVar(value=False)
-    checks = tk.Frame(win)
-    checks.pack(anchor="w", padx=10, pady=4)
-    tk.Checkbutton(checks, text="Force", variable=force).pack(side="left")
-    tk.Checkbutton(checks, text="Include browsers", variable=browsers).pack(side="left", padx=12)
+    tk.Label(right, text="Options", anchor="w").pack(anchor="w")
+    summary = tk.Label(right, text="", wraplength=320, justify="left", anchor="nw")
+    summary.pack(fill="x", pady=(4, 4))
+    fields_box = tk.Frame(right)
+    fields_box.pack(fill="x", anchor="nw")
+    checks = tk.Frame(right)
+    checks.pack(fill="x", anchor="nw")
+    buttons = tk.Frame(right)
+    buttons.pack(fill="x", pady=(8, 0))
+    opt_vars: dict[str, tk.BooleanVar] = {}
+    field_vars: dict[str, tk.StringVar] = {}
+    field_checks: dict[str, tk.BooleanVar] = {}
+    field_texts: dict[str, tk.Text] = {}
 
     def selected() -> ScTool | None:
-        picked = box.curselection()
-        if not picked or picked[0] >= len(shown):
+        picked = tree.selection()
+        if not picked or not str(picked[0]).startswith("tool:"):
             return None
-        return shown[picked[0]]
+        return tools[int(str(picked[0]).split(":", 1)[1])]
 
-    def refill(*_args: object) -> None:
-        shown.clear()
-        box.delete(0, "end")
-        for tool in tools:
-            if tool_matches(tool, query.get()):
-                shown.append(tool)
-                box.insert("end", tool_label(tool))
-        if shown:
-            box.selection_set(0)
-            box.activate(0)
-            show_summary()
-
-    def show_summary(_event: object = None) -> None:
-        tool = selected()
-        summary.config(text=tool.summary if tool else "No matching tools")
+    def checked_options() -> frozenset[str]:
+        return frozenset(key for key, var in opt_vars.items() if var.get())
 
     def choose(scan: bool) -> None:
         tool = selected()
         if tool is None:
             return
-        result["choice"] = ToolChoice(tool, scan, force.get(), browsers.get())
+        options = checked_options()
+        values = {key: var.get().strip() for key, var in field_vars.items()}
+        values.update({key: "1" if var.get() else "0" for key, var in field_checks.items()})
+        values.update({key: widget.get("1.0", "end").strip() for key, widget in field_texts.items()})
+        result["choice"] = ToolChoice(
+            tool,
+            scan,
+            force="Force" in options,
+            include_browsers="IncludeBrowsers" in options,
+            options=options,
+            fields=values,
+        )
         win.destroy()
+
+    btn_scan = tk.Button(buttons, command=lambda: choose(True))
+    btn_apply = tk.Button(buttons, command=lambda: choose(False))
+    btn_cancel = tk.Button(buttons, text="Cancel", command=win.destroy)
+
+    def show_button(button: tk.Button, label: str) -> None:
+        button.config(
+            text=fit_button_label(label),
+            width=_BUTTON_CHARS,
+            anchor="w",
+            justify="left",
+        )
+        button.pack(fill="x", pady=2)
+
+    def show_selection(_event: object = None, tool: ScTool | None = None) -> None:
+        for child in checks.winfo_children():
+            child.destroy()
+        for child in fields_box.winfo_children():
+            child.destroy()
+        opt_vars.clear()
+        field_vars.clear()
+        field_checks.clear()
+        field_texts.clear()
+        btn_scan.pack_forget()
+        btn_apply.pack_forget()
+        btn_cancel.pack_forget()
+        if _event is not None or tool is None and tree.selection():
+            tool = selected()
+        if tool is None and query.get().strip() and not tree.get_children():
+            summary.config(text="No matching tools")
+        else:
+            summary.config(text=tool.summary if tool else "Expand a category and select a tool.")
+        if tool is None:
+            show_button(btn_cancel, "Cancel")
+            return
+        scan_label, apply_label = mode_labels(tool)
+        if scan_label:
+            show_button(btn_scan, scan_label)
+        if apply_label:
+            show_button(btn_apply, apply_label)
+        show_button(btn_cancel, "Cancel")
+        _build_fields(tool, fields_box, field_vars, field_checks, field_texts, summary, win)
+        for key, label in option_specs(tool):
+            var = tk.BooleanVar(value=key == "SkipIfRunning")
+            opt_vars[key] = var
+
+            def toggle(changed: str = key) -> None:
+                if "HuntressInstall" not in tool.flags:
+                    return
+                if changed == "Force" and opt_vars["Force"].get() and "AutoReboot" in opt_vars:
+                    opt_vars["AutoReboot"].set(False)
+                elif changed == "AutoReboot" and opt_vars["AutoReboot"].get() and "Force" in opt_vars:
+                    opt_vars["Force"].set(False)
+
+            tk.Checkbutton(
+                checks,
+                text=fit_button_label(label),
+                width=_BUTTON_CHARS,
+                anchor="w",
+                justify="left",
+                variable=var,
+                command=toggle,
+            ).pack(anchor="w", fill="x")
+
+    def refill(*_args: object) -> None:
+        tree.delete(*tree.get_children())
+        filtering = bool(query.get().strip())
+        grouped: dict[str, list[tuple[int, ScTool]]] = {}
+        seen: list[str] = []
+        for index, tool in enumerate(tools):
+            if not tool_matches(tool, query.get()):
+                continue
+            category = tool.category or "Other"
+            if category not in grouped:
+                grouped[category] = []
+                seen.append(category)
+            grouped[category].append((index, tool))
+        categories = [name for name in CATEGORY_ORDER if name in grouped]
+        categories.extend(name for name in seen if name not in categories)
+        first_tool = ""
+        for category in categories:
+            category_id = tree.insert("", "end", text=category, open=filtering)
+            folders: dict[str, str] = {}
+            for index, tool in grouped[category]:
+                parent = category_id
+                folder = tool.folder or tool.client
+                if folder:
+                    parent = folders.get(folder, "")
+                    if not parent:
+                        parent = tree.insert(category_id, "end", text=folder, open=filtering)
+                        folders[folder] = parent
+                item = tree.insert(parent, "end", iid=f"tool:{index}", text=tool.name)
+                if not first_tool:
+                    first_tool = item
+        if filtering and first_tool:
+            tree.selection_set(first_tool)
+            tree.focus(first_tool)
+            tree.see(first_tool)
+        show_selection()
 
     refill()
     query.trace_add("write", refill)
-    box.bind("<<ListboxSelect>>", show_summary)
-    box.bind("<Double-Button-1>", lambda _event: choose(True))
-
-    buttons = tk.Frame(win)
-    buttons.pack(pady=(4, 10))
-    tk.Button(buttons, text="Copy scan", command=lambda: choose(True), width=14).pack(side="left", padx=6)
-    tk.Button(buttons, text="Copy apply", command=lambda: choose(False), width=14).pack(side="left", padx=6)
-    tk.Button(buttons, text="Cancel", command=win.destroy, width=14).pack(side="left", padx=6)
+    tree.bind("<<TreeviewSelect>>", show_selection)
+    tree.bind("<Double-Button-1>", lambda _event: choose(btn_scan.winfo_ismapped()) if selected() else None)
     win.protocol("WM_DELETE_WINDOW", win.destroy)
     win.bind("<Escape>", lambda _event: win.destroy())
-    box.focus_set()
+    tree.focus_set()
+    tallest = 0
+    for tool in tools:
+        show_selection(tool=tool)
+        win.update_idletasks()
+        tallest = max(tallest, right.winfo_reqheight())
+    show_selection()
+    win.update_idletasks()
+    # Lock the options column at the tallest tool so a shorter selection
+    # does not shrink the window, and nothing in the column has to scroll.
+    right.configure(height=max(tallest, right.winfo_reqheight()) + 8)
+    right.pack_propagate(False)
     _place_on_active_monitor(win, display, xauthority)
+    win.deiconify()
     win.focus_force()
     win.wait_window()
     return result["choice"]
@@ -298,8 +782,21 @@ def _download_body(tool: ScTool) -> str:
     )
 
 
-def _switches(tool: ScTool, *, scan: bool, force: bool, include_browsers: bool) -> str:
+def _switches(
+    tool: ScTool,
+    *,
+    scan: bool,
+    force: bool,
+    include_browsers: bool,
+    options: frozenset[str] | None = None,
+    fields: dict[str, str] | None = None,
+) -> str:
     flags = tool.flags
+    chosen = set(options or ())
+    if force:
+        chosen.add("Force")
+    if include_browsers:
+        chosen.add("IncludeBrowsers")
     if "PositionalDry" in flags:
         return " dry" if scan else " 1"
     parts: list[str] = []
@@ -313,23 +810,44 @@ def _switches(tool: ScTool, *, scan: bool, force: bool, include_browsers: bool) 
         parts.append("-Remediate")
     if "Reinstall" in flags and not scan:
         parts.append("-Reinstall")
+    if "Detailed" in chosen and "Detailed" in flags:
+        parts.append("-Detailed")
+    if "IncludeSummary" in chosen and "IncludeSummary" in flags:
+        parts.append("-IncludeSummary")
     if "Delete" in flags and not scan:
         parts.append("-Delete")
     if "BackupsOnlyDefault" in flags:
         parts.append("-BackupsOnly")
-    if force and "Force" in flags:
+        if "ClearAllBackupContent" in chosen:
+            parts.append("-ClearAllBackupContent")
+    if "Force" in chosen and "Force" in flags:
         parts.append("-Force")
-    if include_browsers and "IncludeBrowsers" in flags:
+    if "ForceAppShutdown" in chosen and "ForceAppShutdown" in flags:
+        parts.append("-ForceAppShutdown")
+    if "IncludeBrowsers" in chosen and "IncludeBrowsers" in flags:
         parts.append("-IncludeBrowsers")
-    if "Vendor" in flags and not scan and "-Force" not in parts:
-        parts.append("-Force")
-    if "SkipIfRunning" in flags:
+    if "Uninstall" in chosen and "Uninstall" in flags:
+        parts.append("-Uninstall")
+    if "BlockReinstall" in chosen and "BlockReinstall" in flags:
+        parts.append("-BlockReinstall")
+    if "RemoveSupportAssistant" in chosen and "RemoveSupportAssistant" in flags:
+        parts.append("-RemoveSupportAssistant")
+    if "SkipIfRunning" in chosen and "SkipIfRunning" in flags:
         parts.append("-SkipIfRunning")
-    if "StaleAge" in flags:
-        parts.append("-Months 2")
+    if "ResetPlatform" in chosen and "ResetPlatform" in flags and not scan:
+        parts.append("-ResetPlatform")
+    if "AutoReboot" in chosen and "AutoReboot" in flags and not scan:
+        parts.append("-Reboot")
+    if "AllowServer" in chosen and "AllowServer" in flags:
+        parts.append("-AllowServer")
+    from .scfields import append_field_switches
+
+    append_field_switches(flags, parts, fields or {}, scan=scan, product_list=tool.product_list)
     if tool.default_args:
         parts.append(tool.default_args)
-    if tool.fetch == "Contents":
+    if "SkipFido" in chosen and "SkipFido" in flags:
+        parts = [part.replace("-IsoFallbackUrl", "-IsoUrl") for part in parts]
+    if tool.fetch == "Contents" and "BackstageOnly" not in flags:
         parts.append("-Exit")
     if not parts:
         return ""
@@ -337,6 +855,8 @@ def _switches(tool: ScTool, *, scan: bool, force: bool, include_browsers: bool) 
 
 
 def _wrap(tool: ScTool, body: str, *, scan: bool) -> str:
+    if "BackstageOnly" in tool.flags:
+        return body
     timeout = tool.timeout_scan if scan else tool.timeout_update
     text = f"#!ps\n#timeout={timeout}\n#maxlength={MAX_LENGTH}\n{body}"
     note = tool.clipboard_note

@@ -7,10 +7,20 @@ has both in the environment at once.
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import queue
 import threading
+
+try:
+    # Before Tk or python-xlib. XInitThreads is ignored once either has touched Xlib.
+    _x11 = ctypes.CDLL("libX11.so.6")
+    _x11.XInitThreads.restype = ctypes.c_int
+    _x11.XInitThreads()
+except OSError:
+    pass
+
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog
@@ -390,6 +400,25 @@ class DialogBridge:
             return result["value"]
 
         return self.call(_do)
+
+    def ack(self, title: str, text: str, button: str = "OK") -> None:
+        """One button. Closing the window counts as dismissing it."""
+
+        def _do() -> None:
+            assert self._root is not None
+            win = _new_dialog(self._root, title)
+            tk.Label(win, text=text, justify="left", anchor="nw", wraplength=480).pack(
+                anchor="w", padx=16, pady=(14, 8)
+            )
+            tk.Button(win, text=button, command=win.destroy, width=18).pack(pady=(0, 14))
+            win.protocol("WM_DELETE_WINDOW", win.destroy)
+            win.bind("<Escape>", lambda _event: win.destroy())
+            win.bind("<Return>", lambda _event: win.destroy())
+            _place_on_active_monitor(win, self.display, self.xauthority)
+            win.focus_force()
+            win.wait_window()
+
+        self.call(_do)
 
     def message(self, title: str, text: str, kind: str = "info") -> None:
         def _do() -> None:

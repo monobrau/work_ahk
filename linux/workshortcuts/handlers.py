@@ -23,7 +23,15 @@ from .network import SessionKind, fetch_public_ip, open_path_with_fallback, open
 from .rulestore import RuleStore, active_trigger, trigger_symbol
 from .keeper_hotkeys import is_keeper_action
 from .keeperservice import KeeperService
-from .sclauncher import UnsupportedTool, build_snippet, parse_catalog, sc_tool_launcher_script
+from .sclauncher import (
+    OMARCHY_NOTE,
+    UnsupportedTool,
+    build_snippet,
+    dismiss_omarchy_note,
+    omarchy_note_pending,
+    parse_catalog,
+    sc_tool_launcher_script,
+)
 from .template import TemplateEngine, tidy
 
 log = logging.getLogger(__name__)
@@ -422,6 +430,9 @@ class RuleHandler:
         if not tools:
             self.dialogs.message("SC Tool Launcher", "No tools were found in ScToolLauncher.ahk.", "warning")
             return
+        if omarchy_note_pending():
+            self.dialogs.ack("SC Tool Launcher", OMARCHY_NOTE, "You're welcome")
+            dismiss_omarchy_note()
         choice = self.dialogs.pick_sc_tool(tools)
         if choice is None:
             return
@@ -431,6 +442,8 @@ class RuleHandler:
                 scan=choice.scan,
                 force=choice.force,
                 include_browsers=choice.include_browsers,
+                options=getattr(choice, "options", None),
+                fields=getattr(choice, "fields", None),
             )
         except UnsupportedTool as exc:
             self.dialogs.message("SC Tool Launcher", str(exc), "warning")
