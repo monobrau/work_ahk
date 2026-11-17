@@ -23,22 +23,10 @@ from .network import SessionKind, fetch_public_ip, open_path_with_fallback, open
 from .rulestore import RuleStore, active_trigger, trigger_symbol
 from .keeper_hotkeys import is_keeper_action
 from .keeperservice import KeeperService
+from .sclauncher import UnsupportedTool, build_snippet, parse_catalog, sc_tool_launcher_script
 from .template import TemplateEngine, tidy
 
 log = logging.getLogger(__name__)
-
-
-def sc_tool_launcher_script(configured: str = "") -> Path | None:
-    """The ScToolLauncher script, from config or the mytools checkout next to this repo."""
-    from .paths import REPO_ROOT
-
-    candidates = [Path(configured)] if configured else []
-    candidates.append(REPO_ROOT.parent / "mytools" / "ScToolLauncher" / "ScToolLauncher.ahk")
-    candidates.append(Path.home() / "git" / "mytools" / "ScToolLauncher" / "ScToolLauncher.ahk")
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
 
 # Shared across evdev + X11 handlers in one process so a dual-fire cannot paste twice.
 _inject_lock = threading.Lock()
@@ -430,15 +418,35 @@ class RuleHandler:
                 "warning",
             )
             return
-        ahk = shutil.which("autohotkey") or shutil.which("AutoHotkeyUX") or shutil.which("ahk")
-        if not ahk:
-            self.dialogs.message(
-                "SC Tool Launcher",
-                "AutoHotkey v2 was not found, so the launcher could not open.",
-                "warning",
-            )
+        tools = parse_catalog(script.read_text(encoding="utf-8"))
+        if not tools:
+            self.dialogs.message("SC Tool Launcher", "No tools were found in ScToolLauncher.ahk.", "warning")
             return
-        subprocess.Popen([ahk, str(script), "/show"], start_new_session=True)
+        choice = self.dialogs.pick_sc_tool(tools)
+        if choice is None:
+            return
+        try:
+            snippet = build_snippet(
+                choice.tool,
+                scan=choice.scan,
+                force=choice.force,
+                include_browsers=choice.include_browsers,
+            )
+        except UnsupportedTool as exc:
+            self.dialogs.message("SC Tool Launcher", str(exc), "warning")
+            return
+        from .clipboard import copy_text
+
+        try:
+            copy_text(snippet)
+        except Exception:
+            log.exception("wl-copy failed; trying the session clipboard")
+            self.dialogs.copy_to_clipboard(snippet)
+        mode = "scan" if choice.scan else "apply"
+        self.dialogs.message(
+            "SC Tool Launcher",
+            f"Copied {choice.tool.name} ({mode}). Paste it into ScreenConnect Commands.",
+        )
 
     def _hk_open_ahk_folder(self) -> None:
         home = Path.home()

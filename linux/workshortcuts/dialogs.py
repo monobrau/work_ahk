@@ -649,6 +649,16 @@ class DialogBridge:
 
         return self.call(_do)
 
+    def pick_sc_tool(self, tools: list) -> object | None:
+        """Search the SC Tool Launcher catalog and return the tool to copy."""
+        from .sclauncher import pick_tool
+
+        def _do() -> object | None:
+            assert self._root is not None
+            return pick_tool(self._root, tools, self.display, self.xauthority)
+
+        return self.call(_do)
+
     def keeper_panel_is_open(self) -> bool:
         return self._keeper_panel_open
 
