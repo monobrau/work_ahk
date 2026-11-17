@@ -17,6 +17,8 @@ licensing=licensing@example.com
 ; OneDrive paths - adjust for your system
 general_folder=H:\OneDrive - Your Company\General
 ahk_folder=H:\OneDrive - Your Company\Documents\AutoHotkey
+; Linux only. Ctrl+Alt+Shift+S opens this script. Windows keeps using ScToolLauncher.ahk itself.
+; sc_tool_launcher=C:\Git\mytools\ScToolLauncher\ScToolLauncher.ahk
 
 [URLs]
 soc_dashboard=https://dashboard.skoutsecure.com

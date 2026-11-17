@@ -48,6 +48,13 @@
       "enabled": true,
       "description": "Open the scripts folder",
       "action": "open_ahk_folder"
+    },
+    {
+      "id": "sc_tool_launcher",
+      "combo": "ctrl+alt+shift+s",
+      "enabled": true,
+      "description": "Open SC Tool Launcher",
+      "action": "open_sc_tool_launcher"
     }
   ]
 }

@@ -27,6 +27,19 @@ from .template import TemplateEngine, tidy
 
 log = logging.getLogger(__name__)
 
+
+def sc_tool_launcher_script(configured: str = "") -> Path | None:
+    """The ScToolLauncher script, from config or the mytools checkout next to this repo."""
+    from .paths import REPO_ROOT
+
+    candidates = [Path(configured)] if configured else []
+    candidates.append(REPO_ROOT.parent / "mytools" / "ScToolLauncher" / "ScToolLauncher.ahk")
+    candidates.append(Path.home() / "git" / "mytools" / "ScToolLauncher" / "ScToolLauncher.ahk")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
 # Shared across evdev + X11 handlers in one process so a dual-fire cannot paste twice.
 _inject_lock = threading.Lock()
 _last_hotstring: tuple[float, str, str] | None = None
@@ -404,6 +417,28 @@ class RuleHandler:
             self.config.get_path("general_folder"), fallbacks, session=self.session
         ):
             self.dialogs.message("Folder Not Found", "Could not find General folder.", "warning")
+
+    def _hk_open_sc_tool_launcher(self) -> None:
+        """Ctrl+Alt+Shift+S. Windows leaves this chord to ScToolLauncher.ahk."""
+        if sys.platform == "win32":
+            return
+        script = sc_tool_launcher_script(self.config.get_path("sc_tool_launcher"))
+        if script is None:
+            self.dialogs.message(
+                "SC Tool Launcher",
+                "ScToolLauncher.ahk was not found. Set [Paths] sc_tool_launcher in config.ini.",
+                "warning",
+            )
+            return
+        ahk = shutil.which("autohotkey") or shutil.which("AutoHotkeyUX") or shutil.which("ahk")
+        if not ahk:
+            self.dialogs.message(
+                "SC Tool Launcher",
+                "AutoHotkey v2 was not found, so the launcher could not open.",
+                "warning",
+            )
+            return
+        subprocess.Popen([ahk, str(script), "/show"], start_new_session=True)
 
     def _hk_open_ahk_folder(self) -> None:
         home = Path.home()

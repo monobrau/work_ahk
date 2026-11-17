@@ -9,6 +9,7 @@
 ; Ctrl+Alt+S (the subnet calculator) stays in lib\subnet_calc.ahk. It is not
 ; in the shared list. Keeper Fill's chords (Ctrl+Alt+Shift+K and the rest)
 ; belong to keeper.ahk, not this list. A leftover keeper_* entry is ignored.
+; Ctrl+Alt+Shift+S stays with ScToolLauncher.ahk. open_sc_tool_launcher is ignored.
 ; =============================================================================
 
 class SharedHotkeys {
@@ -57,7 +58,7 @@ class SharedHotkeys {
                 continue
             action := rule.Get("action", "")
             ahk := this.ToAhk(rule.Get("combo", ""))
-            if (action = "" || ahk = "" || SubStr(action, 1, 7) = "keeper_")
+            if (action = "" || ahk = "" || SubStr(action, 1, 7) = "keeper_" || action = "open_sc_tool_launcher")
                 continue
             if !this.Register(ahk, action, &err, false, rule)
                 rejected.Push(rule.Get("combo", ahk) " (" err ")")
