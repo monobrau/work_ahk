@@ -132,7 +132,7 @@ def test_scan_snippet_is_a_screenconnect_commands_bootstrap():
     assert "PSVersionTable.PSVersion.Major -lt 5" in text
     assert "-bor 3072" in text
     assert "User-Agent','VulnSoftwareUpdate-bootstrap/1.4.9'" in text
-    assert "https://api.github.com/repos/monobrau/mytools/contents/VulnSoftwareUpdate/Update-VulnSoftware.ps1?ref=main" in text
+    assert "https://raw.githubusercontent.com/monobrau/mytools/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "-IncludeBrowsers" not in text
     assert "-Force" not in text
@@ -301,7 +301,7 @@ def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
     assert len(tools) > 20
     tool = next(item for item in tools if item.name.startswith("Vulnerable software"))
     text = build_snippet(tool, scan=True)
-    assert "Update-VulnSoftware.ps1?ref=main" in text
+    assert "raw.githubusercontent.com/monobrau/mytools/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "Help" not in [item.name for item in tools]
 
@@ -317,7 +317,7 @@ def test_real_catalog_builds_mmio_stale_data_when_mytools_is_checked_out():
     assert tool.path == "MmioStaleData"
     assert mode_labels(tool) == ("Check MMIO mitigation", "Set MMIO registry keys")
     scan = build_snippet(tool, scan=True)
-    assert "MmioStaleData/Enable-MmioStaleDataMitigation.ps1?ref=main" in scan
+    assert "raw.githubusercontent.com/monobrau/mytools/main/MmioStaleData/Enable-MmioStaleDataMitigation.ps1" in scan
     assert scan.rstrip().endswith("-CheckOnly -Exit")
     apply = build_snippet(tool, scan=False)
     assert apply.rstrip().endswith("-Remediate -Exit")
@@ -335,7 +335,7 @@ def test_real_catalog_builds_microsoft_edge_when_mytools_is_checked_out():
     assert tool.path == "MicrosoftEdgeUpdate"
     assert mode_labels(tool) == ("Check Edge version", "Update Microsoft Edge")
     scan = build_snippet(tool, scan=True)
-    assert "MicrosoftEdgeUpdate/Update-MicrosoftEdge.ps1?ref=main" in scan
+    assert "raw.githubusercontent.com/monobrau/mytools/main/MicrosoftEdgeUpdate/Update-MicrosoftEdge.ps1" in scan
     assert "#timeout=180000" in scan
     assert scan.rstrip().endswith("-CheckOnly -Exit")
     apply = build_snippet(tool, scan=False)
@@ -395,7 +395,7 @@ def test_pasted_agent_scripts_fill_the_snippet():
     windows = build_snippet(connect, scan=False, fields={"cs_script": "x -c 11 -e 22 -j tok -i"})
     assert "-CompanyId '11'" in windows
     assert "-InstallToken 'tok'" in windows
-    assert "api.github.com" in windows
+    assert "raw.githubusercontent.com" in windows
 
     huntress = tools["Huntress silent install"]
     inline = build_snippet(huntress, scan=False, fields={"huntress_acct": "a" * 32, "huntress_org": "north"})

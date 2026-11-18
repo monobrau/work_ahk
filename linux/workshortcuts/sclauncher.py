@@ -1042,7 +1042,7 @@ def _download_body(tool: ScTool) -> str:
             url = f"https://raw.githubusercontent.com/{owner}/{repo}/main/{tool.script}"
         else:
             prefix = f"{tool.path}/{tool.script}" if tool.path else tool.script
-            url = f"https://api.github.com/repos/{owner}/{repo}/contents/{prefix}?ref={DEFAULT_REF}"
+            url = f"https://raw.githubusercontent.com/{owner}/{repo}/{DEFAULT_REF}/{prefix}"
     if "CacheBust" in tool.flags:
         url += f"?v={tool.ua_ver}"
     if tool.fetch == "IrmOutFile":
