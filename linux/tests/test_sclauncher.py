@@ -186,6 +186,33 @@ def test_irm_and_download_exe_and_inline_body():
     assert "#!ps\n" in inline
 
 
+def test_product_multi_selection_becomes_catalog_ids():
+    from workshortcuts.scfields import parse_product_multi, product_switch_value
+
+    rows = parse_product_multi("All|7-Zip=SevenZip|Notepad++=NotepadPlusPlus")
+    assert product_switch_value(["All"], rows) == ""
+    assert product_switch_value([], rows) == ""
+    assert product_switch_value(["7-Zip"], rows) == "SevenZip"
+    assert product_switch_value(["7-Zip", "Notepad++"], rows) == "SevenZip,NotepadPlusPlus"
+    assert product_switch_value(["All", "7-Zip"], rows) == ""
+
+
+def test_real_catalog_can_limit_the_updater_to_7zip():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    tool = next(item for item in tools if item.name.startswith("Vulnerable software"))
+    assert "ProductMulti" in tool.flags
+    assert "7-Zip=SevenZip" in tool.product_list
+    one = build_snippet(tool, scan=True, fields={"product": "SevenZip"})
+    assert one.rstrip().endswith("-CheckOnly -Product SevenZip -Exit")
+    whole = build_snippet(tool, scan=True)
+    assert "-Product " not in whole
+
+
 def test_browsers_are_opt_in():
     tool = parse_catalog(FIXTURE)[0]
     text = build_snippet(tool, scan=False, include_browsers=True)

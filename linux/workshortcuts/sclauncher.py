@@ -484,6 +484,25 @@ def _build_fields(
             ).pack(anchor="w", fill="x")
             continue
         tk.Label(parent, text=fit_button_label(spec.label), anchor="w", justify="left").pack(anchor="w")
+        if spec.kind == "multi":
+            from .scfields import parse_product_multi, product_switch_value
+
+            rows = parse_product_multi("|".join(spec.choices))
+            box = tk.Listbox(parent, selectmode="extended", height=8, exportselection=False)
+            for label, _ident in rows:
+                box.insert("end", label)
+            if rows:
+                box.selection_set(0)
+            var = tk.StringVar(value="")
+            field_vars[spec.key] = var
+
+            def sync(_event=None, box=box, rows=rows, var=var) -> None:
+                labels = [box.get(index) for index in box.curselection()]
+                var.set(product_switch_value(labels, rows))
+
+            box.bind("<<ListboxSelect>>", sync)
+            box.pack(fill="x", pady=(0, 2))
+            continue
         if spec.kind == "lines":
             text = tk.Text(parent, height=4, width=_BUTTON_CHARS, wrap="word")
             if initial:
@@ -747,6 +766,14 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, s
             "activebackground": scheme.select,
             "activeforeground": scheme.select_fg,
             "highlightbackground": scheme.bg,
+        }
+    if kind == "Listbox":
+        return {
+            "bg": scheme.field,
+            "fg": scheme.fg,
+            "selectbackground": scheme.select,
+            "selectforeground": scheme.select_fg,
+            "highlightbackground": scheme.button,
         }
     if kind == "Entry":
         return {

@@ -41,6 +41,35 @@ class InputSpec:
     choices: tuple[str, ...] = ()
 
 
+def parse_product_multi(product_list: str) -> list[tuple[str, str]]:
+    """Label/id pairs. A row without '=' is All and has an empty id."""
+    rows: list[tuple[str, str]] = []
+    for part in product_list.split("|"):
+        item = part.strip()
+        if not item:
+            continue
+        if "=" in item:
+            label, ident = item.split("=", 1)
+            rows.append((label.strip(), ident.strip()))
+        else:
+            rows.append((item, ""))
+    return rows
+
+
+def product_switch_value(selected_labels: list[str], rows: list[tuple[str, str]]) -> str:
+    """Comma-separated catalog ids. All, or an empty selection, means the whole catalog."""
+    if not selected_labels:
+        return ""
+    by_label = {label: ident for label, ident in rows}
+    ids: list[str] = []
+    for label in selected_labels:
+        ident = by_label.get(label, "")
+        if ident == "":
+            return ""
+        ids.append(ident)
+    return ",".join(ids)
+
+
 def parse_connectsecure_install_script(text: str) -> dict[str, str]:
     """Read -c, -e, and -j from an official ConnectSecure portal command."""
     company = _first(_CS_COMPANY, text)
@@ -192,7 +221,17 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
     if "StaleAge" in flags:
         rows.append(InputSpec("stale_amount", "Older than", "entry", "2"))
         rows.append(InputSpec("stale_unit", "Unit", "choice", "Months", ("Months", "Weeks", "Days")))
-    if "Product" in flags:
+    if "ProductMulti" in flags and product_list:
+        rows.append(
+            InputSpec(
+                "product",
+                "Products (All, or Ctrl/Shift+click)",
+                "multi",
+                "",
+                tuple(part.strip() for part in product_list.split("|") if part.strip()),
+            )
+        )
+    elif "Product" in flags:
         rows.append(InputSpec("product", "Product", "entry"))
     if "ProductList" in flags and product_list:
         choices = tuple(part.strip() for part in product_list.split("|") if part.strip())
@@ -344,7 +383,7 @@ def append_field_switches(
             _push_quoted(parts, "-WebrootKeyCode", secret)
         if not scan and "-Force" not in parts:
             parts.append("-Force")
-    if "Product" in flags:
+    if "Product" in flags or "ProductMulti" in flags:
         product = fields.get("product", "")
         if product:
             if " " in product or "+" in product:
