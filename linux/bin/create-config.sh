@@ -3,10 +3,17 @@
 # An existing config.ini is left alone.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-CONFIG="$REPO/config.ini"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/workshortcuts"
+CONFIG="$CONFIG_DIR/config.ini"
+mkdir -p "$CONFIG_DIR"
 
 if [[ -f "$CONFIG" ]]; then
   echo "Keeping the existing $CONFIG"
+  exit 0
+fi
+if [[ -f "$REPO/config.ini" ]]; then
+  cp "$REPO/config.ini" "$CONFIG"
+  echo "Copied settings to $CONFIG"
   exit 0
 fi
 cp "$REPO/config.ini.example" "$CONFIG"

@@ -1,11 +1,14 @@
+import io
 import json
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+from workshortcuts import paths as app_paths
 from workshortcuts import updatecheck
 
 
@@ -473,3 +476,172 @@ def test_rollback_returns_the_checkout_to_the_recorded_commit():
         assert updatecheck.apply() == ["second.txt"]
         updatecheck.rollback()
     assert not (mine / "second.txt").exists()
+
+
+def test_extract_release_unwraps_one_top_directory_and_keeps_modes():
+    dest = Path(tempfile.mkdtemp()) / "out"
+    blob = io.BytesIO()
+    with tarfile.open(fileobj=blob, mode="w:gz") as tar:
+        script = b"#!/bin/sh\n"
+        info = tarfile.TarInfo("monobrau-work_ahk-abc/run.sh")
+        info.size = len(script)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(script))
+        readme = tarfile.TarInfo("monobrau-work_ahk-abc/README.md")
+        body = b"hi\n"
+        readme.size = len(body)
+        tar.addfile(readme, io.BytesIO(body))
+    updatecheck.extract_release(blob.getvalue(), dest)
+    assert (dest / "run.sh").read_bytes() == script
+    assert (dest / "run.sh").stat().st_mode & 0o111
+    assert (dest / "README.md").read_bytes() == body
+    assert not (dest / "monobrau-work_ahk-abc").exists()
+
+
+def test_extract_release_keeps_a_git_archive_layout():
+    dest = Path(tempfile.mkdtemp()) / "out"
+    blob = io.BytesIO()
+    with tarfile.open(fileobj=blob, mode="w:gz") as tar:
+        readme = tarfile.TarInfo("README.md")
+        body = b"hi\n"
+        readme.size = len(body)
+        tar.addfile(readme, io.BytesIO(body))
+        marker = tarfile.TarInfo("linux/workshortcuts/marker.py")
+        code = b"marker\n"
+        marker.size = len(code)
+        tar.addfile(marker, io.BytesIO(code))
+    updatecheck.extract_release(blob.getvalue(), dest)
+    assert (dest / "README.md").read_bytes() == body
+    assert (dest / "linux" / "workshortcuts" / "marker.py").read_bytes() == code
+
+
+def test_an_installed_copy_refuses_another_origin(monkeypatch):
+    monkeypatch.setattr(
+        updatecheck,
+        "PINNED_ORIGINS",
+        ("https://github.com/monobrau/work_ahk",),
+    )
+    installed = Path(tempfile.mkdtemp()) / "workshortcuts"
+    installed.mkdir()
+    record = Path(tempfile.mkdtemp()) / "install.json"
+    record.write_text(
+        json.dumps({"sha": "abc", "branch": "main", "origin": "/tmp/not-work-shortcuts.git"}),
+        encoding="utf-8",
+    )
+    with (
+        mock.patch.object(updatecheck, "REPO_ROOT", installed),
+        mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+    ):
+        with pytest.raises(updatecheck.UpdateError, match="origin"):
+            updatecheck.check()
+
+
+def test_an_installed_copy_updates_from_a_tarball_and_can_undo_it():
+    origin, mine, other = _repos()
+    installed = Path(tempfile.mkdtemp()) / "workshortcuts"
+    installed.mkdir()
+    (installed / "old.txt").write_text("old", encoding="utf-8")
+    record = Path(tempfile.mkdtemp()) / "install.json"
+    sha = subprocess.run(
+        ["git", "-C", str(mine), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    record.write_text(
+        json.dumps({"sha": sha, "branch": "main", "origin": str(origin)}),
+        encoding="utf-8",
+    )
+    package = other / "linux" / "workshortcuts"
+    package.mkdir(parents=True)
+    (package / "marker.py").write_text("marker\n", encoding="utf-8")
+    tool = other / "run.sh"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o755)
+    _git(other, "add", "linux", "run.sh")
+    _git(other, "commit", "-m", "Ship the fix")
+    _git(other, "push")
+    cache = Path(tempfile.mkdtemp())
+    with (
+        mock.patch.object(updatecheck, "REPO_ROOT", installed),
+        mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+        mock.patch.object(app_paths, "cache_dir", lambda: cache),
+    ):
+        assert updatecheck.available() is True
+        status = updatecheck.check()
+        assert status.behind == 1 and status.subjects == ("Ship the fix",)
+        changed = updatecheck.apply()
+        assert "run.sh" in changed and "old.txt" in changed
+        assert (installed / "run.sh").read_text(encoding="utf-8") == "#!/bin/sh\n"
+        assert (installed / "run.sh").stat().st_mode & 0o111
+        assert (installed / "linux" / "workshortcuts" / "marker.py").is_file()
+        assert not (installed / ".git").exists()
+        assert not (installed / "old.txt").exists()
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] != sha and saved["previous"] == sha
+        updatecheck.rollback()
+    assert (installed / "old.txt").read_text(encoding="utf-8") == "old"
+    assert not (installed / "run.sh").exists()
+    assert json.loads(record.read_text(encoding="utf-8"))["sha"] == sha
+
+
+def test_a_windows_install_swaps_after_the_running_apps_exit():
+    origin, mine, other = _repos()
+    installed = Path(tempfile.mkdtemp()) / "app"
+    installed.mkdir()
+    (installed / "old.txt").write_text("old", encoding="utf-8")
+    record = Path(tempfile.mkdtemp()) / "install.json"
+    sha = subprocess.run(
+        ["git", "-C", str(mine), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    record.write_text(
+        json.dumps({"sha": sha, "branch": "main", "origin": str(origin)}),
+        encoding="utf-8",
+    )
+    package = other / "linux" / "workshortcuts"
+    package.mkdir(parents=True)
+    (package / "marker.py").write_text("marker\n", encoding="utf-8")
+    _git(other, "add", "linux")
+    _git(other, "commit", "-m", "Ship the fix")
+    _git(other, "push")
+    cache = Path(tempfile.mkdtemp())
+    with (
+        mock.patch.object(updatecheck, "REPO_ROOT", installed),
+        mock.patch.object(updatecheck, "_defer_swap", lambda: True),
+        mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+        mock.patch.object(app_paths, "cache_dir", lambda: cache),
+    ):
+        changed = updatecheck.apply()
+        assert any(name.endswith("marker.py") for name in changed)
+        assert (installed / "old.txt").is_file()
+        assert not (installed / "linux").exists()
+        assert updatecheck.pending_release()
+        assert json.loads(record.read_text(encoding="utf-8"))["sha"] == sha
+        updatecheck.rollback()
+        assert not updatecheck.pending_release()
+        assert not installed.with_name("app.next").exists()
+        updatecheck.apply()
+        updatecheck._complete_pending_swap()
+        assert not updatecheck.pending_release()
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] != sha and saved["previous"] == sha
+    assert (installed / "linux" / "workshortcuts" / "marker.py").is_file()
+    assert not (installed / "old.txt").exists()
+
+
+def test_a_folder_with_no_checkout_and_no_config_uses_the_saved_settings(tmp_path, monkeypatch):
+    user = tmp_path / "config"
+    user.mkdir()
+    (user / "config.ini").write_text("[User]\n", encoding="utf-8")
+    install = tmp_path / "app"
+    install.mkdir()
+    monkeypatch.setattr(app_paths, "USER_DATA_DIR", user)
+    monkeypatch.setattr(app_paths, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "running_as_install", lambda: False)
+    assert app_paths.config_path() == user / "config.ini"
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").mkdir()
+    monkeypatch.setattr(app_paths, "REPO_ROOT", checkout)
+    assert app_paths.config_path() == checkout / "config.ini"

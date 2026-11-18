@@ -1358,7 +1358,7 @@ class KeeperApp:
             menu.addAction("Restart Keeper Fill", self._restart_windows)
         elif _keeper_service_installed():
             menu.addAction("Restart Keeper Fill", self.restart_service)
-        if updatecheck.available():  # a git checkout with an upstream; nothing to check otherwise
+        if updatecheck.available():  # an install or a git checkout with an upstream
             toggle = menu.addAction("Check for updates")
             toggle.setCheckable(True)
             toggle.setChecked(self._updates_enabled())
@@ -1612,6 +1612,31 @@ class KeeperApp:
         try:
             ahk, shortcuts = updatecheck.windows_shortcuts()
             flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if shortcuts_too and updatecheck.pending_release():
+                env = os.environ.copy()
+                env["PYTHONPATH"] = str(LINUX_ROOT) + (
+                    os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+                )
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import sys\n"
+                        "from workshortcuts.updatecheck import finish_windows_release\n"
+                        "finish_windows_release(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])",
+                        str(os.getppid()),
+                        ahk,
+                        str(REPO_ROOT / "keeper.ahk"),
+                        shortcuts,
+                    ],
+                    cwd=os.environ.get("TEMP") or None,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+                return
             subprocess.Popen(
                 updatecheck.windows_restart_command(
                     os.getppid(), str(LINUX_ROOT), ahk, str(REPO_ROOT / "keeper.ahk")

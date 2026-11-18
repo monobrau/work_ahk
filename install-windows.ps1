@@ -1,6 +1,7 @@
 # One-step install for Windows: AutoHotkey v2, Python and its packages, config.ini,
-# Startup shortcuts for Work Shortcuts and Keeper Fill, a Start menu entry for
-# Keeper Fill, then starts both. They are separate apps and share config.ini.
+# a copy of the app in %LOCALAPPDATA%\WorkShortcuts\app, Startup shortcuts for
+# Work Shortcuts and Keeper Fill, a Start menu entry for Keeper Fill, then starts both.
+# They are separate apps and share config.ini, which stays next to that copy.
 # Run install-windows.cmd, or: powershell -ExecutionPolicy Bypass -File install-windows.ps1
 # Safe to run again.
 $ErrorActionPreference = "Stop"
@@ -35,6 +36,60 @@ function Find-PyLauncher {
     Find-First @("$env:LOCALAPPDATA\Programs\Python\Launcher\py.exe", "$env:windir\py.exe")
 }
 
+function Install-Runtime {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { throw "Git is required so the update check knows which commit this is." }
+    $sha = (& git -C $Repo rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "Install from a git checkout so the update check knows which commit this is." }
+    $branch = (& git -C $Repo rev-parse --abbrev-ref HEAD).Trim()
+    $origin = (& git -C $Repo remote get-url origin).Trim()
+    $data = Join-Path $env:LOCALAPPDATA "WorkShortcuts"
+    $dest = Join-Path $data "app"
+    New-Item -ItemType Directory -Force -Path $data | Out-Null
+    $userConfig = Join-Path $data "config.ini"
+    if ((Test-Path $Config) -and -not (Test-Path $userConfig)) {
+        Copy-Item $Config $userConfig
+        Write-Host "Copied settings to $userConfig"
+    }
+    $dirty = & git -C $Repo status --porcelain --untracked-files=no
+    if ($dirty) {
+        Write-Host "This checkout has uncommitted changes. The installed copy is the last commit, so those edits stay here."
+    }
+    $staging = Join-Path $data "app.next"
+    $previous = Join-Path $data "app.prev"
+    if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    $archive = Join-Path $data "app.tar"
+    & git -C $Repo archive --format=tar -o $archive HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Could not archive this commit." }
+    & tar -xf $archive -C $staging
+    if ($LASTEXITCODE -ne 0) { throw "Could not unpack the app." }
+    Remove-Item -Force $archive
+    if (Test-Path $previous) { Remove-Item -Recurse -Force $previous }
+    if (Test-Path $dest) { Move-Item $dest $previous }
+    try {
+        Move-Item $staging $dest
+    } catch {
+        if ((Test-Path $previous) -and -not (Test-Path $dest)) { Move-Item $previous $dest }
+        throw
+    }
+    if (Test-Path $previous) { Remove-Item -Recurse -Force $previous }
+    $json = @{ sha = $sha; branch = $branch; origin = $origin } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $data "install.json"), $json + "`n", (New-Object Text.UTF8Encoding $false))
+    Write-Host "Installed $dest at $($sha.Substring(0, 7)) ($branch)"
+    return $dest
+}
+
+function Save-AppShortcut($path, $script, [string]$extraArgs, [string]$description, [string]$icon) {
+    $link = $shell.CreateShortcut($path)
+    $link.TargetPath = $ahk
+    if ($extraArgs) { $link.Arguments = "`"$script`" $extraArgs" } else { $link.Arguments = "`"$script`"" }
+    $link.WorkingDirectory = Split-Path $script
+    $link.Description = $description
+    if ($icon -and (Test-Path -LiteralPath $icon)) { $link.IconLocation = "$icon,0" }
+    $link.Save()
+}
+
 function Find-Pyw {
     $py = Find-PyLauncher
     if ($py) {
@@ -67,8 +122,13 @@ Step "Python packages (Keeper Fill and the hotstring editor)"
 if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)." }
 
 Step "Settings (config.ini)"
-if (Test-Path $Config) {
-    Write-Host "Keeping the existing $Config"
+$userConfig = Join-Path $env:LOCALAPPDATA "WorkShortcuts\config.ini"
+New-Item -ItemType Directory -Force -Path (Split-Path $userConfig) | Out-Null
+if (Test-Path $userConfig) {
+    Write-Host "Keeping the existing $userConfig"
+} elseif (Test-Path $Config) {
+    Copy-Item $Config $userConfig
+    Write-Host "Copied settings to $userConfig"
 } else {
     $fullName = (Read-Host "Your full name").Trim()
     $workEmail = (Read-Host "Your work email").Trim()
@@ -95,60 +155,43 @@ if (Test-Path $Config) {
         $line
     }
     # No byte-order mark: Python's configparser would read it as part of the first line.
-    [IO.File]::WriteAllLines($Config, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
-    Write-Host "Saved $Config. Change the other emails and paths in it, or in the editor's Config tab."
+    [IO.File]::WriteAllLines($userConfig, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
+    Write-Host "Saved $userConfig. Change the other emails and paths in it, or in the editor's Config tab."
 }
+
+Step "Install the app outside this checkout"
+$shell = New-Object -ComObject WScript.Shell
+$App = Install-Runtime
+$repoMain = $MainAhk
+$repoKeeper = Join-Path $Repo "keeper.ahk"
+$MainAhk = Join-Path $App "main.ahk"
+$KeeperAhk = Join-Path $App "keeper.ahk"
+$keeperIcon = Join-Path $App "linux\data\icons\keeper-fill.ico"
 
 Step "Start at login"
 $startup = [Environment]::GetFolderPath("Startup")
-$shell = New-Object -ComObject WScript.Shell
-$existing = Get-ChildItem $startup -Filter *.lnk | Where-Object {
+Save-AppShortcut (Join-Path $startup "Work Shortcuts.lnk") $MainAhk "" "Start Work Shortcuts" ""
+Save-AppShortcut (Join-Path $startup "Keeper Fill.lnk") $KeeperAhk "" "Start Keeper Fill" $keeperIcon
+Get-ChildItem $startup -Filter *.lnk | ForEach-Object {
     $link = $shell.CreateShortcut($_.FullName)
-    ($link.TargetPath + " " + $link.Arguments) -like "*$MainAhk*"
+    if ($link.Arguments -like "*$repoMain*") {
+        Save-AppShortcut $_.FullName $MainAhk "" $link.Description ""
+    } elseif ($link.Arguments -like "*$repoKeeper*") {
+        $extra = ""
+        if ($link.Arguments -like "*show*") { $extra = "show" }
+        Save-AppShortcut $_.FullName $KeeperAhk $extra $link.Description $keeperIcon
+    }
 }
-if ($existing) {
-    Write-Host "Already starts at login ($($existing[0].Name))"
-} else {
-    $link = $shell.CreateShortcut((Join-Path $startup "Work Shortcuts.lnk"))
-    $link.TargetPath = $ahk
-    $link.Arguments = "`"$MainAhk`""
-    $link.WorkingDirectory = $Repo
-    $link.Save()
-    Write-Host "Added Work Shortcuts.lnk to your Startup folder"
-}
-$KeeperAhk = Join-Path $Repo "keeper.ahk"
-$keeperIcon = Join-Path $Repo "linux\data\icons\keeper-fill.ico"
-$keeperStartup = Get-ChildItem $startup -Filter *.lnk | Where-Object {
-    $link = $shell.CreateShortcut($_.FullName)
-    ($link.TargetPath + " " + $link.Arguments) -like "*$KeeperAhk*"
-}
-if ($keeperStartup) {
-    Write-Host "Keeper Fill already starts at login ($($keeperStartup[0].Name))"
-} else {
-    $link = $shell.CreateShortcut((Join-Path $startup "Keeper Fill.lnk"))
-    $link.TargetPath = $ahk
-    $link.Arguments = "`"$KeeperAhk`""
-    $link.WorkingDirectory = $Repo
-    $link.Description = "Start Keeper Fill"
-    if (Test-Path -LiteralPath $keeperIcon) { $link.IconLocation = "$keeperIcon,0" }
-    $link.Save()
-    Write-Host "Added Keeper Fill.lnk to your Startup folder"
-}
+Write-Host "Startup shortcuts point at $App"
 
 Step "Start menu"
 $programs = [Environment]::GetFolderPath("Programs")
-$keeper = $shell.CreateShortcut((Join-Path $programs "Keeper Fill.lnk"))
-$keeper.TargetPath = $ahk
-$keeper.Arguments = "`"$KeeperAhk`" show"
-$keeper.WorkingDirectory = $Repo
-$keeper.Description = "Start Keeper Fill"
-if (Test-Path -LiteralPath $keeperIcon) { $keeper.IconLocation = "$keeperIcon,0" }
-$keeper.Save()
+Save-AppShortcut (Join-Path $programs "Keeper Fill.lnk") $KeeperAhk "show" "Start Keeper Fill" $keeperIcon
 Write-Host "Added Keeper Fill.lnk to the Start menu"
 
 Step "Starting Work Shortcuts and Keeper Fill"
-Start-Process $ahk -ArgumentList "/restart", "`"$MainAhk`"" -WorkingDirectory $Repo
-Start-Process $ahk -ArgumentList "/restart", "`"$KeeperAhk`"", "show" -WorkingDirectory $Repo
+Start-Process $ahk -ArgumentList "/restart", "`"$MainAhk`"" -WorkingDirectory $App
+Start-Process $ahk -ArgumentList "/restart", "`"$KeeperAhk`"", "show" -WorkingDirectory $App
 
 Step "Done"
 Write-Host "Keeper Fill Setup opens in a few seconds if Keeper is not signed in yet; follow its steps."

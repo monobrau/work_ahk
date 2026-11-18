@@ -14,6 +14,8 @@ install_unit() {
 Description=$desc
 After=graphical-session.target
 PartOf=graphical-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -40,7 +42,8 @@ install_unit keeper-fill.service \
   "$ROOT/bin/run-keeper.sh"
 
 systemctl --user daemon-reload
-systemctl --user enable --now workshortcuts.service workshortcuts-gui.service keeper-fill.service
+systemctl --user enable workshortcuts.service workshortcuts-gui.service keeper-fill.service
+systemctl --user restart workshortcuts.service workshortcuts-gui.service keeper-fill.service
 
 DESKTOP_FILE="$ROOT/workshortcuts-gui.desktop"
 if [[ -f "$DESKTOP_FILE" ]]; then

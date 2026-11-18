@@ -5,6 +5,17 @@
 ; Provides global access to configuration values
 ; =============================================================================
 
+ConfigFilePath() {
+    ; The installed copy keeps settings beside install.json, so an update can replace the app folder.
+    localApp := EnvGet("LOCALAPPDATA")
+    if (localApp = "")
+        return A_ScriptDir "\config.ini"
+    root := RTrim(localApp, "\") "\WorkShortcuts"
+    if (FileExist(root "\install.json") && !FileExist(A_ScriptDir "\.git") && A_ScriptDir = root "\app")
+        return root "\config.ini"
+    return A_ScriptDir "\config.ini"
+}
+
 class Config {
     static Emails := Map()
     static Paths := Map()
@@ -12,7 +23,7 @@ class Config {
     static User := Map()
     static API := Map()
     static Settings := Map()
-    static ConfigFile := A_ScriptDir "\config.ini"
+    static ConfigFile := ConfigFilePath()
 
     ; Load all configuration from config.ini
     static Load() {

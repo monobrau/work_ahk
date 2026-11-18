@@ -22,8 +22,12 @@ python3 -m pip install --user -r "$LINUX/requirements.txt"
 step "Settings (config.ini)"
 "$BIN/create-config.sh"
 
+step "Install the app outside this checkout"
+"$BIN/install-runtime.sh"
+RUNTIME="${XDG_DATA_HOME:-$HOME/.local/share}/workshortcuts"
+
 step "Daemon and config GUI services, then Keeper Fill setup"
-"$BIN/install-systemd-user.sh"
+"$RUNTIME/linux/bin/install-systemd-user.sh"
 
 step "Done"
 echo "Keeper Fill: Ctrl+Alt+Shift+K shows or hides search, Ctrl+Alt+Shift+H hides the fill panel; the gold shield is in the tray."

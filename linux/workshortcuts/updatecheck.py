@@ -1,16 +1,19 @@
-"""Look for new commits on this checkout's upstream branch, and fast-forward to them on request.
+"""Look for new commits, and install them on request.
 
-Nothing here changes a file unless ``apply`` is called. Git never prompts: no terminal prompt, and
-Git Credential Manager is told not to open a window (it would on every check otherwise).
+A git checkout fast-forwards. Fedora and Omarchy run from an installed copy with no ``.git``;
+that copy is replaced from a tarball. Nothing here changes a file unless ``apply`` is called.
+Git never prompts: no terminal prompt, and Git Credential Manager is told not to open a window
+(it would on every check otherwise).
 
-On Omarchy, where ``git`` may be missing and the GitHub CLI is installed, the same check and
-fast-forward go through ``gh`` instead.
+On Omarchy, where ``git`` may be missing and the GitHub CLI is installed, the tarball is
+downloaded with ``gh`` instead.
 """
 
 from __future__ import annotations
 
 import configparser
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -18,10 +21,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import paths as app_paths
 from .paths import REPO_ROOT
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -360,8 +365,331 @@ def _omarchy_gh_apply() -> list[str]:
     return files
 
 
+def _git_at(folder: Path, *args: str, timeout: int = 30, binary: bool = False) -> str | bytes:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(folder), *args],
+            capture_output=True,
+            text=not binary,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            check=False,
+            creationflags=_NO_WINDOW,
+        )
+    except FileNotFoundError as exc:
+        raise UpdateError("Git is not installed") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise UpdateError("Git took too long to answer") from exc
+    if done.returncode:
+        detail = [line.strip() for line in (done.stderr or b"").splitlines() if line.strip()] if binary else [
+            line.strip() for line in (done.stderr or "").splitlines() if line.strip()
+        ]
+        text = detail[-1] if detail else f"git {args[0]} failed"
+        if binary and isinstance(text, bytes):
+            text = text.decode(errors="replace")
+        raise UpdateError(str(text)[:200])
+    return done.stdout if binary else done.stdout.rstrip()
+
+
+def _running_as_install() -> bool:
+    root = REPO_ROOT.resolve()
+    return (
+        app_paths.install_record_path().is_file()
+        and root == app_paths.install_root()
+        and not (root / ".git").exists()
+    )
+
+
+def _read_install_record() -> dict[str, str]:
+    path = app_paths.install_record_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise UpdateError("This install has no record of which version it is.") from exc
+    if not isinstance(data, dict) or not all(str(data.get(key) or "") for key in ("sha", "branch", "origin")):
+        raise UpdateError("This install's record is incomplete.")
+    return {key: str(data[key]) for key in ("sha", "branch", "origin")} | {
+        "previous": str(data.get("previous") or "")
+    }
+
+
+def _write_install_record(record: dict[str, str]) -> None:
+    path = app_paths.install_record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def _mirror(origin: str, branch: str) -> Path:
+    """A bare clone used only to fetch and archive. The installed copy has no .git of its own."""
+    cache = app_paths.cache_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    mirror = cache / "source.git"
+    url_file = cache / "source.url"
+    if mirror.exists() and url_file.is_file() and url_file.read_text(encoding="utf-8").strip() != origin:
+        shutil.rmtree(mirror)
+    if not mirror.exists():
+        try:
+            env = os.environ.copy()
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GCM_INTERACTIVE"] = "never"
+            subprocess.run(
+                ["git", "clone", "--bare", origin, str(mirror)],
+                capture_output=True,
+                text=True,
+                timeout=_FETCH_TIMEOUT_S,
+                stdin=subprocess.DEVNULL,
+                env=env,
+                check=True,
+                creationflags=_NO_WINDOW,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise UpdateError("Could not download the repository.") from exc
+        url_file.write_text(origin + "\n", encoding="utf-8")
+    _git_at(mirror, "fetch", "origin", f"{branch}:refs/heads/{branch}", timeout=_FETCH_TIMEOUT_S)
+    return mirror
+
+
+def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path]:
+    mirror = _mirror(record["origin"], record["branch"])
+    tip = str(_git_at(mirror, "rev-parse", f"refs/heads/{record['branch']}"))
+    if tip == record["sha"]:
+        return UpdateStatus(0, 0, tip, ()), mirror
+    known = subprocess.run(
+        ["git", "-C", str(mirror), "cat-file", "-e", f"{record['sha']}^{{commit}}"],
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        creationflags=_NO_WINDOW,
+    )
+    if known.returncode:
+        subject = str(_git_at(mirror, "log", "-1", "--format=%s", tip))
+        return UpdateStatus(1, 0, tip, (subject,) if subject else ()), mirror
+    behind = int(str(_git_at(mirror, "rev-list", "--count", f"{record['sha']}..{tip}")) or "0")
+    ahead = int(str(_git_at(mirror, "rev-list", "--count", f"{tip}..{record['sha']}")) or "0")
+    subjects = tuple(
+        line for line in str(_git_at(mirror, "log", "--format=%s", "-n", "5", f"{record['sha']}..{tip}")).splitlines() if line
+    )
+    return UpdateStatus(behind, ahead, tip, subjects), mirror
+
+
+def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
+    names = _github_owner_repo(record["origin"])
+    if names is None:
+        raise UpdateError("This install's origin is not a GitHub repository.")
+    owner, repo = names
+    commit = _gh_json(_api(owner, repo, "commits", record["branch"]))
+    if not isinstance(commit, dict) or not commit.get("sha"):
+        raise UpdateError("GitHub CLI did not return the upstream commit")
+    tip = str(commit["sha"])
+    if tip == record["sha"]:
+        return UpdateStatus(0, 0, tip, ())
+    compared = _gh_json(
+        f"{_api(owner, repo, 'compare')}/{record['sha']}...{urllib.parse.quote(record['branch'], safe='')}"
+    )
+    if not isinstance(compared, dict):
+        raise UpdateError("GitHub CLI did not return the comparison")
+    behind = int(compared.get("ahead_by") or 0)
+    ahead = int(compared.get("behind_by") or 0)
+    commits = [item for item in compared.get("commits", []) if isinstance(item, dict)]
+    subjects = tuple(
+        str(item.get("commit", {}).get("message", "")).splitlines()[0]
+        for item in reversed(commits[-5:])
+        if str(item.get("commit", {}).get("message", "")).splitlines()
+    )
+    return UpdateStatus(behind, ahead, tip, subjects)
+
+
+def extract_release(blob: bytes, dest: Path) -> None:
+    """Unpack a GitHub tarball or a git archive into an empty directory.
+
+    GitHub wraps the files in one top directory. ``git archive`` does not.
+    Modes are kept, so the service scripts stay executable.
+    """
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as tar:
+        try:
+            tar.extractall(dest, filter="data")
+        except TypeError:
+            tar.extractall(dest)
+    children = list(dest.iterdir())
+    if len(children) == 1 and children[0].is_dir():
+        wrapper = children[0]
+        for child in list(wrapper.iterdir()):
+            child.rename(dest / child.name)
+        wrapper.rmdir()
+
+
+def _file_map(root: Path) -> dict[str, bytes]:
+    found: dict[str, bytes] = {}
+    if not root.is_dir():
+        return found
+    for path in root.rglob("*"):
+        if not path.is_file() or ".git" in path.parts:
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            found[rel] = path.read_bytes()
+        except OSError:
+            continue
+    return found
+
+
+def _changed_names(before: dict[str, bytes], after: dict[str, bytes]) -> list[str]:
+    names = set(before) | set(after)
+    return sorted(name for name in names if before.get(name) != after.get(name))
+
+
+def swap_release(current: Path, staging: Path) -> list[str]:
+    """Replace the installed tree. The previous tree is kept one directory aside for undo."""
+    previous = current.with_name(current.name + ".prev")
+    if previous.exists():
+        shutil.rmtree(previous)
+    changed = _changed_names(_file_map(current), _file_map(staging))
+    if not current.exists():
+        staging.rename(current)
+        return changed
+    current.rename(previous)
+    try:
+        staging.rename(current)
+    except Exception:
+        previous.rename(current)
+        raise
+    return changed
+
+
+def _release_archive(record: dict[str, str], tip: str, mirror: Path | None) -> bytes:
+    if mirror is not None:
+        blob = _git_at(mirror, "archive", "--format=tar.gz", tip, binary=True, timeout=_PULL_TIMEOUT_S)
+        if isinstance(blob, bytes) and blob:
+            return blob
+        raise UpdateError("Git did not return the archive")
+    names = _github_owner_repo(record["origin"])
+    if names is None:
+        raise UpdateError("This install's origin is not a GitHub repository.")
+    blob = _gh("api", "--silent", _api(names[0], names[1], "tarball", tip), binary=True, timeout=_PULL_TIMEOUT_S)
+    if not isinstance(blob, bytes) or not blob:
+        raise UpdateError("GitHub CLI did not return the archive")
+    return blob
+
+
+def _require_install_origin(record: dict[str, str]) -> None:
+    if not _origin_allowed(record["origin"]):
+        raise UpdateError("This install's origin is not the Work Shortcuts repository. The update was not applied.")
+
+
+def _release_check() -> UpdateStatus:
+    record = _read_install_record()
+    _require_install_origin(record)
+    if shutil.which("git"):
+        status, _mirror_path = _git_release_status(record)
+        return status
+    return _gh_release_status(record)
+
+
+def _pending_path() -> Path:
+    return app_paths.install_record_path().with_name("update-pending.json")
+
+
+def pending_release() -> bool:
+    """True when a Windows update is downloaded and waiting for the apps to exit."""
+    return _pending_path().is_file()
+
+
+def _defer_swap() -> bool:
+    """Windows will not rename a folder while a program is running from it."""
+    return sys.platform == "win32"
+
+
+def _write_pending(staging: Path, sha: str) -> None:
+    _pending_path().write_text(
+        json.dumps({"sha": sha, "current": str(REPO_ROOT), "staging": str(staging)}) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _complete_pending_swap() -> None:
+    path = _pending_path()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    swap_release(Path(data["current"]), Path(data["staging"]))
+    record = _read_install_record()
+    _write_install_record({**record, "sha": str(data["sha"]), "previous": record["sha"]})
+    path.unlink(missing_ok=True)
+
+
+def _discard_pending() -> None:
+    path = _pending_path()
+    if not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        staging = Path(str(data.get("staging") or ""))
+    except (OSError, json.JSONDecodeError):
+        staging = None
+    if staging is not None and staging.is_dir() and staging != REPO_ROOT:
+        shutil.rmtree(staging, ignore_errors=True)
+    path.unlink(missing_ok=True)
+
+
+def _release_apply() -> list[str]:
+    record = _read_install_record()
+    _require_install_origin(record)
+    mirror: Path | None = None
+    if shutil.which("git"):
+        status, mirror = _git_release_status(record)
+    else:
+        status = _gh_release_status(record)
+    if status.ahead:
+        raise UpdateError("Could not update: this copy has commits the remote lacks.")
+    if not status.behind:
+        return []
+    _discard_pending()
+    staging = REPO_ROOT.with_name(REPO_ROOT.name + ".next")
+    if staging.exists():
+        shutil.rmtree(staging)
+    try:
+        extract_release(_release_archive(record, status.head, mirror), staging)
+        if not (staging / "linux" / "workshortcuts").is_dir():
+            raise UpdateError("The downloaded copy is not Work Shortcuts.")
+        if _defer_swap():
+            changed = _changed_names(_file_map(REPO_ROOT), _file_map(staging))
+            _write_pending(staging, status.head)
+            return changed
+        changed = swap_release(REPO_ROOT, staging)
+    except Exception:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    _write_install_record({**record, "sha": status.head, "previous": record["sha"]})
+    return changed
+
+
+def _release_rollback() -> None:
+    if pending_release():
+        _discard_pending()
+        return
+    record = _read_install_record()
+    previous = REPO_ROOT.with_name(REPO_ROOT.name + ".prev")
+    if not previous.is_dir() or not record.get("previous"):
+        raise UpdateError("There is no update to undo.")
+    current_saved = REPO_ROOT.with_name(REPO_ROOT.name + ".failed")
+    if current_saved.exists():
+        shutil.rmtree(current_saved)
+    REPO_ROOT.rename(current_saved)
+    previous.rename(REPO_ROOT)
+    shutil.rmtree(current_saved, ignore_errors=True)
+    _write_install_record({**record, "sha": record["previous"], "previous": ""})
+
+
 def available() -> bool:
-    """True when this folder is a git checkout whose branch has an upstream, so there is something to check."""
+    """True when this copy can look for a newer version."""
+    if _running_as_install():
+        return True
     if shutil.which("git"):
         if not (REPO_ROOT / ".git").exists():
             return False
@@ -375,6 +703,8 @@ def available() -> bool:
 
 def check() -> UpdateStatus:
     """Fetch, then compare with the upstream branch. Raises UpdateError (offline, no key, ...)."""
+    if _running_as_install():
+        return _release_check()
     if not shutil.which("git"):
         return _omarchy_gh_check()
     _git("fetch", "--quiet", timeout=_FETCH_TIMEOUT_S)
@@ -428,6 +758,9 @@ def _rollback_path() -> Path:
 
 def rollback() -> None:
     """Return the checkout to the commit recorded before the last update."""
+    if _running_as_install():
+        _release_rollback()
+        return
     path = _rollback_path()
     try:
         ref = path.read_text(encoding="utf-8").strip()
@@ -439,7 +772,9 @@ def rollback() -> None:
 
 
 def apply() -> list[str]:
-    """Fast-forward to the upstream branch. Returns the files that changed. Raises UpdateError."""
+    """Install the newest version. Returns the files that changed. Raises UpdateError."""
+    if _running_as_install():
+        return _release_apply()
     if not shutil.which("git"):
         return _omarchy_gh_apply()
     _check_origin()
@@ -522,6 +857,51 @@ def windows_quit_command(daemon_pid: int, script: str = "") -> list[str]:
     that tree, so it can then stop AutoHotkey and the editor. 0x08000000 hides the PowerShell window.
     """
     return [sys.executable, "-c", _WINDOWS_QUIT, str(daemon_pid), script]
+
+
+def _stop_ahk_scripts(*scripts: str) -> None:
+    needles = [script for script in scripts if script]
+    if not needles:
+        return
+    clauses = []
+    for script in needles:
+        safe = script.replace("'", "''")
+        clauses.append(f"$c.Contains('{safe}')")
+    ps = (
+        "Get-CimInstance Win32_Process | Where-Object { $c = $_.CommandLine; "
+        f"$c -and $_.ProcessId -ne {os.getpid()} -and (" + " -or ".join(clauses) + ") } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps],
+        capture_output=True,
+        creationflags=_NO_WINDOW,
+    )
+
+
+def finish_windows_release(pid: str, ahk: str, keeper_script: str, main_script: str) -> None:
+    """Leave the install folder, stop both apps, then swap in the downloaded copy and start them."""
+    os.chdir(os.environ.get("TEMP") or str(Path.home()))
+    time.sleep(1)
+    if pid:
+        subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, creationflags=_NO_WINDOW)
+    _stop_ahk_scripts(keeper_script, main_script)
+    time.sleep(1)
+    try:
+        _complete_pending_swap()
+    except Exception as exc:
+        try:
+            _pending_path().with_name("update-error.txt").write_text(str(exc), encoding="utf-8")
+        except OSError:
+            pass
+    flags = 0x08000008  # DETACHED_PROCESS | CREATE_NO_WINDOW
+    if ahk and keeper_script:
+        subprocess.Popen([ahk, "/restart", keeper_script], creationflags=flags)
+    elif keeper_script:
+        folder = str(Path(keeper_script).resolve().parent / "linux")
+        subprocess.Popen([sys.executable, "-m", "workshortcuts.keeper_win"], cwd=folder, creationflags=flags)
+    if ahk and main_script and main_script != keeper_script:
+        subprocess.Popen([ahk, "/restart", main_script], creationflags=flags)
 
 
 def windows_restart_command(daemon_pid: int, folder: str, ahk: str = "", script: str = "") -> list[str]:

@@ -18,8 +18,12 @@ sudo "$BIN/install-arch-deps.sh"
 step "Settings (config.ini)"
 "$BIN/create-config.sh"
 
+step "Install the app outside this checkout"
+"$BIN/install-runtime.sh"
+RUNTIME="${XDG_DATA_HOME:-$HOME/.local/share}/workshortcuts"
+
 step "Daemon and config GUI services, then Keeper Fill setup"
-"$BIN/install-systemd-user.sh"
+"$RUNTIME/linux/bin/install-systemd-user.sh"
 
 step "Hyprland window rules for the Keeper panel"
 HYPR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua"

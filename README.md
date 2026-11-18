@@ -14,9 +14,9 @@ IT support automation: email and ticket text expansion, one-key lookups, and Kee
 
 Whichever system you use, you need:
 
-- **Git**, to clone this repo. Cloning, not downloading a ZIP, is what lets the [update check](#keeping-it-up-to-date) work.
+- **Git**, to clone this repo. The installers then copy it somewhere the editor does not touch: `~/.local/share/workshortcuts` on Fedora and Omarchy, and `%LOCALAPPDATA%\WorkShortcuts\app` on Windows. Updates replace that copy from a tarball.
 - **Your Keeper account and your phone.** The first sign-in needs a browser and an approval on your phone.
-- **The repo in a folder you will keep.** The installers set things up to run from where the repo is, so do not move it afterwards. If you do, run the installer again.
+- **The repo in a folder you will keep.** The apps run from the copy the installer makes, so moving the checkout does not move the running app. Run the installer again from the new folder if you want that copy refreshed from it.
 
 Every installer is safe to run again.
 
@@ -166,13 +166,13 @@ More you can do:
 
 ### Keeping it up to date
 
-When this folder is a git checkout whose branch has an upstream, Keeper Fill checks for new commits a minute after it starts and then every 6 hours. The check only fetches; it never changes your files, never prompts for a password, and stays quiet when offline. A tray notice appears once for each new upstream commit. The tray menu has:
+When this copy can see GitHub, Keeper Fill checks for new commits a minute after it starts and then every 6 hours. The check only looks; it never changes your files, never prompts for a password, and stays quiet when offline. A tray notice appears once for each new upstream commit. The tray menu has:
 
 - **Check for updates:** ticked by default and remembered. Untick it to stop the periodic checks.
 - **Check for updates now:** checks immediately and always answers.
-- **Update now (N new):** shown only when an update is waiting. After you confirm, it runs `git pull --ff-only`. On Omarchy, if `git` is not installed and `gh` is, it syncs that same fast-forward through the GitHub CLI instead. It refuses while tracked files have local changes, or when your copy has commits the remote lacks.
+- **Update now (N new):** shown only when an update is waiting. After you confirm, it downloads that commit as a tarball and replaces the installed copy. Settings stay in `~/.config/workshortcuts` or `%LOCALAPPDATA%\WorkShortcuts`. On Omarchy, if `git` is not installed and `gh` is, the tarball is downloaded with the GitHub CLI. Windows waits until Keeper Fill and Work Shortcuts have exited, then swaps the folder; Windows locks a folder that a program still has open. An update is refused when this copy has commits the remote lacks. A checkout you are editing, rather than the installed copy, still fast-forwards with `git pull --ff-only` and is refused while tracked files have local changes.
 
-After the pull, Linux restarts Keeper Fill and Work Shortcuts when those services are installed; without them, restart each app yourself. Windows restarts both. A folder that is not a git checkout gets none of these menu items.
+After the update, Linux restarts Keeper Fill and Work Shortcuts when those services are installed; without them, restart each app yourself. Windows restarts both. A folder that is neither an install nor a git checkout gets none of these menu items.
 
 ## Configuration
 
@@ -228,7 +228,7 @@ linux/                   Python daemon, Keeper Fill, settings page, Linux instal
 
 ## Troubleshooting
 
-- **"Configuration file not found":** copy `config.ini.example` to `config.ini` next to `main.ahk`.
+- **"Configuration file not found":** the installed app reads `~/.config/workshortcuts/config.ini` on Linux and `%LOCALAPPDATA%\WorkShortcuts\config.ini` on Windows. A checkout reads `config.ini` next to `main.ahk`. Copy `config.ini.example` there and fill it in. An update does not replace that file.
 - **Folder paths do not open:** check the paths in `config.ini`. The script falls back to OneDrive, Documents, and profile folders.
 - **Shortcuts do not expand:** confirm Work Shortcuts is running (Windows: the tray icon; Linux: `systemctl --user status workshortcuts.service`), and try Notepad first, since some apps block hotstrings. Saved hotstring edits load on their own; after editing `.ahk` files, reload from the tray menu.
 - **Linux: nothing happens at all:** you probably have not logged out and back in since the install, so the `input` group is not active. Run `./linux/bin/smoke-test-env.sh` to check keyboard and `/dev/uinput` access.
