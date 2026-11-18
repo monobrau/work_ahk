@@ -355,6 +355,8 @@ def mode_labels(tool: ScTool) -> tuple[str | None, str | None]:
         scan, apply = "Check padding registry", "Enable strict signature check"
     if "SpeculativeStoreBypass" in path:
         scan, apply = "Check SSBD mitigation", "Enable SSBD mitigation"
+    if "MmioStaleData" in path:
+        scan, apply = "Check MMIO mitigation", "Set MMIO registry keys"
     if "PowerShellV2Disable" in path:
         apply = "Disable PowerShell 2.0"
     if "PhpUse" in path:

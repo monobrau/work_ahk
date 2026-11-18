@@ -279,6 +279,24 @@ def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
     assert "Help" not in [item.name for item in tools]
 
 
+def test_real_catalog_builds_mmio_stale_data_when_mytools_is_checked_out():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    tool = next(item for item in tools if item.name == "MMIO stale data")
+    assert tool.path == "MmioStaleData"
+    assert mode_labels(tool) == ("Check MMIO mitigation", "Set MMIO registry keys")
+    scan = build_snippet(tool, scan=True)
+    assert "MmioStaleData/Enable-MmioStaleDataMitigation.ps1?ref=main" in scan
+    assert scan.rstrip().endswith("-CheckOnly -Exit")
+    apply = build_snippet(tool, scan=False)
+    assert apply.rstrip().endswith("-Remediate -Exit")
+    assert "-IncludeBhi" not in apply
+
+
 def test_real_catalog_builds_microsoft_edge_when_mytools_is_checked_out():
     from workshortcuts.sclauncher import sc_tool_launcher_script
 
