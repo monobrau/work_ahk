@@ -140,19 +140,22 @@ ShowAbout() {
 }
 
 EditConfig() {
-    configPath := A_ScriptDir "\config.ini"
+    configPath := Config.ConfigFile
     if FileExist(configPath) {
         Run(configPath)
-    } else {
-        result := MsgBox("config.ini not found. Would you like to create it from the example file?", "Config File Missing", "YesNo Icon?")
-        if (result == "Yes") {
-            try {
-                FileCopy(A_ScriptDir "\config.ini.example", configPath)
-                Run(configPath)
-            } catch Error as err {
-                MsgBox("Failed to create config file: " . err.Message, "Error", "Icon!")
-            }
-        }
+        return
+    }
+    result := MsgBox("config.ini not found. Would you like to create it from the example file?", "Config File Missing", "YesNo Icon?")
+    if (result != "Yes")
+        return
+    try {
+        SplitPath(configPath, , &configDir)
+        if (configDir != "")
+            DirCreate(configDir)
+        FileCopy(A_ScriptDir "\config.ini.example", configPath)
+        Run(configPath)
+    } catch Error as err {
+        MsgBox("Failed to create config file: " . err.Message, "Error", "Icon!")
     }
 }
 

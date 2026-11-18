@@ -1,7 +1,8 @@
 # One-step install for Windows: AutoHotkey v2, Python and its packages, config.ini,
 # a copy of the app in %LOCALAPPDATA%\WorkShortcuts\app, Startup shortcuts for
 # Work Shortcuts and Keeper Fill, a Start menu entry for Keeper Fill, then starts both.
-# They are separate apps and share config.ini, which stays next to that copy.
+# They are separate apps and share %LOCALAPPDATA%\WorkShortcuts\config.ini, which stays
+# outside the app folder an update replaces.
 # Run install-windows.cmd, or: powershell -ExecutionPolicy Bypass -File install-windows.ps1
 # Safe to run again.
 $ErrorActionPreference = "Stop"
@@ -66,6 +67,18 @@ function Install-Runtime {
     if ($LASTEXITCODE -ne 0) { throw "Could not unpack the app." }
     Remove-Item -Force $archive
     if (Test-Path $previous) { Remove-Item -Recurse -Force $previous }
+    # The folder cannot be replaced while Work Shortcuts or Keeper Fill is running from it,
+    # and a leftover checkout would keep the hotkeys. Stop both before the swap.
+    Stop-ShortcutHosts @(
+        (Join-Path $Repo "main.ahk"),
+        (Join-Path $Repo "keeper.ahk"),
+        (Join-Path $dest "main.ahk"),
+        (Join-Path $dest "keeper.ahk"),
+        "workshortcuts.keeper_win",
+        "workshortcuts.keeper_setup",
+        "gui\launch.py",
+        "gui/launch.py"
+    )
     if (Test-Path $dest) { Move-Item $dest $previous }
     try {
         Move-Item $staging $dest
@@ -78,6 +91,22 @@ function Install-Runtime {
     [IO.File]::WriteAllText((Join-Path $data "install.json"), $json + "`n", (New-Object Text.UTF8Encoding $false))
     Write-Host "Installed $dest at $($sha.Substring(0, 7)) ($branch)"
     return $dest
+}
+
+function Stop-ShortcutHosts([string[]]$needles) {
+    $procs = @(Get-CimInstance Win32_Process | Where-Object {
+        $cmd = $_.CommandLine
+        if (-not $cmd -or $_.ProcessId -eq $PID) { return $false }
+        foreach ($needle in $needles) {
+            if ($needle -and $cmd -like "*$needle*") { return $true }
+        }
+        return $false
+    })
+    foreach ($proc in $procs) {
+        Write-Host "Stopping $($proc.Name) ($($proc.ProcessId))"
+        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    if ($procs.Count -gt 0) { Start-Sleep -Seconds 1 }
 }
 
 function Save-AppShortcut($path, $script, [string]$extraArgs, [string]$description, [string]$icon) {
@@ -116,10 +145,6 @@ if (-not $py) {
     if (-not $py) { throw "Python installed, but the py launcher was not found. Run this again." }
 }
 Write-Host "Using $py"
-
-Step "Python packages (Keeper Fill and the hotstring editor)"
-& $py -3 -m pip install --user --upgrade -r (Join-Path $Repo "linux\requirements-windows.txt")
-if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)." }
 
 Step "Settings (config.ini)"
 $userConfig = Join-Path $env:LOCALAPPDATA "WorkShortcuts\config.ini"
@@ -167,6 +192,10 @@ $repoKeeper = Join-Path $Repo "keeper.ahk"
 $MainAhk = Join-Path $App "main.ahk"
 $KeeperAhk = Join-Path $App "keeper.ahk"
 $keeperIcon = Join-Path $App "linux\data\icons\keeper-fill.ico"
+
+Step "Python packages (Keeper Fill and the hotstring editor)"
+& $py -3 -m pip install --user --upgrade -r (Join-Path $App "linux\requirements-windows.txt")
+if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)." }
 
 Step "Start at login"
 $startup = [Environment]::GetFolderPath("Startup")

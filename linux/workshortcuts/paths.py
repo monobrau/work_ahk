@@ -47,11 +47,11 @@ def cache_dir() -> Path:
 def running_as_install() -> bool:
     """True when this process is the installed copy, not a git checkout."""
     root = REPO_ROOT.resolve()
-    return (
-        install_record_path().is_file()
-        and root == install_root()
-        and not (root / ".git").exists()
-    )
+    try:
+        installed = install_root().resolve()
+    except OSError:
+        return False
+    return install_record_path().is_file() and root == installed and not (root / ".git").exists()
 
 
 def config_path() -> Path:

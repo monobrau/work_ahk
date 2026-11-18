@@ -7,11 +7,14 @@
 
 ConfigFilePath() {
     ; The installed copy keeps settings beside install.json, so an update can replace the app folder.
+    ; A checkout keeps the config.ini next to the script. A script that is not a checkout, and has
+    ; no config of its own, uses the saved settings too.
     localApp := EnvGet("LOCALAPPDATA")
     if (localApp = "")
         return A_ScriptDir "\config.ini"
     root := RTrim(localApp, "\") "\WorkShortcuts"
-    if (FileExist(root "\install.json") && !FileExist(A_ScriptDir "\.git") && A_ScriptDir = root "\app")
+    installed := FileExist(root "\install.json") && !FileExist(A_ScriptDir "\.git")
+    if installed && (A_ScriptDir = root "\app" || !FileExist(A_ScriptDir "\config.ini"))
         return root "\config.ini"
     return A_ScriptDir "\config.ini"
 }

@@ -397,11 +397,11 @@ def _git_at(folder: Path, *args: str, timeout: int = 30, binary: bool = False) -
 
 def _running_as_install() -> bool:
     root = REPO_ROOT.resolve()
-    return (
-        app_paths.install_record_path().is_file()
-        and root == app_paths.install_root()
-        and not (root / ".git").exists()
-    )
+    try:
+        installed = app_paths.install_root().resolve()
+    except OSError:
+        return False
+    return app_paths.install_record_path().is_file() and root == installed and not (root / ".git").exists()
 
 
 def _read_install_record() -> dict[str, str]:

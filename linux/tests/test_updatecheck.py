@@ -629,6 +629,19 @@ def test_a_windows_install_swaps_after_the_running_apps_exit():
     assert not (installed / "old.txt").exists()
 
 
+def test_the_installed_copy_is_recognized_when_its_path_is_not_canonical(tmp_path, monkeypatch):
+    install = tmp_path / "WorkShortcuts" / "app"
+    install.mkdir(parents=True)
+    record = tmp_path / "WorkShortcuts" / "install.json"
+    record.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(app_paths, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "install_root", lambda: install / "linux" / "..")
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    assert app_paths.running_as_install() is True
+    (install / ".git").mkdir()
+    assert app_paths.running_as_install() is False
+
+
 def test_a_folder_with_no_checkout_and_no_config_uses_the_saved_settings(tmp_path, monkeypatch):
     user = tmp_path / "config"
     user.mkdir()
