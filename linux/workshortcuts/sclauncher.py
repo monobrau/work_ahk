@@ -1,8 +1,8 @@
 """Native SC Tool Launcher for Linux.
 
-The tool list stays in mytools ScToolLauncher.ahk. This reads that catalog and
-copies the same ScreenConnect ``#!ps`` bootstrap the Windows picker copies.
-Windows does not use this module; ScToolLauncher.ahk already owns the chord.
+The tool list is ScToolLauncher/ScToolLauncher.ahk in this repo. This reads
+that catalog and copies the same ScreenConnect ``#!ps`` bootstrap the Windows
+picker copies. Windows does not use this module; ScToolLauncher.ahk owns the chord.
 """
 
 from __future__ import annotations
@@ -94,10 +94,11 @@ class ToolChoice:
 
 
 def sc_tool_launcher_script(configured: str = "") -> Path | None:
-    """The ScToolLauncher script, from config or the mytools checkout next to this repo."""
+    """The ScToolLauncher script, from config, this repo, or an older mytools checkout."""
     from .paths import REPO_ROOT
 
     candidates = [Path(configured)] if configured else []
+    candidates.append(REPO_ROOT / "ScToolLauncher" / "ScToolLauncher.ahk")
     candidates.append(REPO_ROOT.parent / "mytools" / "ScToolLauncher" / "ScToolLauncher.ahk")
     candidates.append(Path.home() / "git" / "mytools" / "ScToolLauncher" / "ScToolLauncher.ahk")
     for path in candidates:

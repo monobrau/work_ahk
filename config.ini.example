@@ -17,9 +17,9 @@ licensing=licensing@example.com
 ; OneDrive paths - adjust for your system
 general_folder=H:\OneDrive - Your Company\General
 ahk_folder=H:\OneDrive - Your Company\Documents\AutoHotkey
-; Linux only. Ctrl+Alt+Shift+S reads this catalog and copies a Commands snippet.
-; Windows keeps using ScToolLauncher.ahk itself.
-; sc_tool_launcher=C:\Git\mytools\ScToolLauncher\ScToolLauncher.ahk
+; Optional override. The catalog is ScToolLauncher/ScToolLauncher.ahk in this repo.
+; Linux reads it for Ctrl+Alt+Shift+S. Windows runs that script itself.
+; sc_tool_launcher=
 
 [URLs]
 soc_dashboard=https://dashboard.skoutsecure.com

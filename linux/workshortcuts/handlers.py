@@ -422,7 +422,7 @@ class RuleHandler:
         if script is None:
             self.dialogs.message(
                 "SC Tool Launcher",
-                "ScToolLauncher.ahk was not found. Set [Paths] sc_tool_launcher in config.ini.",
+                "ScToolLauncher.ahk was not found in this repo. Set [Paths] sc_tool_launcher in config.ini.",
                 "warning",
             )
             return

@@ -64,3 +64,6 @@ NOTES.md
 
 # Live personal config (emails, OneDrive paths). Use config.ini.example.
 config.ini
+
+# Huntress account key and other launcher overrides. Use local-defaults.example.ini.
+ScToolLauncher/local-defaults.ini
