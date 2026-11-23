@@ -433,7 +433,7 @@ class RuleHandler:
         if omarchy_note_pending():
             self.dialogs.ack("SC Tool Launcher", OMARCHY_NOTE, "You're welcome")
             dismiss_omarchy_note()
-        choice = self.dialogs.pick_sc_tool(tools)
+        choice = self.dialogs.pick_sc_tool(tools, script)
         if choice is None:
             return
         try:

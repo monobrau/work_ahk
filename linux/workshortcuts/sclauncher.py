@@ -7,8 +7,10 @@ picker copies. Windows does not use this module; ScToolLauncher.ahk owns the cho
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import socket
 import subprocess
 import tkinter as tk
 from dataclasses import dataclass, field
@@ -802,6 +804,96 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, s
 _open_launcher: tk.Misc | None = None
 
 
+def launcher_minimize_addresses(clients: object, *, pid: int, title: str) -> set[str]:
+    """Addresses of this launcher that Omarchy has already sent to the dock."""
+    found: set[str] = set()
+    if not isinstance(clients, list):
+        return found
+    for client in clients:
+        if not isinstance(client, dict) or client.get("pid") != pid or client.get("title") != title:
+            continue
+        address = str(client.get("address") or "")
+        if address and _client_is_minimized(client):
+            found.add(address)
+    return found
+
+
+def launcher_minimize_requested(clients: object, *, pid: int, title: str, ignore: set[str]) -> bool:
+    """True when the title-bar minimize button just parked this launcher in the dock."""
+    if not isinstance(clients, list):
+        return False
+    for client in clients:
+        if not isinstance(client, dict) or client.get("pid") != pid or client.get("title") != title:
+            continue
+        address = str(client.get("address") or "")
+        if address and address not in ignore and _client_is_minimized(client):
+            return True
+    return False
+
+
+def _client_is_minimized(client: dict) -> bool:
+    tags = client.get("tags") or []
+    if any(str(tag).startswith("omarchy-minimized-from-") for tag in tags):
+        return True
+    workspace = client.get("workspace") or {}
+    return isinstance(workspace, dict) and workspace.get("name") == "special:minimized"
+
+
+def _hypr_clients() -> list:
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not signature:
+        return []
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    path = Path(runtime) / "hypr" / signature / ".socket.sock"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.4)
+            sock.connect(str(path))
+            sock.sendall(b"j/clients")
+            chunks = []
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        parsed = json.loads(b"".join(chunks).decode())
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def hide_when_minimized(win: tk.Misc) -> None:
+    """Omarchy's minimize button parks a window in the dock. Hide the launcher instead."""
+
+    def on_unmap(event: tk.Event) -> None:
+        if event.widget is not win:
+            return
+        try:
+            if win.winfo_exists() and win.state() == "iconic":
+                win.destroy()
+        except tk.TclError:
+            return
+
+    win.bind("<Unmap>", on_unmap, add="+")
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return
+    title = win.title()
+    ignore = launcher_minimize_addresses(_hypr_clients(), pid=os.getpid(), title=title)
+
+    def check() -> None:
+        try:
+            if not win.winfo_exists():
+                return
+            if launcher_minimize_requested(_hypr_clients(), pid=os.getpid(), title=title, ignore=ignore):
+                win.destroy()
+                return
+            win.after(200, check)
+        except tk.TclError:
+            return
+
+    win.after(200, check)
+
+
 def hide_open_launcher() -> bool:
     """Close the tool launcher if it is up. The same chord opens it and hides it."""
     win = _open_launcher
@@ -827,12 +919,32 @@ def hide_open_launcher() -> bool:
     return True
 
 
-def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthority: str | None) -> ToolChoice | None:
+def reload_catalog(tools: list[ScTool], path: Path) -> str | None:
+    """Replace tools with a fresh read of ScToolLauncher.ahk. An error leaves the list as it was."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return f"Could not reload {path.name}: {exc}"
+    fresh = parse_catalog(text)
+    if not fresh:
+        return f"No tools were found in {path.name}."
+    tools[:] = fresh
+    return None
+
+
+def pick_tool(
+    root: tk.Misc,
+    tools: list[ScTool],
+    display: str | None,
+    xauthority: str | None,
+    catalog: Path | None = None,
+) -> ToolChoice | None:
     """Searchable picker. Scan copies a no-change snippet. Apply copies the change snippet."""
     from .dialogs import _new_dialog, _place_on_active_monitor
 
     global _open_launcher
     win = _new_dialog(root, "SC Tool Launcher")
+    hide_when_minimized(win)
     win.withdraw()
     _open_launcher = win
     scheme = desktop_color_scheme()
@@ -904,6 +1016,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
     btn_scan = tk.Button(buttons, command=lambda: choose(True))
     btn_apply = tk.Button(buttons, command=lambda: choose(False))
     btn_cancel = tk.Button(buttons, text="Cancel", command=win.destroy)
+    btn_reload = tk.Button(buttons, command=lambda: reload_script())
 
     def show_button(button: tk.Button, label: str) -> None:
         button.config(
@@ -926,6 +1039,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
         btn_scan.pack_forget()
         btn_apply.pack_forget()
         btn_cancel.pack_forget()
+        btn_reload.pack_forget()
         if _event is not None or tool is None and tree.selection():
             tool = selected()
         if tool is None and query.get().strip() and not tree.get_children():
@@ -934,6 +1048,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
             summary.config(text=tool.summary if tool else "Expand a category and select a tool.")
         if tool is None:
             show_button(btn_cancel, "Cancel")
+            show_button(btn_reload, "Reload")
             return
         scan_label, apply_label = mode_labels(tool)
         if scan_label:
@@ -941,6 +1056,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
         if apply_label:
             show_button(btn_apply, apply_label)
         show_button(btn_cancel, "Cancel")
+        show_button(btn_reload, "Reload")
         _build_fields(tool, fields_box, field_vars, field_checks, field_texts, summary, win)
         for key, label in option_specs(tool):
             var = tk.BooleanVar(value=key == "SkipIfRunning")
@@ -965,7 +1081,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
             ).pack(anchor="w", fill="x")
         apply_color_scheme(win, scheme)
 
-    def refill(*_args: object) -> None:
+    def refill(*_args: object, paint: bool = True) -> None:
         tree.delete(*tree.get_children())
         filtering = bool(query.get().strip())
         grouped: dict[str, list[tuple[int, ScTool]]] = {}
@@ -999,7 +1115,56 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
             tree.selection_set(first_tool)
             tree.focus(first_tool)
             tree.see(first_tool)
+        if paint:
+            show_selection()
+
+    def select_named(name: str) -> None:
+        for index, tool in enumerate(tools):
+            item = f"tool:{index}"
+            if tool.name != name or not tree.exists(item):
+                continue
+            parent = tree.parent(item)
+            while parent:
+                tree.item(parent, open=True)
+                parent = tree.parent(parent)
+            tree.selection_set(item)
+            tree.focus(item)
+            tree.see(item)
+            return
+
+    def reload_script() -> None:
+        if catalog is None:
+            summary.config(text="This list has no script to reload.")
+            apply_color_scheme(win, scheme)
+            return
+        current = selected()
+        name = current.name if current is not None else ""
+        error = reload_catalog(tools, catalog)
+        if error:
+            summary.config(text=error)
+            apply_color_scheme(win, scheme)
+            return
+        refill(paint=False)
+        if name:
+            select_named(name)
         show_selection()
+
+    def lock_right_column() -> None:
+        right.pack_propagate(True)
+        tallest = 0
+        for tool in tools:
+            show_selection(tool=tool)
+            win.update_idletasks()
+            tallest = max(tallest, right.winfo_reqheight())
+        show_selection()
+        win.update_idletasks()
+        # Lock both axes. pack_propagate stops the children from sizing the frame,
+        # and a frame's default width is 0, which hid the whole column.
+        right.configure(
+            width=max(right.winfo_reqwidth(), 360),
+            height=max(tallest, right.winfo_reqheight()) + 8,
+        )
+        right.pack_propagate(False)
 
     refill()
     query.trace_add("write", refill)
@@ -1008,20 +1173,7 @@ def pick_tool(root: tk.Misc, tools: list[ScTool], display: str | None, xauthorit
     win.protocol("WM_DELETE_WINDOW", win.destroy)
     win.bind("<Escape>", lambda _event: win.destroy())
     tree.focus_set()
-    tallest = 0
-    for tool in tools:
-        show_selection(tool=tool)
-        win.update_idletasks()
-        tallest = max(tallest, right.winfo_reqheight())
-    show_selection()
-    win.update_idletasks()
-    # Lock both axes. pack_propagate stops the children from sizing the frame,
-    # and a frame's default width is 0, which hid the whole column.
-    right.configure(
-        width=max(right.winfo_reqwidth(), 360),
-        height=max(tallest, right.winfo_reqheight()) + 8,
-    )
-    right.pack_propagate(False)
+    lock_right_column()
     _place_on_active_monitor(win, display, xauthority)
     apply_color_scheme(win, scheme)
     win.deiconify()

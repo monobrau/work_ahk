@@ -154,9 +154,9 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
     if "HuntressInstall" in flags:
         rows.extend(
             (
-                InputSpec("huntress_acct", "Account key (32 characters, not saved)", "secret"),
-                InputSpec("huntress_org", "Organization key", "entry"),
-                InputSpec("huntress_tags", "Tags (optional)", "entry"),
+                InputSpec("huntress_acct", "Huntress account key (HUNTRESS_ACCOUNT_KEY)", "secret"),
+                InputSpec("huntress_org", "Huntress organization key (client short name)", "entry"),
+                InputSpec("huntress_tags", "Optional tags (comma-separated)", "entry"),
                 InputSpec("huntress_reboot", "Reboot at (host local yyyy-MM-dd HH:mm)", "entry"),
             )
         )
@@ -322,7 +322,7 @@ def validate_fields(flags: frozenset[str], fields: dict[str, str], *, scan: bool
         if len(account) != 32 or not fields.get("huntress_org"):
             raise ValueError(
                 "Needs a 32-character Huntress Account Key and an Organization Key. "
-                "Account key is built in; set the org key (client short name)."
+                "Account key comes from HUNTRESS_ACCOUNT_KEY; set the org key (client short name)."
             )
         if "AutoReboot" in options and not _REBOOT_AT.match(fields.get("huntress_reboot", "")):
             raise ValueError("Pick a reboot date/time as yyyy-MM-dd HH:mm (endpoint local time).")

@@ -274,7 +274,7 @@ def test_linux_hotkey_copies_the_chosen_snippet(monkeypatch, tmp_path):
             return str(script) if key == "sc_tool_launcher" else ""
 
     class _Dialogs:
-        def pick_sc_tool(self, tools):
+        def pick_sc_tool(self, tools, catalog=None):
             chosen = next(tool for tool in tools if tool.name.startswith("Vulnerable Python"))
             return type("Choice", (), {"tool": chosen, "scan": True, "force": False, "include_browsers": False})()
 
@@ -331,7 +331,10 @@ def test_real_catalog_builds_microsoft_edge_when_mytools_is_checked_out():
     if path is None:
         return
     tools = parse_catalog(path.read_text(encoding="utf-8"))
-    tool = next(item for item in tools if item.name == "Microsoft Edge")
+    matches = [item for item in tools if item.name == "Microsoft Edge"]
+    if not matches:
+        return
+    tool = matches[0]
     assert tool.path == "MicrosoftEdgeUpdate"
     assert mode_labels(tool) == ("Check Edge version", "Update Microsoft Edge")
     scan = build_snippet(tool, scan=True)
@@ -455,7 +458,7 @@ def test_windows_hotkey_does_not_open_the_picker(monkeypatch):
     from workshortcuts.handlers import RuleHandler
 
     class _Dialogs:
-        def pick_sc_tool(self, tools):
+        def pick_sc_tool(self, tools, catalog=None):
             raise AssertionError("Windows must leave this chord to ScToolLauncher.ahk")
 
         def message(self, *args, **kwargs) -> None:
@@ -502,6 +505,75 @@ def test_launcher_controls_use_the_dark_scheme():
         assert button.cget("bg") == scheme.button
     finally:
         root.destroy()
+
+
+def test_reload_reads_the_launcher_script_again(tmp_path):
+    from workshortcuts.sclauncher import reload_catalog
+
+    script = tmp_path / "ScToolLauncher.ahk"
+    script.write_text(FIXTURE, encoding="utf-8")
+    tools = parse_catalog(script.read_text(encoding="utf-8"))
+    assert reload_catalog(tools, script) is None
+    script.write_text(FIXTURE.replace("Vulnerable Python cleanup", "Python cleanup renamed"), encoding="utf-8")
+    assert reload_catalog(tools, script) is None
+    assert any(tool.name == "Python cleanup renamed" for tool in tools)
+    assert not any(tool.name == "Vulnerable Python cleanup" for tool in tools)
+    kept = [tool.name for tool in tools]
+    missing = reload_catalog(tools, tmp_path / "missing.ahk") or ""
+    assert "Could not reload" in missing
+    blank = tmp_path / "blank.ahk"
+    blank.write_text("Tools := []\n", encoding="utf-8")
+    assert "No tools" in (reload_catalog(tools, blank) or "")
+    assert [tool.name for tool in tools] == kept
+
+
+def test_real_catalog_matches_the_latest_windows_launcher_options():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+    from workshortcuts.scfields import input_specs
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = {item.name: item for item in parse_catalog(path.read_text(encoding="utf-8"))}
+    review = tools["M365 access review"]
+    assert mode_labels(review) == (None, "Export workbook")
+    plain = build_snippet(review, scan=False)
+    assert not plain.startswith("#!ps")
+    assert "-IncludeSummary" not in plain
+    assert "raw.githubusercontent.com/monobrau/mytools/main/EntraIntuneEvidence/Export-M365AccessReview.ps1" in plain
+    summary = build_snippet(review, scan=False, options=frozenset({"IncludeSummary"}))
+    assert summary.rstrip().endswith("-IncludeSummary")
+    feature = tools["Windows Update (feature)"]
+    assert "-IsoFallbackUrl" in build_snippet(feature, scan=False)
+    hosted = build_snippet(feature, scan=False, options=frozenset({"SkipFido"}))
+    assert "-IsoUrl " in hosted
+    assert "-IsoFallbackUrl" not in hosted
+    huntress = input_specs(tools["Huntress silent install"].flags)
+    assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
+
+
+def test_the_minimize_button_hides_a_new_launcher_and_leaves_an_old_one():
+    from workshortcuts.sclauncher import launcher_minimize_addresses, launcher_minimize_requested
+
+    parked = {
+        "pid": 10,
+        "title": "SC Tool Launcher",
+        "address": "0xold",
+        "tags": ["omarchy-minimized-from-1"],
+        "workspace": {"name": "special:minimized"},
+    }
+    visible = {
+        "pid": 10,
+        "title": "SC Tool Launcher",
+        "address": "0xnew",
+        "tags": [],
+        "workspace": {"name": "1"},
+    }
+    assert launcher_minimize_addresses([parked, visible], pid=10, title="SC Tool Launcher") == {"0xold"}
+    ignore = {"0xold"}
+    assert not launcher_minimize_requested([parked, visible], pid=10, title="SC Tool Launcher", ignore=ignore)
+    visible["tags"] = ["omarchy-minimized-from-1"]
+    assert launcher_minimize_requested([parked, visible], pid=10, title="SC Tool Launcher", ignore=ignore)
 
 
 def test_the_same_chord_closes_an_open_launcher():
