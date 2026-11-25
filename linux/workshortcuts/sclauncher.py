@@ -18,7 +18,7 @@ from tkinter import ttk
 from pathlib import Path
 
 DEFAULT_OWNER = "monobrau"
-DEFAULT_REPO = "mytools"
+DEFAULT_REPO = "work_ahk"
 DEFAULT_REF = "main"
 CATEGORY_ORDER = (
     "Updates",

@@ -7,7 +7,7 @@ IT support automation: email and ticket text expansion, one-key lookups, and Kee
 - **Hotstrings:** type a short trigger such as `:hi` or `:sa` and it expands into an email address, a greeting, a ticket response, or a form. Windows and Linux share one list that you edit in a web page.
 - **Lookup hotkeys:** open a SOC or ConnectWise ticket, look up an IP on AbuseIPDB or a CVE on NVD, and open your General and AutoHotkey folders, each with one key combination.
 - **Keeper Fill:** search your Keeper vault and type a login, password, or two-factor code into the focused window, including inside ScreenConnect. Values are typed as keystrokes and never copied to the clipboard or written to disk.
-- **SC Tool Launcher:** `Ctrl+Alt+Shift+S` copies a ScreenConnect command. On Windows that is `ScToolLauncher/ScToolLauncher.ahk` (start `ScToolLauncher.cmd`). On Linux, Work Shortcuts reads the same catalog.
+- **SC Tool Launcher:** `Ctrl+Alt+Shift+S` copies a ScreenConnect command. On Windows that is `ScToolLauncher/ScToolLauncher.ahk` (start `ScToolLauncher.cmd`). On Linux, Work Shortcuts reads the same catalog. The scripts those commands download are in this repo.
 - **Settings page:** a local web page for hotstrings, hotkeys, phrase banks, and `config.ini` (Linux also shows shortcut conflicts).
 - **Update check:** Keeper Fill looks for new versions of this repo in the background and can install them from its tray menu.
 

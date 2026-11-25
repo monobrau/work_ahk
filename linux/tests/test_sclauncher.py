@@ -132,7 +132,7 @@ def test_scan_snippet_is_a_screenconnect_commands_bootstrap():
     assert "PSVersionTable.PSVersion.Major -lt 5" in text
     assert "-bor 3072" in text
     assert "User-Agent','VulnSoftwareUpdate-bootstrap/1.4.9'" in text
-    assert "https://raw.githubusercontent.com/monobrau/mytools/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
+    assert "https://raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "-IncludeBrowsers" not in text
     assert "-Force" not in text
@@ -282,6 +282,7 @@ def test_linux_hotkey_copies_the_chosen_snippet(monkeypatch, tmp_path):
             messages.append(text)
 
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr("workshortcuts.handlers.omarchy_note_pending", lambda: False)
     monkeypatch.setattr("workshortcuts.clipboard.copy_text", copied.append)
     handler = RuleHandler(_Config(), None, None, _Dialogs(), None)  # type: ignore[arg-type]
     handler._hk_open_sc_tool_launcher()
@@ -301,7 +302,7 @@ def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
     assert len(tools) > 20
     tool = next(item for item in tools if item.name.startswith("Vulnerable software"))
     text = build_snippet(tool, scan=True)
-    assert "raw.githubusercontent.com/monobrau/mytools/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
+    assert "raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "Help" not in [item.name for item in tools]
 
@@ -317,7 +318,7 @@ def test_real_catalog_builds_mmio_stale_data_when_mytools_is_checked_out():
     assert tool.path == "MmioStaleData"
     assert mode_labels(tool) == ("Check MMIO mitigation", "Set MMIO registry keys")
     scan = build_snippet(tool, scan=True)
-    assert "raw.githubusercontent.com/monobrau/mytools/main/MmioStaleData/Enable-MmioStaleDataMitigation.ps1" in scan
+    assert "raw.githubusercontent.com/monobrau/work_ahk/main/MmioStaleData/Enable-MmioStaleDataMitigation.ps1" in scan
     assert scan.rstrip().endswith("-CheckOnly -Exit")
     apply = build_snippet(tool, scan=False)
     assert apply.rstrip().endswith("-Remediate -Exit")
@@ -338,7 +339,7 @@ def test_real_catalog_builds_microsoft_edge_when_mytools_is_checked_out():
     assert tool.path == "MicrosoftEdgeUpdate"
     assert mode_labels(tool) == ("Check Edge version", "Update Microsoft Edge")
     scan = build_snippet(tool, scan=True)
-    assert "raw.githubusercontent.com/monobrau/mytools/main/MicrosoftEdgeUpdate/Update-MicrosoftEdge.ps1" in scan
+    assert "raw.githubusercontent.com/monobrau/work_ahk/main/MicrosoftEdgeUpdate/Update-MicrosoftEdge.ps1" in scan
     assert "#timeout=180000" in scan
     assert scan.rstrip().endswith("-CheckOnly -Exit")
     apply = build_snippet(tool, scan=False)
@@ -540,7 +541,7 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     plain = build_snippet(review, scan=False)
     assert not plain.startswith("#!ps")
     assert "-IncludeSummary" not in plain
-    assert "raw.githubusercontent.com/monobrau/mytools/main/EntraIntuneEvidence/Export-M365AccessReview.ps1" in plain
+    assert "raw.githubusercontent.com/monobrau/work_ahk/main/EntraIntuneEvidence/Export-M365AccessReview.ps1" in plain
     summary = build_snippet(review, scan=False, options=frozenset({"IncludeSummary"}))
     assert summary.rstrip().endswith("-IncludeSummary")
     feature = tools["Windows Update (feature)"]

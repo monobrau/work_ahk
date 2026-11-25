@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LabTech_Expansion
+	Version="100.332"
+	Name="LabTech Script Expansion"
+	Type="PackedScript">
+	<PackedScript>
+		<NewDataSet>
+			<Table>
+				<ScriptId>880001</ScriptId>
+				<FolderId>880000</FolderId>
+				<ScriptName>Turn Fast Startup off</ScriptName>
+				<ScriptNotes>Sets HiberbootEnabled to 0. Does not turn hibernate off and does not remove the hibernation file. Takes effect on the next shutdown. A domain policy can turn Fast Startup back on.</ScriptNotes>
+				<Permission>0</Permission>
+				<EditPermission>0</EditPermission>
+				<ComputerScript>1</ComputerScript>
+				<LocationScript>0</LocationScript>
+				<MaintenanceScript>0</MaintenanceScript>
+				<FunctionScript>0</FunctionScript>
+				<LicenseData>H4sIAAAAAAAACrPxyUxOzStOdUksSbTj5bLRR+UDALLb4wAfAAAA</LicenseData>
+				<ScriptData>H4sIAAAAAAAACsVWUU/jOBB+j5T/MBIVaqVNaGF5uKVUy5WyWy3QilSLVsCDSSatRWpn7cmWiuO/n+w4JS1wAl4uL7FnJt/MfP5iuxvFiud0zIj1fA+gW84jwlxbA0D3KCYuRW+3u+NGzn5SCDsfJr3dvf3uTm3uIsZMsXmnt9fdcaO6fbe3dYG/C65QQ/ATleZSwH7Y8b3tjA62fC+Mfp2PxtEwKr+aFErACdMEETFFRQ4yTUPf873weBD1L4bjyXB0XsZGSBq+81tUt1LSQLDbDBMgCW3QEmiGIPCeQM8KSuRCANfAIC2ybGUKS6BjiRqEJCCTfWYQBSM0qYGJBJLKr3Au/6CFrqJMPynP0EEdQSLnjAvIZcbjJcRMlKhrPd2y+A6kSe86YXOEeMbEFIFpiOKJlNkpK0Q8Q/UJxnJhXq9xYxD6UgiM6ZJrhKOC5NzUrwqhgWZc2wohVXK+cgYWtBSCDu/nWUny+Oji6GwwGVxAf4bx3UhkyzLBBeZSkW09LpRCQfCHZQWGcCwtNwvFqaRG4ZRrUsvQ97a2p3Tge1f9eZIh/c1FwsW02brxvdyoo1liX+kFp3h206jlbJlyIqQgIsVjOpMJPgloN2z7XmOglFSlWscKU1QoYoRD2Ga51AcRybwcGaTGD1yuXN9/nJ59uY5+RZPB2XW/7KYvBSmZRUjXbngdobbZzphgU1TXlrEnyNT9CfANKTDL4lZlYkT3UHbWsBzBITRN0JBwPlYyR0VLCE45oWLZmNEMbHnBuZHBM0EHtT4h4hkKypamRi4KbIWb8WVinkKzIYzWA/ztymhVVZlHoZWlI2QD4wvMudZcTKG5qbdWRYABeXxKdsUF3bh2Tcr2e7K135bHoTRfg3loP24CCYcDQQq1Elu+92jW0NK0Ut2q5Euj5WBUUF5QuXQb69t6Ia5Wld09FuxpU8HE/qv1nvCeE7RrdQQmuDlBTYHVxDOBtFb1nePCigmCmnpOpIoR/oFRQcF5kWUWuor8gOyqTybLHOH4UqoEgp92fdsvJfO9htkCCAUcllR/XPMvqbqhybB6WEq7SlVJzbEv09St9yNgpnHl0MSzDKSovL63vsZvl9RD57GmqaqQT1DW19oALiMn7A41YJpiTCDF87MphDfp5gXo9x04FdA6hwJLDq0kO4acSpzuTN9dO9P3es68t2b+3Os4++c1+34vNxunQl1k5CL2q4hIKuq1uzv27WzV3mbwVmPnG+lTPuf2k2roPEORoCB7IBtvfWrvPDubl56P3oL++o9L0Ndaq19fuRC9j9NXKH2Rx87/wGM1d5fLfwG14wZPawoAAA==</ScriptData>
+				<ScriptVersion>1</ScriptVersion>
+				<ScriptGuid>3e91b7c4-8a26-4d55-b1f0-7c4a9e2d18b6</ScriptGuid>
+				<ScriptFlags>0</ScriptFlags>
+				<Parameters></Parameters>
+			</Table>
+		</NewDataSet>
+		<ScriptFolder>
+			<NewDataSet>
+				<Table>
+					<FolderID>880000</FolderID>
+					<ParentID>0</ParentID>
+					<Name>Power</Name>
+					<GUID>6f2c8a14-1d47-4b8e-9c03-5a7e2b91d6c0</GUID>
+				</Table>
+			</NewDataSet>
+		</ScriptFolder>
+	</PackedScript>
+	<PackedScript>
+		<NewDataSet>
+			<Table>
+				<ScriptId>880002</ScriptId>
+				<FolderId>880000</FolderId>
+				<ScriptName>No sleep or hibernate while plugged in</ScriptName>
+				<ScriptNotes>Active plan only. Sets plugged-in sleep and hibernate idle to Never. Battery, display timeout, lid, and power buttons stay as they are. Does not turn hibernate off. A domain power policy can put the timeouts back.</ScriptNotes>
+				<Permission>0</Permission>
+				<EditPermission>0</EditPermission>
+				<ComputerScript>1</ComputerScript>
+				<LocationScript>0</LocationScript>
+				<MaintenanceScript>0</MaintenanceScript>
+				<FunctionScript>0</FunctionScript>
+				<LicenseData>H4sIAAAAAAAACrPxyUxOzStOdUksSbTj5bLRR+UDALLb4wAfAAAA</LicenseData>
+				<ScriptData>H4sIAAAAAAAACsVXbW8aRxD+jsR/GCnIgpY7A44rBdvIGF8aJBsoR5JGrhWt7wbY5m73srtnG7n+79W+HBw2buN+qb+wOzszz8yzs3Pj4zASNFPnRJFetQJwbPehwkwaAcBxP1KUs17neN+tnPx9zsx+GPc6B4fH+6W905gQQdJ27+B4363K8k7vzRS/51SgBO8TCkk5g0O/Xa3sJeroTbXih19G40k4DK1ViAqyJF8sMPYoA5kgZkBYDEt6g4IRhUDjBEFxGOEtCr9aqVb88yAcTIeT2XA8sm7GDNQSgUSK3iJk/A4FZAlhwFmyaoJEJUEqwuKbladoijxXHok0kLVfo5VPFYeWD2dEKRSrJsRUZglZgdNoQkLjponV4FlHN7lSnEkgAoFxBQJJbHT0JloStsDYh3OO0khiKslNgqVsZZ5lXCjrTRvGha7AlN+iybNQ1+TOaYKGFW3Q16kqyhaglkQBtZbUsmMIoRIEagS0cSU4V0ASzrQT6yLmKaGsYJEnNFpBRBhkuTJ+HAESbkj0bQ0dkhRdhkAkhNGM8+SC5CxaomjCRHtrwoi7O+ailPTdkiZY1AFQ5kIZcMYwUp+pROjniqdaV+RMglpSaTKHueDp+tAzKLbapX+fJrZcJv1p/zKYBVMYLDH6NmbJygJMDRNbpZMQpu+ndF9AlV+tvNlbqKNq5WqQxgmqM8piyhb1xnW1kum6r1uHV/KOqmh5XSsBNXQMISovVIJG6pLHuHkaHb9VrdQCIbiw73AicI4CWYRwAnsk4/JowJmiLEe7095qE0KFhBM4dbinDzCwwRZGz6vdyo/gtxzFaq0Xzvqj87Mvw/OLoFC4IDeYbBT0ddklPDZfgtv1gHYDfhieBdNRfxa8DPmhcFbAOhLnrhfBZ0EVev1oGCcYKl0VDzawmoyWmOqw6qZ8o/kC9heo7O3awwZ4f3LKHJb7sebW7zhXutSdL3sy5wJJtIR6LSNU6Bdl76BRIBt0Qe7gBDbI3yEcfAgug6+Dj9NpMJpB+PHsa3gRBBMwfnxLTUfX1h5Js6M2/AXj3JYKW5Q8p0RFSziBK4ELvL/udi+1oK4Rm0WZ5EIgU9Af2Meme6tpBUMW4333D/lT675+1fLeEW/e995f/9ywdo0NDJ1D3dOVb/H8MI8ilNtJPuOpbt08tB6BM+gPupueQ6V5UI5pb+6yNrddgtV/kSvyjfSxnD5luUJd8VcDzm5RqOtud8aHTB106i7YXwXPM3nVvvY/kSTHJrR/eZLa2o2H36H12qzM9+ffUikFjYnEV0I8tB8hpbv5aq5ZeMJcTZp+1w0VTZIZTTGGE6gpsYPLx2rl0fSPnSZzkkjUx5syWLexNVk/9hBQiK2H4DqpTce1jtYP1L25tYt+OAt+H84G4/MAPIavvTq4I7L8/TU8v8QxCuHPBE3rjcaL9D1rPwVpO/jaisyCjriLRD6fLp5OFeuB4g7LE8WcCyDOi1/uYHhPFbS24tzCfh1eaTgoQHb4fO3EULgyjD2rxAY82Czamu8iHzdsdraGzYOeEx9sid/22k7+dkt+2DMBCpR5opzGYaERcqF6reN98+tkxYdX+1uv3dlYXtCUGpNi6U50u2XKDGf6tLw1w/j+02n8v47n7/5hOj8tpXr6wqT+Ok5foHQnj+3/gcdi7/7r+Rtt/ECmBA0AAA==</ScriptData>
+				<ScriptVersion>1</ScriptVersion>
+				<ScriptGuid>9a4d2e71-5c38-4f16-8b90-1d6e3a7c5f24</ScriptGuid>
+				<ScriptFlags>0</ScriptFlags>
+				<Parameters></Parameters>
+			</Table>
+		</NewDataSet>
+		<ScriptFolder>
+			<NewDataSet>
+				<Table>
+					<FolderID>880000</FolderID>
+					<ParentID>0</ParentID>
+					<Name>Power</Name>
+					<GUID>6f2c8a14-1d47-4b8e-9c03-5a7e2b91d6c0</GUID>
+				</Table>
+			</NewDataSet>
+		</ScriptFolder>
+	</PackedScript>
+</LabTech_Expansion>
