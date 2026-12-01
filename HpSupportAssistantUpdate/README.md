@@ -6,7 +6,7 @@ ScreenConnect tool for HP Support Assistant remediation.
 
 | OS | Default action (no switches) |
 | --- | --- |
-| **Windows 11** | **Update** to a patched SoftPaq (≥ 9.47). Looks up `HP.SupportAssistant` in winget-pkgs, then a pinned 9.55.10.0 SoftPaq if GitHub cannot be read. Does not install the old Windows 10 SoftPaq. |
+| **Windows 11** | **Update** to the current winget package, which must be at least 9.55.10.0 (HPSBGN04141). If GitHub cannot be read, the fallback SoftPaq is 9.55.10.0. Does not install the old Windows 10 SoftPaq. |
 | **Windows 10** | **Uninstall** HPSA + Support Solutions Framework |
 
 Optional flags: `-CheckOnly`, `-Uninstall` (also on Win11), `-Update` (refused on Win10).

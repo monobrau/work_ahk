@@ -108,37 +108,37 @@ function Get-VcCatalog {
             Year = 2005
             Name = 'Visual C++ 2005'
             Kb = 'KB2538242'
-            Target = '8.0.50727.6195'
+            Target = '8.0.61000'
             Pattern = 'Microsoft Visual C\+\+ 2005.*Redistributable'
             SilentArgs = @('/Q')
             DownloadPage = 'https://www.microsoft.com/download/details.aspx?id=26347'
             ConfirmationPage = 'https://www.microsoft.com/download/confirmation.aspx?id=26347'
             FileName = @{ x86 = 'vcredist_x86.exe'; x64 = 'vcredist_x64.exe' }
             Url = @{
-                x86 = $null
-                x64 = $null
+                x86 = 'https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE'
+                x64 = 'https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x64.EXE'
             }
         }
         [pscustomobject]@{
             Year = 2008
             Name = 'Visual C++ 2008'
             Kb = 'KB2538243'
-            Target = '9.0.30729.5677'
+            Target = '9.0.30729.6161'
             Pattern = 'Microsoft Visual C\+\+ 2008.*Redistributable'
             SilentArgs = @('/quiet', '/norestart')
             DownloadPage = 'https://www.microsoft.com/download/details.aspx?id=26368'
             ConfirmationPage = $null
             FileName = $null
             Url = @{
-                x86 = 'https://download.windowsupdate.com/msdownload/update/software/secu/2011/05/vcredist_x86_470640aa4bb7db8e69196b5edb0010933569e98d.exe'
-                x64 = 'https://download.windowsupdate.com/msdownload/update/software/secu/2011/05/vcredist_x64_a7c83077b8a28d409e36316d2d7321fa0ccdb7e8.exe'
+                x86 = 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe'
+                x64 = 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe'
             }
         }
         [pscustomobject]@{
             Year = 2010
             Name = 'Visual C++ 2010'
             Kb = 'KB2565063'
-            Target = '10.0.40219'
+            Target = '10.0.40219.325'
             Pattern = 'Microsoft Visual C\+\+ 2010.*Redistributable'
             SilentArgs = @('/quiet', '/norestart')
             DownloadPage = 'https://www.microsoft.com/download/details.aspx?id=26999'
@@ -167,16 +167,16 @@ function Get-VcCatalog {
         [pscustomobject]@{
             Year = 2013
             Name = 'Visual C++ 2013'
-            Kb = 'Latest'
-            Target = '12.0.40649.5'
+            Kb = 'KB4032938'
+            Target = '12.0.40664.0'
             Pattern = 'Microsoft Visual C\+\+ 2013.*Redistributable'
             SilentArgs = @('/install', '/quiet', '/norestart')
-            DownloadPage = 'https://www.microsoft.com/download/details.aspx?id=40784'
+            DownloadPage = 'https://support.microsoft.com/en-us/help/4032938/update-for-visual-c-2013-redistributable-package'
             ConfirmationPage = $null
             FileName = $null
             Url = @{
-                x86 = 'https://download.microsoft.com/download/c/c/2/cc2df5f8-4454-44b4-802d-5ea68d086676/vcredist_x86.exe'
-                x64 = 'https://download.microsoft.com/download/c/c/2/cc2df5f8-4454-44b4-802d-5ea68d086676/vcredist_x64.exe'
+                x86 = 'https://download.visualstudio.microsoft.com/download/pr/10912113/5da66ddebb0ad32ebd4b922fd82e8e25/vcredist_x86.exe'
+                x64 = 'https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe'
             }
         }
     )

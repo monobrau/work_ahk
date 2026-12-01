@@ -6,8 +6,9 @@
 .DESCRIPTION
     Finds Python Software Foundation installs in the uninstall registry and
     the Microsoft Store. End-of-life branches (3.10 and older, including
-    Python 2) and supported branches older than the security floor are
-    removed only with -Remove. The Python Launcher and component entries
+    Python 2) and supported branches older than the newest python.org
+    release are removed only with -Remove. If python.org cannot be read,
+    the fallback floors from 2026-10-25 are used. The Python Launcher and component entries
     (pip, Tcl/Tk, documentation) are left for the product uninstaller.
     Anaconda, Miniconda, and copies bundled inside other programs are not
     touched. Does not install a replacement.
@@ -30,10 +31,8 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-# Security floors published 2026-10-25.
-# 3.11.18, 3.12.16, and 3.13.18 are source-only. 3.14.10 and 3.15.2 have Windows installers.
+# Fallback when python.org cannot be read. Published 2026-10-25.
 # https://devguide.python.org/versions/
-# https://blog.python.org/2026/10/python-3152-31410-31318-31216-31118/
 $script:SecureFloor = @{
     '3.11' = [version]'3.11.18'
     '3.12' = [version]'3.12.16'
@@ -41,7 +40,44 @@ $script:SecureFloor = @{
     '3.14' = [version]'3.14.10'
     '3.15' = [version]'3.15.2'
 }
-$script:FloorDate = '2026-10-25'
+$script:FloorDate = 'fallback 2026-10-25'
+
+function Update-PythonSecurityFloors {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+    }
+    catch { }
+    try {
+        $wc = New-Object Net.WebClient
+        $wc.Headers.Add('User-Agent', 'PythonCleanup')
+        $raw = $wc.DownloadString('https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false')
+        $parsed = @($raw | ConvertFrom-Json)
+        # Windows PowerShell 5.1 can leave the JSON array as one nested array.
+        if ($parsed.Count -eq 1 -and $parsed[0] -is [System.Array]) { $parsed = $parsed[0] }
+        $releases = $parsed
+    }
+    catch {
+        Write-PyLine ("python.org release list was not read. Using floors from {0}." -f $script:FloorDate)
+        return
+    }
+    $best = @{}
+    foreach ($rel in $releases) {
+        $name = [string]$rel.name
+        if ($name -notmatch '^Python (\d+)\.(\d+)\.(\d+)$') { continue }
+        $ver = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+        if ($ver.Major -ne 3 -or $ver.Minor -le 10) { continue }
+        $branch = '{0}.{1}' -f $ver.Major, $ver.Minor
+        if (-not $best.ContainsKey($branch) -or $ver -gt $best[$branch]) {
+            $best[$branch] = $ver
+        }
+    }
+    if ($best.Count -eq 0) {
+        Write-PyLine ("python.org release list had no supported branches. Using floors from {0}." -f $script:FloorDate)
+        return
+    }
+    $script:SecureFloor = $best
+    $script:FloorDate = 'python.org'
+}
 
 function Write-PyLine {
     param([string]$Message)
@@ -301,7 +337,11 @@ function Test-UninstallSucceeded {
 
 $doRemove = $Remove.IsPresent -and -not $CheckOnly.IsPresent
 $mode = if ($doRemove) { 'remove' } else { 'dry-run' }
-Write-PyLine ('Python cleanup ({0}). Security floors dated {1}.' -f $mode, $script:FloorDate)
+Update-PythonSecurityFloors
+$floorText = @(
+    $script:SecureFloor.GetEnumerator() | Sort-Object Name | ForEach-Object { '{0}={1}' -f $_.Key, $_.Value }
+) -join ', '
+Write-PyLine ('Python cleanup ({0}). Security floors ({1}): {2}' -f $mode, $script:FloorDate, $floorText)
 if ($doRemove -and -not (Test-IsAdmin)) {
     Write-PyLine 'WARN: not elevated. Machine-wide installs may fail to uninstall.'
 }

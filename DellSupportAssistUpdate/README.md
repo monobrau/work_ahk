@@ -2,7 +2,7 @@
 
 Updates **Dell SupportAssist** when it is already installed. Does not install it on a PC that does not have it. Does not change OS Recovery, Remediation, or TechHub.
 
-The installer is Dell's current bootstrapper (`SupportAssistInstaller.exe /S`) from `downloads.dell.com`. The built-in target is **5.2.0.1519** (August 2026). Override with `-LatestVersion`.
+The installer is Dell's current bootstrapper (`SupportAssistInstaller.exe /S`) from `downloads.dell.com`. The script reads that file's version and treats it as the target, so a newer SupportAssist is picked up when Dell replaces the file. `-LatestVersion` overrides that read.
 
 | Switch | Action |
 | --- | --- |

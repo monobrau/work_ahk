@@ -10,19 +10,20 @@
 
     The installer is Dell's current bootstrapper:
     https://downloads.dell.com/serviceability/catalog/SupportAssistInstaller.exe
-    Silent switch: /S
+    Silent switch: /S. The file version of that download is the SupportAssist
+    version Dell is shipping, so the target moves when Dell replaces the file.
 
-    -CheckOnly compares the installed version to -LatestVersion when that is
-    set, otherwise to the built-in target (SupportAssist 5.2.0.1519, August 2026).
-    Default action updates when the installed copy is older. -Force runs the
-    installer even when the installed version is already at the target.
+    -CheckOnly downloads the bootstrapper and compares the installed version
+    to that file version. Pass -LatestVersion to compare against a chosen
+    version instead. Default action updates when the installed copy is older.
+    -Force runs the installer even when the installed version is already current.
 #>
 [CmdletBinding()]
 param(
     [switch]$CheckOnly,
     [switch]$Force,
     [string]$InstallerUrl = 'https://downloads.dell.com/serviceability/catalog/SupportAssistInstaller.exe',
-    [string]$LatestVersion = '5.2.0.1519',
+    [string]$LatestVersion,
     [string]$WorkingDirectory = (Join-Path $env:ProgramData 'DellSupportAssistUpdate'),
     [switch]$NoExit,
     [switch]$Exit
@@ -107,7 +108,7 @@ function Complete-Dsa {
     Write-DsaLog ("Done. ResultCode={0} (PowerShell host kept open)." -f $Code)
 }
 
-function Install-DellSupportAssist {
+function Save-DellSupportAssistInstaller {
     param([string]$Url, [string]$WorkDir)
     if (-not (Test-Path -LiteralPath $WorkDir)) {
         New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
@@ -117,20 +118,33 @@ function Install-DellSupportAssist {
     $wc = New-Object System.Net.WebClient
     $wc.Headers.Add('User-Agent', "DellSupportAssistUpdate/$ScriptVersion")
     $wc.DownloadFile($Url, $dest)
-    if (-not (Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).Length -lt 100000) {
+    $item = Get-Item -LiteralPath $dest -ErrorAction SilentlyContinue
+    if (-not $item -or $item.Length -lt 100000) {
         throw "Installer download looks empty: $dest"
     }
-    Write-DsaLog ("Running silent installer: {0} /S" -f $dest)
-    $p = Start-Process -FilePath $dest -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+    return $dest
+}
+
+function Get-DellSupportAssistPackageVersion {
+    param([string]$Path)
+    $info = (Get-Item -LiteralPath $Path).VersionInfo
+    $text = [string]$info.ProductVersion
+    if ([string]::IsNullOrWhiteSpace($text)) { $text = [string]$info.FileVersion }
+    return $text.Trim()
+}
+
+function Install-DellSupportAssist {
+    param([string]$Path)
+    Write-DsaLog ("Running silent installer: {0} /S" -f $Path)
+    $p = Start-Process -FilePath $Path -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
     $code = 0
     if ($p -and $null -ne $p.ExitCode) { $code = [int]$p.ExitCode }
     Write-DsaLog ("Installer exit code: {0}" -f $code)
     return $code
 }
 
-$target = ConvertTo-DsaVersion $LatestVersion
 Write-DsaLog ("DellSupportAssistUpdate {0}" -f $ScriptVersion)
-Write-DsaLog ("Target version: {0} | CheckOnly={1} Force={2} Elevated={3}" -f $LatestVersion, $CheckOnly.IsPresent, $Force.IsPresent, (Test-DsaElevated))
+Write-DsaLog ("CheckOnly={0} Force={1} Elevated={2}" -f $CheckOnly.IsPresent, $Force.IsPresent, (Test-DsaElevated))
 
 $installed = @(Get-InstalledDellSupportAssist)
 if ($installed.Count -eq 0) {
@@ -142,6 +156,26 @@ if ($installed.Count -eq 0) {
 foreach ($app in $installed) {
     Write-DsaLog ("Installed: {0} {1}" -f $app.DisplayName, $app.DisplayVersion)
 }
+
+$installerPath = $null
+if ([string]::IsNullOrWhiteSpace($LatestVersion)) {
+    try {
+        $installerPath = Save-DellSupportAssistInstaller -Url $InstallerUrl -WorkDir $WorkingDirectory
+        $LatestVersion = Get-DellSupportAssistPackageVersion -Path $installerPath
+    }
+    catch {
+        Write-DsaLog ("Could not read the current SupportAssist installer. {0}" -f $_.Exception.Message) 'ERROR'
+        Complete-Dsa -Code 1
+        return
+    }
+}
+$target = ConvertTo-DsaVersion $LatestVersion
+if (-not $target) {
+    Write-DsaLog ("SupportAssist target '{0}' is not a version." -f $LatestVersion) 'ERROR'
+    Complete-Dsa -Code 1
+    return
+}
+Write-DsaLog ("Target version: {0}" -f $LatestVersion)
 
 $current = $installed | Sort-Object { $_.Version } -Descending | Select-Object -First 1
 $behind = $true
@@ -171,7 +205,17 @@ if (-not (Test-DsaElevated)) {
     return
 }
 
-$installCode = Install-DellSupportAssist -Url $InstallerUrl -WorkDir $WorkingDirectory
+if (-not $installerPath) {
+    try {
+        $installerPath = Save-DellSupportAssistInstaller -Url $InstallerUrl -WorkDir $WorkingDirectory
+    }
+    catch {
+        Write-DsaLog ("Could not download the SupportAssist installer. {0}" -f $_.Exception.Message) 'ERROR'
+        Complete-Dsa -Code 1
+        return
+    }
+}
+$installCode = Install-DellSupportAssist -Path $installerPath
 $after = @(Get-InstalledDellSupportAssist)
 foreach ($app in $after) {
     Write-DsaLog ("After install: {0} {1}" -f $app.DisplayName, $app.DisplayVersion)

@@ -304,22 +304,22 @@ function Get-VulnCatalog {
         [pscustomobject]@{
             Id = 'Python311'; Name = 'Python 3.11'; Method = 'Winget'; WingetId = 'Python.Python.3.11'
             Match = @('Python 3\.11(\.| |$)')
-            Notes = 'Stays on 3.11. Winget latest Windows build checked 2026-10-26: 3.11.9. Later 3.11 releases are source-only.'
+            Notes = 'Stays on 3.11. Winget installs the newest Windows build of 3.11. Later source-only releases are not installed. Does not jump to 3.12.'
         }
         [pscustomobject]@{
             Id = 'Python312'; Name = 'Python 3.12'; Method = 'Winget'; WingetId = 'Python.Python.3.12'
             Match = @('Python 3\.12(\.| |$)')
-            Notes = 'Stays on 3.12. Winget latest Windows build checked 2026-10-26: 3.12.10. Does not jump to 3.13.'
+            Notes = 'Stays on 3.12. Winget installs the newest Windows build of 3.12. Later source-only releases are not installed. Does not jump to 3.13.'
         }
         [pscustomobject]@{
             Id = 'Python313'; Name = 'Python 3.13'; Method = 'Winget'; WingetId = 'Python.Python.3.13'
             Match = @('Python 3\.13(\.| |$)')
-            Notes = 'Stays on 3.13. Winget latest Windows build checked 2026-10-26: 3.13.15. Does not jump to 3.14.'
+            Notes = 'Stays on 3.13. Winget installs the newest Windows build of 3.13. Later source-only releases are not installed. Does not jump to 3.14.'
         }
         [pscustomobject]@{
             Id = 'Python314'; Name = 'Python 3.14'; Method = 'Winget'; WingetId = 'Python.Python.3.14'
             Match = @('Python 3\.14(\.| |$)')
-            Notes = 'Stays on 3.14. Winget latest Windows build checked 2026-10-26: 3.14.7. Does not install 3.15.'
+            Notes = 'Stays on 3.14. Winget installs the newest Windows build of 3.14. Does not install 3.15.'
         }
         # Browsers — opt-in only (-IncludeBrowsers or explicit -Product); may close sessions
         [pscustomobject]@{

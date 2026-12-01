@@ -7,15 +7,11 @@ Uninstalls vulnerable CPython on Windows. A newer Python on the same PC does not
 | Install | Result |
 | --- | --- |
 | Python 2.x, and 3.0 through 3.10 | End of life. Removed |
-| 3.11 older than 3.11.18 | Removed |
-| 3.12 older than 3.12.16 | Removed |
-| 3.13 older than 3.13.18 | Removed |
-| 3.14 older than 3.14.10 | Removed |
-| 3.15 older than 3.15.2 | Removed |
+| 3.11 and newer, older than the newest python.org release of that branch | Removed |
 | Current build of a supported branch | Kept |
 | Python Launcher, Anaconda, Miniconda, Python inside another app | Kept |
 
-Floors are the python.org releases from 2026-10-26. A newer branch that this script does not list is kept.
+Each run reads the published release list from python.org. If that list cannot be read, the fallback floors are 3.11.18, 3.12.16, 3.13.18, 3.14.10, and 3.15.2 (2026-10-25). A newer branch with no floor is kept.
 
 Apply does not install a replacement. If 3.13.1 is the only Python on the PC, it is uninstalled. Nothing is rebooted.
 

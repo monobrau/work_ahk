@@ -44,10 +44,10 @@ Built for endpoints that may **not** have RMM patch management or Intune — Scr
 | AWS CLI | `AwsCli` | winget `Amazon.AWSCLI` |
 | Sysinternals Suite | `SysinternalsSuite` | winget `Microsoft.Sysinternals.Suite` |
 | UltraVNC | `UltraVNC` | winget `uvncbvba.UltraVNC` |
-| Python 3.11 | `Python311` | winget `Python.Python.3.11` (stays on 3.11; Windows build 3.11.9) |
-| Python 3.12 | `Python312` | winget `Python.Python.3.12` (stays on 3.12; Windows build 3.12.10) |
-| Python 3.13 | `Python313` | winget `Python.Python.3.13` (stays on 3.13; Windows build 3.13.15) |
-| Python 3.14 | `Python314` | winget `Python.Python.3.14` (stays on 3.14; Windows build 3.14.7) |
+| Python 3.11 | `Python311` | winget `Python.Python.3.11` (stays on 3.11; newest Windows build) |
+| Python 3.12 | `Python312` | winget `Python.Python.3.12` (stays on 3.12; newest Windows build) |
+| Python 3.13 | `Python313` | winget `Python.Python.3.13` (stays on 3.13; newest Windows build) |
+| Python 3.14 | `Python314` | winget `Python.Python.3.14` (stays on 3.14; newest Windows build) |
 | Google Chrome | `Chrome` | **Opt-in** — `-IncludeBrowsers` or `-Product Chrome` (may close sessions) |
 | Microsoft Edge | `Edge` | **Opt-in** — `-IncludeBrowsers` or `-Product Edge` (may close sessions) |
 | Mozilla Firefox | `Firefox` | **Opt-in** — `-IncludeBrowsers` or `-Product Firefox` (may close sessions). If winget is missing, the Mozilla full installer is used |

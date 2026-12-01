@@ -10,11 +10,13 @@ Also wired into VulnSoftwareUpdate as catalog id `VcRedistLegacy`.
 
 | Year | Final build | Notes |
 | --- | --- | --- |
-| 2005 | 8.0.50727.6195 | KB2538242 |
-| 2008 | 9.0.30729.5677 | KB2538243 |
-| 2010 | 10.0.40219 | KB2565063 |
+| 2005 | 8.0.61000 | KB2538242 |
+| 2008 | 9.0.30729.6161 | KB2538243 |
+| 2010 | 10.0.40219.325 | KB2565063 |
 | 2012 | 11.0.61030.0 | Update 4 |
-| 2013 | 12.0.40649.5 | Last 2013 redist |
+| 2013 | 12.0.40664.0 | KB4032938 |
+
+These years are out of support. Microsoft does not publish a moving latest build, so the table is the final package for each year.
 
 ## ScreenConnect (`#!ps`)
 

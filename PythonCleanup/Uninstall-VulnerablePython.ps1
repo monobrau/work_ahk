@@ -9,9 +9,10 @@
     when its branch is end of life, or when it is older than the current
     security release for a supported branch.
 
-    End of life as of 2026-10-26: 2.x and 3.0 through 3.10.
-    Supported floors (python.org, 2026-10-26): 3.11.18, 3.12.16, 3.13.18,
-    3.14.10, 3.15.2. A newer branch with no floor in this script is left alone.
+    End of life: 2.x and 3.0 through 3.10. Supported branches are compared
+    with the newest published release on python.org. If that list cannot be
+    read, the fallback floors are 3.11.18, 3.12.16, 3.13.18, 3.14.10, and
+    3.15.2. A newer branch with no floor is left alone.
 
     The Python Launcher, Anaconda, Miniconda, and copies inside other apps
     are not removed. Nothing is rebooted.
@@ -51,6 +52,44 @@ $script:Floors = @{
     '3.13' = [version]::new(3, 13, 18)
     '3.14' = [version]::new(3, 14, 10)
     '3.15' = [version]::new(3, 15, 2)
+}
+$script:FloorSource = 'fallback 2026-10-25'
+
+function Update-PythonFloors {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+    }
+    catch { }
+    try {
+        $wc = New-Object Net.WebClient
+        $wc.Headers.Add('User-Agent', 'PythonCleanup')
+        $raw = $wc.DownloadString('https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false')
+        $parsed = @($raw | ConvertFrom-Json)
+        # Windows PowerShell 5.1 can leave the JSON array as one nested array.
+        if ($parsed.Count -eq 1 -and $parsed[0] -is [System.Array]) { $parsed = $parsed[0] }
+        $releases = $parsed
+    }
+    catch {
+        Write-Line ("python.org release list was not read. Using {0}." -f $script:FloorSource)
+        return
+    }
+    $best = @{}
+    foreach ($rel in $releases) {
+        $name = [string]$rel.name
+        if ($name -notmatch '^Python (\d+)\.(\d+)\.(\d+)$') { continue }
+        $ver = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+        if ($ver.Major -ne 3 -or $ver.Minor -le 10) { continue }
+        $branch = '{0}.{1}' -f $ver.Major, $ver.Minor
+        if (-not $best.ContainsKey($branch) -or $ver -gt $best[$branch]) {
+            $best[$branch] = $ver
+        }
+    }
+    if ($best.Count -eq 0) {
+        Write-Line ("python.org release list had no supported branches. Using {0}." -f $script:FloorSource)
+        return
+    }
+    $script:Floors = $best
+    $script:FloorSource = 'python.org'
 }
 
 function Write-Line {
@@ -616,6 +655,11 @@ function Remove-Target {
 }
 
 Write-Line '=== Vulnerable Python ==='
+Update-PythonFloors
+$floorText = @(
+    $script:Floors.GetEnumerator() | Sort-Object Name | ForEach-Object { '{0}={1}' -f $_.Key, $_.Value }
+) -join ', '
+Write-Line ("Floors ({0}): {1}" -f $script:FloorSource, $floorText)
 $admin = Test-IsAdmin
 Write-Line ("Elevated: {0}" -f $admin)
 if ($EolOnly) { Write-Line 'Scope: end-of-life branches only (3.10 and older).' }
