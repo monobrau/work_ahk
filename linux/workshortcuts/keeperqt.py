@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .keeperfill import website_address
+
 log = logging.getLogger(__name__)
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
@@ -1206,6 +1208,8 @@ class PanelWindow(QWidget):
     def _copy(self, entry: QLineEdit) -> None:
         """Put the field on the clipboard so Ctrl+V can reach a prompt that ignores typed keys."""
         text = entry.text()
+        if entry is getattr(self, "_url", None):
+            text = website_address(text)
         if not text:
             return
         QGuiApplication.clipboard().setText(text)

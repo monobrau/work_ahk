@@ -9,6 +9,7 @@ from workshortcuts.keeperfill import (
     record_search_text,
     totp_code,
     entry_from_row,
+    website_address,
 )
 from workshortcuts.keepervault import KeeperError, KeeperLoginRequired, _checked, parse_get_output, parse_search_output
 from workshortcuts.keeper_index import rows_from_cache
@@ -175,6 +176,16 @@ def test_shared_admin_usernames_are_preferred():
     assert preferred_login("rrc")
     assert not preferred_login("admin")
     assert not preferred_login("")
+
+
+def test_a_website_address_drops_a_leading_http_scheme():
+    assert website_address("https://zoom.example") == "zoom.example"
+    assert website_address("http://zoom.example/login") == "zoom.example/login"
+    assert website_address("HTTPS://Zoom.Example") == "Zoom.Example"
+    assert website_address("  https://zoom.example") == "zoom.example"
+    assert website_address("zoom.example") == "zoom.example"
+    assert website_address("https://") == ""
+    assert website_address("") == ""
 
 
 def test_folder_paths_name_the_client_and_are_searchable():

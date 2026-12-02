@@ -298,6 +298,14 @@ def preferred_login(login: str) -> bool:
     return any(part in folded for part in _PREFERRED_LOGINS)
 
 
+_WEBSITE_SCHEME = re.compile(r"^\s*https?://", re.IGNORECASE)
+
+
+def website_address(url: str) -> str:
+    """Address to type or paste. A leading http:// or https:// is left off."""
+    return _WEBSITE_SCHEME.sub("", url or "", count=1).strip()
+
+
 def matches_all_terms(text: str, query: str) -> bool:
     """Every word must appear somewhere, in any order. Each word is a partial match."""
     tokens = search_tokens(query)

@@ -396,11 +396,11 @@ def test_the_website_address_is_typed_without_a_notification():
         service._active = VaultRecord("u", "Zoom", "ada", "pw", "https://zoom.example", "", {}, [])
         with mock.patch("workshortcuts.keeperservice.time.sleep"):
             service.fill_field(handler, "url")
-        assert typed == [["https://zoom.example"]] and shown == []
+        assert typed == [["zoom.example"]] and shown == []
         service._active = VaultRecord("u", "Zoom", "ada", "pw", "", "", {}, [])
         with mock.patch("workshortcuts.keeperservice.time.sleep"):
             service.fill_field(handler, "url")
-        assert typed == [["https://zoom.example"]]
+        assert typed == [["zoom.example"]]
         assert "website address" in handler.dialogs.message.call_args[0][1]
     finally:
         NotifyHooks.notify = None

@@ -19,6 +19,7 @@ from .keeperfill import (
     match_fillers,
     matches_all_terms,
     preferred_login,
+    website_address,
 )
 from .clipboard import clear_text
 from .clipboard import copy_text as write_clipboard_text
@@ -395,7 +396,7 @@ class KeeperService:
                         return
                     label = "two-factor code"
                 elif which == "url":
-                    value = record.url
+                    value = website_address(record.url)
                     label = "website address"
                 else:
                     return
