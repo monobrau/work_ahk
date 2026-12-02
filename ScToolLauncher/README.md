@@ -134,7 +134,7 @@ Park tools here until they have been validated on a host. Add `"Category", "Unte
 | Deploy ScreenConnect client via GPO | this repo `ScreenConnectGpoDeploy` — stage the instance MSI on NETLOGON; Immediate Task installs when the client service is missing |
 | Automate GPO deploy | this repo `AutomateGpoDeploy` — bake the location MSI and create the install GPO |
 | Unquoted service paths | this repo `UnquotedServicePath` — read-only. Action needed includes the elevated `sc.exe` command that quotes the binary. Defender and Sense are left alone |
-| Removable storage IDs | this repo `RemovableIds` — read-only. Lists USB/SD removable storage with device IDs for whitelisting (disk model, USBSTOR instance, disk/reader serial, VID_PID, SD CID on native hosts, drive letter, volume serial, size). Flags generic serials. USB storage history. CSV export to %TEMP% |
+| Removable storage IDs | this repo `RemovableIds` — read-only. Lists USB/SD removable storage with device IDs for whitelisting (disk model, USBSTOR instance, disk/reader serial, VID_PID, SD CID on native hosts, raw CID and manufacturing date on a built-in slot, drive letter, volume serial, size). Flags generic serials. USB storage history. CSV export to %TEMP% |
 | RemoteOps enroll (token) | Inline — one-time portal token in the GUI; paste `#!ps` on the client host |
 | RemoteOps remove | Inline — runs `remoteops-remove.ps1` from the portal, or `C:\ProgramData\RemoteOps` if the portal is down |
 | Active Directory review (over tunnel) | this repo `ActiveDirectoryReview` — elevated PowerShell on this PC; Peer IP in the GUI; CSVs and `Summary.txt` under `Documents\ADReview` |

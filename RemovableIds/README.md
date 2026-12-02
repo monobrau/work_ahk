@@ -14,14 +14,14 @@ For each currently connected removable storage device:
 | `ParentReader` | Parent USB reader instance ID |
 | `VidPid` | USB Vendor ID and Product ID (formatted as `VID_PID`) |
 | `ReaderSerial` | USB reader serial number (flagged if generic/placeholder) |
-| `SD_CID_Fields` | SD card CID fields (MID, OID, PNM, PRV, PSN) on native SD hosts, or N/A for USB readers |
+| `SD_CID_Fields` | SD card CID. A built-in slot also includes the manufacturing date and the raw 16-byte register. USB readers are N/A |
 | `Drive` | Drive letter(s) |
 | `VolumeSerial` | Volume serial number(s) |
 | `SizeGB` | Storage size in GB |
 
 **Generic serials:** Placeholder or all-same-character serials (e.g., `0123456789ABCDE`, `000000000`, `1111111`) are flagged as `(not unique - whitelist by VID_PID instead)`. Use VID_PID for whitelisting these devices.
 
-**SD CID:** Native SD card readers expose the Card Identification Register (CID) with manufacturer, OEM, product name, revision, and serial. USB readers cannot expose this; the script notes `N/A - USB reader hides card CID` for those.
+**SD CID:** Native SD card readers expose manufacturer, OEM, product name, revision, and serial from the device path. When the card has a drive letter, the script also sends SD command 10 and adds the manufacturing date (`MDT`) and the raw 16-byte register. That call needs access to the volume, which an elevated ScreenConnect command has. USB readers cannot expose the card CID; the script notes `N/A - USB reader hides card CID` for those. If the command is not available, the path fields are still reported.
 
 **USB storage history:** After listing current devices, the script shows every USBSTOR device ever seen on the PC (present flag, last arrival date), including those currently unplugged.
 

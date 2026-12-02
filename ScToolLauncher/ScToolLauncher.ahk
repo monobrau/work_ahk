@@ -1068,17 +1068,17 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
     Map(
         "Category", "Untested",
         "Name", "Removable storage IDs",
-        "Summary", "Read-only. Lists USB/SD removable storage with device IDs for whitelisting: disk model, USBSTOR instance path, disk serial, parent USB reader instance ID, VID_PID, reader serial, SD CID fields (native SD only; USB readers hide CID), drive letter, volume serial, size. Flags generic/placeholder serials. Includes USB storage history (present flag, last arrival). Exports CSV to %TEMP%.",
+        "Summary", "Read-only. Lists USB/SD removable storage with device IDs for whitelisting: disk model, USBSTOR instance path, disk serial, parent USB reader instance ID, VID_PID, reader serial, SD CID fields (native SD only; USB readers hide CID), drive letter, volume serial, size. A built-in SD slot with a mounted letter also returns the raw CID and manufacturing date. Flags generic/placeholder serials. Includes USB storage history (present flag, last arrival). Exports CSV to %TEMP%.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/RemovableIds",
         "Fetch", "Contents",
         "Path", "RemovableIds",
         "Script", "Get-RemovableIds.ps1",
         "UaPrefix", "RemovableIds-bootstrap",
-        "UaVer", "1.0.0",
+        "UaVer", "1.1.0",
         "TimeoutScan", 180000,
         "TimeoutUpdate", 180000,
         "Flags", "ScanOnly NoExit AlwaysNote",
-        "Note", "Read-only. Generic or all-same-character serials (e.g., 0123456789ABCDE, 000000000) are flagged 'not unique - whitelist by VID_PID instead'. Native SD card readers expose CID (manufacturer, OEM, product, revision, serial); USB readers cannot. CSV saved to %TEMP%.",
+        "Note", "Read-only. Generic or all-same-character serials (e.g., 0123456789ABCDE, 000000000) are flagged 'not unique - whitelist by VID_PID instead'. Native SD card readers expose CID (manufacturer, OEM, product, revision, serial). A mounted card on a built-in slot also returns the raw register and manufacturing date. USB readers cannot. CSV saved to %TEMP%.",
         "ClipboardNote", "NOTE: Read-only USB/SD removable storage device ID collection. Generic serials are flagged. CSV export: %TEMP%\\RemovableIds_<COMPUTERNAME>.csv"
     ),
     Map(
