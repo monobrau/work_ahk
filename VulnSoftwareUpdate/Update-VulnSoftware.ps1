@@ -321,6 +321,12 @@ function Get-VulnCatalog {
             Match = @('Python 3\.14(\.| |$)')
             Notes = 'Stays on 3.14. Winget installs the newest Windows build of 3.14. Does not install 3.15.'
         }
+        [pscustomobject]@{
+            Id = 'Zoom'; Name = 'Zoom Workplace'
+            Method = 'Winget'; WingetId = 'Zoom.Zoom'
+            Match = @('^Zoom( Workplace| Meetings)?(\s*\((64-bit|64bit|x64)\))?$')
+            Notes = 'Zoom Workplace via winget Zoom.Zoom. Does not touch Zoom Rooms, VDI, or the Outlook/Skype plugins. An upgrade can close an open meeting.'
+        }
         # Browsers — opt-in only (-IncludeBrowsers or explicit -Product); may close sessions
         [pscustomobject]@{
             Id = 'Chrome'; Name = 'Google Chrome'; Method = 'Winget'; WingetId = 'Google.Chrome'

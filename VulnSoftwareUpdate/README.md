@@ -48,13 +48,14 @@ Built for endpoints that may **not** have RMM patch management or Intune — Scr
 | Python 3.12 | `Python312` | winget `Python.Python.3.12` (stays on 3.12; newest Windows build) |
 | Python 3.13 | `Python313` | winget `Python.Python.3.13` (stays on 3.13; newest Windows build) |
 | Python 3.14 | `Python314` | winget `Python.Python.3.14` (stays on 3.14; newest Windows build) |
+| Zoom Workplace | `Zoom` | winget `Zoom.Zoom`. Does not touch Zoom Rooms, VDI, or the Outlook/Skype plugins. An upgrade can close an open meeting |
 | Google Chrome | `Chrome` | **Opt-in** — `-IncludeBrowsers` or `-Product Chrome` (may close sessions) |
 | Microsoft Edge | `Edge` | **Opt-in** — `-IncludeBrowsers` or `-Product Edge` (may close sessions) |
 | Mozilla Firefox | `Firefox` | **Opt-in** — `-IncludeBrowsers` or `-Product Firefox` (may close sessions). If winget is missing, the Mozilla full installer is used |
 
 Not installed on the host → `SKIPPED_NOT_INSTALLED` (not a failure).
 
-Browsers are **not** in the default run. Use `-IncludeBrowsers` or explicit `-Product Chrome,Edge,Firefox`. Still out of scope: Zoom/Slack/Teams, VPN, Java, EDR, Duo Proxy, GPU drivers.
+Browsers are **not** in the default run. Use `-IncludeBrowsers` or explicit `-Product Chrome,Edge,Firefox`. Still out of scope: Slack/Teams, VPN, Java, EDR, Duo Proxy, GPU drivers.
 
 ## Modes
 

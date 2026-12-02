@@ -131,6 +131,7 @@ AWS CLI
 Sysinternals Suite
 UltraVNC
 Python 3.11, 3.12, 3.13, and 3.14 (each stays on its own minor)
+Zoom Workplace (not Rooms, VDI, or the Outlook plugin; an upgrade can close a meeting)
 ---
 Opt-in only, when Include browsers is checked:
 Google Chrome
@@ -146,7 +147,7 @@ Mozilla Firefox
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
         "Flags", "CheckOnly Force ForceAppShutdown IncludeBrowsers ProductMulti NoExit",
-        "ProductList", "All|7-Zip=SevenZip|.NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP"
+        "ProductList", "All|7-Zip=SevenZip|.NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP|Zoom Workplace=Zoom"
     ),
     Map(
         "Category", "Updates",
