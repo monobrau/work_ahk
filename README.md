@@ -184,6 +184,8 @@ After the update, Linux restarts Keeper Fill and Work Shortcuts when those servi
 soc=soc@example.com
 personal_riverrun=your_email@example.com
 personal_gmail=your_email@gmail.com
+; Semicolon-separated addresses for the vulnerability follow-up CC list.
+cc_choices=billing@example.com;projects@example.com
 
 [Paths]
 general_folder=H:\OneDrive - Your Company\General
@@ -245,5 +247,3 @@ linux/                   Python daemon, Keeper Fill, settings page, Linux instal
 ## License
 
 For personal and internal use. Respect company policies and API terms.
-
-, Your Company.

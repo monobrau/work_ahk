@@ -354,7 +354,7 @@ Mozilla Firefox
         "UaVer", "1.1.2",
         "TimeoutScan", 600000,
         "TimeoutUpdate", 14400000,
-        "DefaultArgs", "-Feature -IsoFallbackUrl 'https://example.com/windows.iso'",
+        "DefaultArgs", "-Feature",
         "Flags", "CheckOnly Force AutoReboot AllowServer SkipFido NoExit",
         "Note", "Keeps files, apps, and settings. Tries Microsoft through Fido, then the fallback ISO if Fido returns nothing. Skip Fido downloads the hosted ISO and does not ask Microsoft. A cached ISO in C:\Temp\WindowsFeatureISO is used only when its name is build 26300 or newer. Backstage launches setup as a SYSTEM scheduled task. Driver updates install first. Leave Auto reboot off to stage and stop. Servers are skipped unless Allow Windows Server is checked and confirmed on Copy. Do not start a second run while one is in progress. 4-hour timeout."
     ),
@@ -955,7 +955,6 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
     ),
     Map(
         "Category", "Clients",
-        "Client", "Example",
         "Name", "Outlook disable local cache",
         "Summary", "Force classic Outlook online-only for every profile on a shared lab PC, including the Default profile. Clean up also deletes .ost and .nst files. PST archives stay.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/OutlookDisableCache",
@@ -972,7 +971,6 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
     ),
     Map(
         "Category", "Clients",
-        "Client", "Example",
         "Name", "Stale user profiles",
         "Summary", "On a shared lab PC, list Windows user profiles older than the age you pick (default 2 months), then remove only that list. Accounts stay.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/StaleUserProfile",
@@ -1125,7 +1123,6 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
     ; --- Clients ---
     Map(
         "Category", "Clients",
-        "Client", "Example",
         "Name", "Acrobat XI removal (EOL)",
         "Summary", "Scan or uninstall Adobe Acrobat XI (11.x). Reports Foxit Reader/Editor. Skips uninstall if Foxit is missing unless Force.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/ClientSpecific/AcrobatXiRemoval",
@@ -1873,9 +1870,16 @@ LoadHuntressAccountKey() {
     return EnvGet("HUNTRESS_ACCOUNT_KEY")
 }
 
+LoadFeatureIsoUrl() {
+    global LocalDefaultsPath
+    if FileExist(LocalDefaultsPath)
+        return Trim(IniRead(LocalDefaultsPath, "WindowsUpdate", "IsoFallbackUrl", ""))
+    return ""
+}
+
 LoadAutomateServer() {
     global LocalDefaultsPath
-    default := "automate.example.com"
+    default := ""
     if FileExist(LocalDefaultsPath) {
         ini := Trim(IniRead(LocalDefaultsPath, "Automate", "Server", ""))
         if (ini != "")
@@ -3097,6 +3101,11 @@ BuildSnippet(tool, isScan, isCommands) {
         defaultArgs := ToolGet(tool, "DefaultArgs", "")
         if (defaultArgs != "")
             switches .= " " defaultArgs
+        if InStr(defaultArgs, "-Feature") && !InStr(switches, "IsoFallbackUrl") && !InStr(switches, "IsoUrl") {
+            iso := LoadFeatureIsoUrl()
+            if (iso != "")
+                switches .= " -IsoFallbackUrl '" iso "'"
+        }
         ; -IsoUrl skips Fido. -IsoFallbackUrl tries Fido once, then the same file.
         if ToolHasFlag(tool, "SkipFido") && CtrlActive(gCtrls["SkipFido"]) && gCtrls["SkipFido"].Value
             switches := StrReplace(switches, "-IsoFallbackUrl", "-IsoUrl")

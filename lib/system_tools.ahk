@@ -97,6 +97,21 @@ LaunchExchangeOnline(*) {
         MsgBox("Could not start PowerShell: " . err.Message, "Exchange Online", "Icon!")
 }
 
+CcChoices() {
+    choices := []
+    raw := Config.GetEmail("cc_choices")
+    for part in StrSplit(raw, ";") {
+        for item in StrSplit(part, ",") {
+            item := Trim(item)
+            if (item != "")
+                choices.Push(item)
+        }
+    }
+    if (choices.Length = 0)
+        choices.Push("")
+    return choices
+}
+
 OpenVirusTotal(*) {
     clip := Trim(A_Clipboard)
     if (clip = "") {
@@ -119,7 +134,7 @@ VulnFollowupEmail(*) {
     win.Add("Text", "xm w420", "Client email:")
     email := win.Add("Edit", "xm w420")
     win.Add("Text", "xm w420", "CC email:")
-    cc := win.Add("DropDownList", "xm w420", ["billing@example.com", "projects@example.com", "desk@example.com", "field@example.com"])
+    cc := win.Add("DropDownList", "xm w420", CcChoices())
     win.Add("Text", "xm w420", "Executive Summary URL:")
     exec := win.Add("Edit", "xm w420")
     win.Add("Text", "xm w420", "Internal Vulnerability Scan URL:")

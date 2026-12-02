@@ -1,6 +1,6 @@
 """Shortcut profiles.
 
-Chris is the shared catalog. Andrew is the work shortcuts from his script.
+chris is the shared catalog. andrew is the second shipped shortcut set.
 A copy is stored for this user and can be edited. The profile in use is
 ``profiles.json`` next to this machine's shortcut files.
 """

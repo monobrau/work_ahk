@@ -545,10 +545,13 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     summary = build_snippet(review, scan=False, options=frozenset({"IncludeSummary"}))
     assert summary.rstrip().endswith("-IncludeSummary")
     feature = tools["Windows Update (feature)"]
-    assert "-IsoFallbackUrl" in build_snippet(feature, scan=False)
+    feature_snippet = build_snippet(feature, scan=False)
+    assert "-Feature" in feature_snippet
+    assert "-IsoFallbackUrl" not in feature_snippet
+    assert "famousashtray" not in feature_snippet
     hosted = build_snippet(feature, scan=False, options=frozenset({"SkipFido"}))
-    assert "-IsoUrl " in hosted
-    assert "-IsoFallbackUrl" not in hosted
+    assert "-IsoUrl " not in hosted
+    assert "famousashtray" not in hosted
     huntress = input_specs(tools["Huntress silent install"].flags)
     assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
 

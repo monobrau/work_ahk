@@ -85,7 +85,7 @@ the install.
 | `-Quality` | Cumulative / security / SSU (default) |
 | `-Feature` | Upgrade straight to Windows 11 26H2 from ISO. 22H2 and 23H2 skip 24H2 and 25H2. Pending cumulative/driver updates still install via Windows Update first |
 | `-IsoUrl <url>` | Feature only: download the ISO from this URL instead of asking Microsoft through Fido. A cached ISO is used first only when its name is build 26300 or newer |
-| `-IsoFallbackUrl <url>` | Feature only: try Fido first. If Fido cannot be downloaded or returns no URL, download this URL instead. The launcher passes `https://example.com/windows.iso`. `-IsoUrl` skips Fido and takes priority |
+| `-IsoFallbackUrl <url>` | Feature only: try Fido first. If Fido cannot be downloaded or returns no URL, download this URL instead. The launcher adds it when `local-defaults.ini` has `[WindowsUpdate] IsoFallbackUrl`. `-IsoUrl` skips Fido and takes priority |
 | `-Firmware` | BIOS, UEFI, and system-firmware drivers only |
 | `-Reboot` | Auto-reboot when required |
 | `-Force` | Include Preview; continue after non-critical pre-check Fail |
@@ -130,9 +130,8 @@ Two things that cost real time in testing:
   against the host before running setup.
 - Microsoft's download protection rejects repeated Fido calls from one
   address ("Sentinel marked this request as rejected") and takes a while
-  to clear. The launcher passes `-IsoFallbackUrl`, so a feature run that
-  gets no URL from Fido downloads `https://example.com/windows.iso`
-  instead. A cached ISO is used without calling Fido only when its name
+  to clear. The launcher passes `-IsoFallbackUrl` when `ScToolLauncher/local-defaults.ini`
+  sets `[WindowsUpdate] IsoFallbackUrl`. A cached ISO is used without calling Fido only when its name
   is Windows 11 26H2 (build 26300) or newer. Older media, including a
   cached 24H2 or 25H2 ISO, is left on disk and skipped. Extracted media
   is reused only when `media\iso-source.txt` names that same ISO.

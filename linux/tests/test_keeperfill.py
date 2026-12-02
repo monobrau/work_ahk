@@ -171,7 +171,7 @@ def test_shared_admin_usernames_are_preferred():
     assert preferred_login("RRCAdmin")
     assert preferred_login("svc-rradmin")
     assert preferred_login("ada@riverrun.example")
-    assert preferred_login("ada@example.com")
+    assert preferred_login("ada@river-run.example")
     assert preferred_login("rrc")
     assert not preferred_login("admin")
     assert not preferred_login("")

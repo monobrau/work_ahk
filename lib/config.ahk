@@ -39,8 +39,7 @@ class Config {
         this.Emails["soc"] := this.Read("Emails", "soc", "soc@example.com")
         this.Emails["personal_riverrun"] := this.Read("Emails", "personal_riverrun", "")
         this.Emails["personal_gmail"] := this.Read("Emails", "personal_gmail", "")
-        ; Not in the example anymore. Still read so a machine that already has :ckk keeps it.
-        this.Emails["personal_other"] := this.Read("Emails", "personal_other", "")
+        this.Emails["cc_choices"] := this.Read("Emails", "cc_choices", "")
         this.Emails["support"] := this.Read("Emails", "support", "support@example.com")
         this.Emails["licensing"] := this.Read("Emails", "licensing", "licensing@example.com")
 

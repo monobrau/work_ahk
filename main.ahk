@@ -5,7 +5,6 @@
 ; =============================================================================
 ; Version: 2.0.0
 ; Last Updated: 2025-11-23
-; Author: 
 ; Description: IT Support automation and productivity shortcuts
 ; =============================================================================
 ;
@@ -130,7 +129,6 @@ ShowAbout() {
     • Quick access hotkeys
     • Intelligent response generation
 
-    Author: 
     Last Updated: 2025-11-23
 
     Press Ctrl+Shift+H (or tray menu) for the shortcuts reference

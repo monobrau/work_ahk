@@ -163,7 +163,7 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
     if "AutomateGpo" in flags:
         rows.extend(
             (
-                InputSpec("auto_server", "Automate server", "entry", "automate.example.com"),
+                InputSpec("auto_server", "Automate server", "entry", ""),
                 InputSpec("auto_loc_id", "Location ID", "entry"),
                 InputSpec("auto_token", "Windows MSI installer token (not saved)", "secret"),
                 InputSpec("auto_client", "Client name", "entry"),
@@ -256,7 +256,7 @@ def default_values(flags: frozenset[str], defaults_path: Path | None = None) -> 
         if account:
             values["huntress_acct"] = account
     if "AutomateGpo" in flags:
-        values["auto_server"] = _ini_get(defaults_path, "Automate", "Server") or "automate.example.com"
+        values["auto_server"] = _ini_get(defaults_path, "Automate", "Server") or ""
         values["auto_loc_name"] = "Main"
         values["gpo_link"] = "1"
     if "ScreenConnectGpo" in flags or "WebrootUninstallGpo" in flags or "EolAuditGpo" in flags:

@@ -385,9 +385,7 @@ def mode_labels(tool: ScTool) -> tuple[str | None, str | None]:
 
 _BUTTON_CHARS = 32
 
-OMARCHY_NOTE = """
-
-Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the ScreenConnect snippet itself.
+OMARCHY_NOTE = """Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the ScreenConnect snippet itself.
 
 Ctrl+Alt+Shift+S. That's the whole ceremony. Categories are folders, so open one instead of scrolling a wall of headers. The column on the right belongs to the tool you actually picked. Copy scan or Copy apply puts the Commands snippet on the clipboard. Paste it on the Commands tab. You already know that part.
 

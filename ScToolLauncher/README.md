@@ -144,9 +144,9 @@ Grouped by client name. Campaign tools that are not meant for general use.
 
 | Client | Tool | Source |
 | --- | --- | --- |
-| Example | Acrobat XI removal (EOL) | this repo `ClientSpecific/AcrobatXiRemoval` — scan XI + Foxit; uninstall XI (skip if no Foxit unless Force); 20 min timeout; MSI mutex wait / 1618 retry |
-| Example | Outlook disable local cache | this repo `OutlookDisableCache` — scan every profile, or force classic Outlook online-only and delete `.ost` / `.nst` |
-| Example | Stale user profiles | this repo `StaleUserProfile` — scan Windows profiles older than the age picked in the launcher (default 2 months), then remove only that list. Accounts stay |
+| Clients | Acrobat XI removal (EOL) | this repo `ClientSpecific/AcrobatXiRemoval` — scan XI + Foxit; uninstall XI (skip if no Foxit unless Force); 20 min timeout; MSI mutex wait / 1618 retry |
+| Clients | Outlook disable local cache | this repo `OutlookDisableCache` — scan every profile, or force classic Outlook online-only and delete `.ost` / `.nst` |
+| Clients | Stale user profiles | this repo `StaleUserProfile` — scan Windows profiles older than the age picked in the launcher (default 2 months), then remove only that list. Accounts stay |
 
 ### Dell SARemediation Backup cleanup
 

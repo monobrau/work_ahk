@@ -311,7 +311,7 @@ class RuleHandler:
             [
                 {"id": "client_name", "label": "Client name:"},
                 {"id": "client_email", "label": "Client email:"},
-                {"id": "cc", "label": "CC email (draco, atlas, gemini, or venture @example.com):"},
+                {"id": "cc", "label": "CC email:"},
                 {"id": "exec_summary", "label": "Executive Summary URL:"},
                 {"id": "internal_scan", "label": "Internal Vulnerability Scan URL:"},
                 {"id": "external_scan", "label": "External Vulnerability Scan URL:"},

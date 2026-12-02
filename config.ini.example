@@ -12,6 +12,8 @@ personal_riverrun=your_email@example.com
 personal_gmail=your_email@gmail.com
 support=support@example.com
 licensing=licensing@example.com
+; Semicolon-separated addresses for the vulnerability follow-up CC list.
+cc_choices=billing@example.com;projects@example.com
 
 [Paths]
 ; OneDrive paths - adjust for your system
