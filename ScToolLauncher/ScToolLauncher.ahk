@@ -1066,6 +1066,22 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "ClipboardNote", "NOTE: Read-only unquoted service path check. Action needed includes the sc.exe quote command. Review it before running. Do not quote Windows Defender or Sense."
     ),
     Map(
+        "Category", "Untested",
+        "Name", "Removable storage IDs",
+        "Summary", "Read-only. Lists USB/SD removable storage with device IDs for whitelisting: disk model, USBSTOR instance path, disk serial, parent USB reader instance ID, VID_PID, reader serial, SD CID fields (native SD only; USB readers hide CID), drive letter, volume serial, size. Flags generic/placeholder serials. Includes USB storage history (present flag, last arrival). Exports CSV to %TEMP%.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/RemovableIds",
+        "Fetch", "Contents",
+        "Path", "RemovableIds",
+        "Script", "Get-RemovableIds.ps1",
+        "UaPrefix", "RemovableIds-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 180000,
+        "TimeoutUpdate", 180000,
+        "Flags", "ScanOnly NoExit AlwaysNote",
+        "Note", "Read-only. Generic or all-same-character serials (e.g., 0123456789ABCDE, 000000000) are flagged 'not unique - whitelist by VID_PID instead'. Native SD card readers expose CID (manufacturer, OEM, product, revision, serial); USB readers cannot. CSV saved to %TEMP%.",
+        "ClipboardNote", "NOTE: Read-only USB/SD removable storage device ID collection. Generic serials are flagged. CSV export: %TEMP%\\RemovableIds_<COMPUTERNAME>.csv"
+    ),
+    Map(
         "Category", "Antivirus",
         "Name", "Cylance / Webroot cleanup",
         "Summary", "Offboarding / leftover cleanup after migrating off Cylance or Webroot (OpenText CEP). Uninstall + residual sweep. Dry-run first; elevated delete. Prefer PowerShell/SYSTEM.",
