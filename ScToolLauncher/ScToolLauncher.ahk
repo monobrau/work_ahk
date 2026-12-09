@@ -98,7 +98,8 @@ Scan skips anything not installed. Apply updates only what is installed and behi
 Microsoft 365 Apps (Click-to-Run)
 HP Support Assistant (Windows 10 uninstall, Windows 11 update)
 Dell SupportAssist (update only when already installed)
-.NET 6+ Runtime / Desktop / ASP.NET / SDK (same major only)
+.NET Framework 3.5 / 4.x and ASP.NET (Windows Update, catalog fallback)
+.NET 6+ Runtime / Desktop / ASP.NET Core / IIS hosting bundle / SDK (same major only)
 Visual C++ 2005-2013 redistributables
 ShareX
 Adobe Acrobat / Reader
@@ -147,7 +148,7 @@ Mozilla Firefox
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
         "Flags", "CheckOnly Force ForceAppShutdown IncludeBrowsers ProductMulti NoExit",
-        "ProductList", "All|7-Zip=SevenZip|.NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP|Zoom Workplace=Zoom"
+        "ProductList", "All|7-Zip=SevenZip|.NET Framework / .NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP|Zoom Workplace=Zoom"
     ),
     Map(
         "Category", "Updates",
@@ -196,16 +197,17 @@ Mozilla Firefox
     Map(
         "Category", "Updates",
         "Name", ".NET runtime / SDK patches",
-        "Summary", "Patches installed .NET 6+ Runtime/Desktop/ASP.NET/SDK to the latest same-major security release only.",
+        "Summary", "Patches .NET Framework 3.5/4.x (ASP.NET) from Windows Update, with a Microsoft Update Catalog fallback for the CVE-2026-142748 fix. Patches installed .NET 6+ Runtime/Desktop/ASP.NET Core/IIS hosting bundle/SDK to the latest same-major security release only.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/DotNetUpdate",
         "Fetch", "Contents",
         "Path", "DotNetUpdate",
         "Script", "Update-DotNetRuntimes.ps1",
         "UaPrefix", "DotNetUpdate-bootstrap",
-        "UaVer", "1.0.1",
+        "UaVer", "1.1.0",
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
-        "Flags", "CheckOnly Force NoExit"
+        "Flags", "CheckOnly Force NoExit",
+        "Note", ".NET Framework updates need a restart to finish. Does not reboot. The IIS hosting bundle installer restarts IIS."
     ),
     Map(
         "Category", "Updates",

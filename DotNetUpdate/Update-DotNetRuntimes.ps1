@@ -1,15 +1,18 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Patch installed .NET 6+ runtimes/SDKs to the latest security release within each major version.
+    Patch .NET Framework / ASP.NET and installed .NET 6+ runtimes/SDKs to the latest security release.
 
 .DESCRIPTION
-    Detects installed Microsoft.NETCore.App, WindowsDesktop, AspNetCore, and SDK majors (6+).
-    For each installed major, compares to Microsoft release-metadata and silently installs
-    the latest patch for that same major only (never jumps 6->7, 8->9, etc.).
+    .NET 6+: detects installed Microsoft.NETCore.App, WindowsDesktop, AspNetCore, SDK, and the
+    ASP.NET Core IIS hosting bundle (majors 6+). For each installed major, compares to Microsoft
+    release-metadata and silently installs the latest patch for that same major only (never
+    jumps 6->7, 8->9, etc.). Does not install new majors that are not already present.
 
-    Does not install new majors that are not already present.
-    .NET Framework is out of scope (use Windows Update / separate tooling).
+    .NET Framework 3.5 / 4.x (includes ASP.NET): installs the .NET Framework updates Windows
+    Update offers (previews skipped), then checks the December 2026 security update for
+    CVE-2026-142748 for this Windows build and .NET Framework version. When that update is still
+    missing, the package is downloaded from the Microsoft Update Catalog and installed with wusa.
 
 .PARAMETER CheckOnly
     Report status only; do not download or install.
@@ -43,9 +46,31 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.0.1'
+$ScriptVersion = '1.1.0'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
+$CatalogBase = 'https://www.catalog.update.microsoft.com'
+
+# Security update floor for .NET Framework (MSRC CVE-2026-142748, released 2026-12-08).
+# Builds: Windows build number (28000 stands for 26H1 and newer). Fw: installed .NET Framework
+# (481 = 4.8.1, 48 = 4.8, 472 = 4.7.2, older = 4.6.2-4.7.1, 35 = .NET Framework 3.5 enabled).
+# Cu rows are .NET Framework cumulative updates; a later month's .NET Framework update also satisfies them.
+$FrameworkFixCve = 'CVE-2026-142748'
+$FrameworkFixMonth = '2026-12'
+$FrameworkFixTable = @(
+    [pscustomobject]@{ Builds = @(26300); Fw = @('481'); Kb = '5137299'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Windows 11 26H2)' }
+    [pscustomobject]@{ Builds = @(28000); Fw = @('481'); Kb = '5137297'; Cu = $true; Product = '.NET Framework 4.8.1 (Windows 11 26H1)' }
+    [pscustomobject]@{ Builds = @(28000); Fw = @('35'); Kb = '5138063'; Cu = $false; Product = '.NET Framework 3.5 (Windows 11 26H1)' }
+    [pscustomobject]@{ Builds = @(26100, 26200); Fw = @('481'); Kb = '5137282'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Windows 11 24H2/25H2, Server 2025)' }
+    [pscustomobject]@{ Builds = @(20348); Fw = @('48'); Kb = '5137287'; Cu = $true; Product = '.NET Framework 3.5 and 4.8 (Server 2022)' }
+    [pscustomobject]@{ Builds = @(20348); Fw = @('481'); Kb = '5137284'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Server 2022)' }
+    [pscustomobject]@{ Builds = @(19044, 19045); Fw = @('48'); Kb = '5137288'; Cu = $true; Product = '.NET Framework 3.5 and 4.8 (Windows 10 21H2/22H2)' }
+    [pscustomobject]@{ Builds = @(19044, 19045); Fw = @('481'); Kb = '5137285'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Windows 10 21H2/22H2)' }
+    [pscustomobject]@{ Builds = @(17763); Fw = @('472'); Kb = '5137290'; Cu = $true; Product = '.NET Framework 3.5 and 4.7.2 (Windows 10 1809, Server 2019)' }
+    [pscustomobject]@{ Builds = @(17763); Fw = @('48'); Kb = '5137289'; Cu = $true; Product = '.NET Framework 3.5 and 4.8 (Windows 10 1809, Server 2019)' }
+    [pscustomobject]@{ Builds = @(14393); Fw = @('48'); Kb = '5137295'; Cu = $true; Product = '.NET Framework 4.8 (Windows 10 1607, Server 2016)' }
+    [pscustomobject]@{ Builds = @(14393); Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false; Product = 'Windows cumulative update with .NET Framework 3.5 and 4.6.2-4.7.2 (Windows 10 1607, Server 2016)' }
+)
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = (
@@ -143,6 +168,29 @@ function Get-InstalledDotNetComponents {
         }
     }
 
+    # IIS hosting bundle (ASP.NET Core Module). The aspnetcore-runtime installer does not update it.
+    $uninstallKeys = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    foreach ($key in $uninstallKeys) {
+        foreach ($entry in @(Get-ItemProperty -Path $key -ErrorAction SilentlyContinue)) {
+            $name = [string]$entry.DisplayName
+            if ($name -notmatch '^Microsoft \.NET (?:Core )?(\d+\.\d+\.\d+)\S* - Windows Server Hosting$') { continue }
+            $ver = ConvertTo-DnVersion $Matches[1]
+            if (-not $ver -or $ver.Major -lt $MinMajor) { continue }
+            $items.Add([pscustomobject]@{
+                    Kind         = 'Hosting'
+                    AkaSlug      = 'dotnet-hosting'
+                    Version      = $Matches[1]
+                    VersionObj   = $ver
+                    Major        = [int]$ver.Major
+                    Architecture = 'win'
+                    Path         = $name
+                }) | Out-Null
+        }
+    }
+
     # Prefer highest patch per Kind/Major/Arch
     $items | Group-Object Kind, Major, Architecture | ForEach-Object {
         $_.Group | Sort-Object VersionObj -Descending | Select-Object -First 1
@@ -189,13 +237,15 @@ function Resolve-DotNetInstallerUrl {
                     'Runtime' { $files = @($rel.runtime.files) }
                     'Desktop' { $files = @($rel.windowsdesktop.files) }
                     'AspNetCore' { $files = @($rel.'aspnetcore-runtime'.files) }
+                    'Hosting' { $files = @($rel.'aspnetcore-runtime'.files) }
                 }
             }
         }
         $exe = @($files) | Where-Object {
-                $_.rid -eq $Architecture -and
                 $_.url -and
-                ($_.name -like '*.exe')
+                ($_.name -like '*.exe') -and
+                (($Kind -eq 'Hosting' -and $_.name -like 'dotnet-hosting*') -or
+                 ($Kind -ne 'Hosting' -and $_.rid -eq $Architecture))
             } | Select-Object -First 1
         if ($exe -and $exe.url) { return [string]$exe.url }
     }
@@ -226,162 +276,489 @@ function Install-DotNetPackage {
     return [int]$p.ExitCode
 }
 
+function Find-CurrentDotNetComponent {
+    param($Plan)
+    @(Get-InstalledDotNetComponents | Where-Object {
+            $_.Kind -eq $Plan.Kind -and $_.Major -eq $Plan.Major -and $_.Architecture -eq $Plan.Architecture
+        }) | Select-Object -First 1
+}
+
+function Invoke-DotNetCoreUpdate {
+    Write-DnLog 'Policy: same-major security patches only for .NET 6+ (Runtime / Desktop / ASP.NET Core / IIS hosting bundle / SDK). Never jumps majors.'
+
+    $installed = @(Get-InstalledDotNetComponents)
+    if ($installed.Count -eq 0) {
+        Write-DnVerdict -Status 'SKIPPED - NO .NET 6+ DETECTED' -Detail 'No Microsoft.NETCore / Desktop / AspNetCore / SDK majors >= 6 found under Program Files\dotnet.'
+        return 0
+    }
+
+    if ($Architecture -and $Architecture.Count -gt 0) {
+        $wantArch = @($Architecture | ForEach-Object { $_.ToLowerInvariant() })
+        $installed = @($installed | Where-Object { $_.Architecture -eq 'win' -or $wantArch -contains $_.Architecture })
+    }
+
+    Write-DnLog ("Detected {0} component(s):" -f $installed.Count)
+    foreach ($c in ($installed | Sort-Object Major, Kind, Architecture)) {
+        Write-DnLog ("  {0,-12} major={1} arch={2} installed={3}" -f $c.Kind, $c.Major, $c.Architecture, $c.Version)
+    }
+
+    $metaCache = @{}
+    $plan = New-Object System.Collections.Generic.List[object]
+    $unknown = 0
+
+    foreach ($c in $installed) {
+        if (-not $metaCache.ContainsKey($c.Major)) {
+            try {
+                $metaCache[$c.Major] = Get-DotNetReleaseMetadata -Major $c.Major
+            }
+            catch {
+                Write-DnLog ("Failed metadata for {0}.0: {1}" -f $c.Major, $_.Exception.Message) 'ERROR'
+                $metaCache[$c.Major] = $null
+                $unknown++
+                continue
+            }
+        }
+        $meta = $metaCache[$c.Major]
+        if (-not $meta) { continue }
+
+        $targetText = if ($c.Kind -eq 'SDK') { [string]$meta.'latest-sdk' } else { [string]$meta.'latest-runtime' }
+        $target = ConvertTo-DnVersion $targetText
+        $local = $c.VersionObj
+        $needs = $false
+        if ($Force) { $needs = $true }
+        elseif ($local -and $target -and ($local -lt $target)) { $needs = $true }
+        elseif (-not $target) { $unknown++; continue }
+
+        $url = Resolve-DotNetInstallerUrl -Meta $meta -Kind $c.Kind -TargetVersion $targetText `
+            -Architecture $c.Architecture -Major $c.Major -AkaSlug $c.AkaSlug
+        $plan.Add([pscustomobject]@{
+                Kind         = $c.Kind
+                Major        = $c.Major
+                Architecture = $c.Architecture
+                Installed    = $c.Version
+                Target       = $targetText
+                NeedsUpdate  = $needs
+                AkaSlug      = $c.AkaSlug
+                Url          = $url
+            }) | Out-Null
+    }
+
+    Write-Host ''
+    Write-DnLog '===== ASSESSMENT (.NET 6+) ====='
+    foreach ($p in $plan) {
+        $state = if ($p.NeedsUpdate) { 'UPDATE_AVAILABLE' } else { 'UP_TO_DATE' }
+        Write-DnLog ("{0,-12} {1}.x {2,-8} local={3,-12} latest={4,-12} {5}" -f `
+                $p.Kind, $p.Major, $p.Architecture, $p.Installed, $p.Target, $state)
+    }
+
+    # The hosting bundle also installs the x64/x86 runtimes, so it goes first.
+    $toUpdate = @($plan | Where-Object { $_.NeedsUpdate } | Sort-Object @{ Expression = { $_.Kind -ne 'Hosting' } })
+    if ($toUpdate.Count -eq 0 -and $unknown -eq 0) {
+        Write-DnVerdict -Status 'UP TO DATE - NO UPDATES NEEDED' `
+            -Detail 'All installed .NET 6+ components are on/above the latest patch for their major.'
+        return 0
+    }
+
+    if ($CheckOnly) {
+        if ($toUpdate.Count -gt 0) {
+            Write-DnVerdict -Status 'UPDATE AVAILABLE - UPDATES NEEDED' `
+                -Detail ("{0} component(s) behind latest same-major security release." -f $toUpdate.Count)
+            return 2
+        }
+        Write-DnVerdict -Status 'UNKNOWN - COULD NOT VERIFY' -Detail 'One or more majors failed release-metadata lookup.'
+        return 1
+    }
+
+    if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
+        New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
+    }
+
+    $failures = 0
+    $updated = 0
+    foreach ($p in $toUpdate) {
+        $target = ConvertTo-DnVersion $p.Target
+        if (-not $Force) {
+            $now = Find-CurrentDotNetComponent -Plan $p
+            if ($now -and $target -and ($now.VersionObj -ge $target)) {
+                Write-DnLog ("{0} {1}.x ({2}) is already {3} from an earlier package. Skipping." -f $p.Kind, $p.Major, $p.Architecture, $now.Version)
+                continue
+            }
+        }
+        Write-DnLog ("--- Updating {0} {1}.x ({2}) {3} -> {4} ---" -f $p.Kind, $p.Major, $p.Architecture, $p.Installed, $p.Target)
+        if ($p.Kind -eq 'Hosting') {
+            Write-DnLog 'The hosting bundle installer restarts IIS.' 'WARN'
+        }
+        $file = Join-Path $WorkingDirectory ("{0}-{1}.0-{2}.exe" -f $p.AkaSlug, $p.Major, $p.Architecture)
+        try {
+            $code = Install-DotNetPackage -Url $p.Url -DestPath $file
+            if ($code -eq 0 -or $code -eq 3010) {
+                $updated++
+                if ($code -eq 3010) {
+                    Write-DnLog 'Installer requested reboot (3010) - patch applied; reboot when convenient.' 'WARN'
+                }
+            }
+            else {
+                Write-DnLog ("Installer failed with exit {0}" -f $code) 'ERROR'
+                $failures++
+            }
+        }
+        catch {
+            Write-DnLog $_.Exception.Message 'ERROR'
+            $failures++
+        }
+    }
+
+    # Re-scan
+    $stillBehind = 0
+    foreach ($p in $toUpdate) {
+        $now = Find-CurrentDotNetComponent -Plan $p
+        $target = ConvertTo-DnVersion $p.Target
+        if ($now -and $target -and ($now.VersionObj -ge $target)) {
+            Write-DnLog ("OK {0} {1}.x {2}: now {3}" -f $p.Kind, $p.Major, $p.Architecture, $now.Version)
+        }
+        else {
+            $cur = if ($now) { $now.Version } else { '(missing)' }
+            Write-DnLog ("STILL BEHIND {0} {1}.x {2}: {3} (target {4})" -f $p.Kind, $p.Major, $p.Architecture, $cur, $p.Target) 'WARN'
+            $stillBehind++
+        }
+    }
+
+    if ($stillBehind -gt 0) {
+        if ($failures -gt 0) {
+            Write-DnVerdict -Status 'ERROR - ONE OR MORE INSTALLS FAILED' `
+                -Detail ("updated={0} failures={1} stillBehind={2}" -f $updated, $failures, $stillBehind)
+            return 1
+        }
+        Write-DnVerdict -Status 'UPDATE AVAILABLE - STILL BEHIND AFTER ATTEMPT' `
+            -Detail ("updated={0} stillBehind={1}. Reboot or re-run -CheckOnly." -f $updated, $stillBehind)
+        return 2
+    }
+
+    # Host is current: do not ERROR on download attempts that Desktop (or another package) already covered.
+    if ($failures -gt 0) {
+        Write-DnLog ("Note: {0} install attempt(s) failed, but all targets are current after re-scan." -f $failures) 'WARN'
+    }
+    Write-DnVerdict -Status 'UPDATED - ON LATEST SAME-MAJOR PATCHES' `
+        -Detail ("Successfully patched {0} component(s)." -f $updated)
+    return 0
+}
+
+function Get-DotNetFrameworkState {
+    $release = 0
+    try { $release = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop).Release } catch { }
+    $net35 = $false
+    try { $net35 = ([int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5' -ErrorAction Stop).Install -eq 1) } catch { }
+    $fw = if ($release -ge 533320) { '481' } elseif ($release -ge 528040) { '48' } elseif ($release -ge 461808) { '472' } elseif ($release -gt 0) { 'older' } else { $null }
+    $label = switch ($fw) { '481' { '4.8.1' } '48' { '4.8' } '472' { '4.7.2' } 'older' { '4.6.2-4.7.1' } default { 'none' } }
+    $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $nativeArch = $null
+    try { $nativeArch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
+    if (-not $nativeArch) { $nativeArch = $env:PROCESSOR_ARCHITECTURE }
+    $arch = switch -Regex ($nativeArch) { '^ARM64$' { 'arm64' } '^x86$' { 'x86' } default { 'x64' } }
+    [pscustomobject]@{
+        Release        = $release
+        Fw             = $fw
+        FwLabel        = $label
+        Net35          = $net35
+        Build          = [int]$cv.CurrentBuildNumber
+        Ubr            = $cv.UBR
+        DisplayVersion = [string]$cv.DisplayVersion
+        Arch           = $arch
+    }
+}
+
+function Get-FrameworkRequiredFixes {
+    param([Parameter(Mandatory)]$State)
+    $key = if ($State.Build -ge 28000) { 28000 } else { $State.Build }
+    $rows = @($FrameworkFixTable | Where-Object {
+            $_.Builds -contains $key -and (
+                ($State.Fw -and $_.Fw -contains $State.Fw) -or
+                ($State.Net35 -and $_.Fw -contains '35'))
+        })
+    $seen = @{}
+    foreach ($r in $rows) {
+        if ($seen.ContainsKey($r.Kb)) { continue }
+        $seen[$r.Kb] = $true
+        $r
+    }
+}
+
+function Get-InstalledUpdateRecord {
+    $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        foreach ($h in @(Get-HotFix -ErrorAction Stop)) {
+            [void]$kbs.Add(([string]$h.HotFixID) -replace '(?i)^KB', '')
+        }
+    }
+    catch { }
+    $latestMonth = ''
+    try {
+        $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+        $count = $searcher.GetTotalHistoryCount()
+        if ($count -gt 0) {
+            foreach ($h in @($searcher.QueryHistory(0, $count))) {
+                if ($h.Operation -ne 1 -or $h.ResultCode -notin 2, 3) { continue }
+                $title = [string]$h.Title
+                foreach ($m in [regex]::Matches($title, 'KB(\d{6,8})')) { [void]$kbs.Add($m.Groups[1].Value) }
+                if ($title -match '\.NET Framework' -and $title -match '^(\d{4}-\d{2}) ') {
+                    if ($Matches[1] -gt $latestMonth) { $latestMonth = $Matches[1] }
+                }
+            }
+        }
+    }
+    catch { }
+    [pscustomobject]@{ Kbs = $kbs; LatestFrameworkMonth = $latestMonth }
+}
+
+function Test-FrameworkFixInstalled {
+    param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)]$Record)
+    if ($Record.Kbs.Contains([string]$Row.Kb)) { return $true }
+    if ($Row.Cu -and $Record.LatestFrameworkMonth -and ($Record.LatestFrameworkMonth -ge $FrameworkFixMonth)) { return $true }
+    return $false
+}
+
+function Find-FrameworkWuUpdates {
+    param([string[]]$MissingKbs)
+    $disableAccess = $null
+    try { $disableAccess = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction Stop).DisableWindowsUpdateAccess } catch { }
+    if ($disableAccess -eq 1) {
+        Write-DnLog 'Windows Update: DisableWindowsUpdateAccess=1. Skipping the Windows Update search.' 'WARN'
+        return $null
+    }
+    try {
+        $session = New-Object -ComObject Microsoft.Update.Session
+        $session.ClientApplicationID = 'DotNetUpdate'
+        $searcher = $session.CreateUpdateSearcher()
+        Write-DnLog 'Windows Update: searching for .NET Framework updates...'
+        $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+        $picked = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $result.Updates.Count; $i++) {
+            $u = $result.Updates.Item($i)
+            $title = [string]$u.Title
+            $ids = @($u.KBArticleIDs | ForEach-Object { [string]$_ })
+            $isMissingFix = @($ids | Where-Object { $MissingKbs -contains $_ }).Count -gt 0
+            $isFramework = ($title -match '\.NET Framework') -and ($title -notmatch '(?i)\bPreview\b')
+            if ($isMissingFix -or $isFramework) { $picked.Add($u) | Out-Null }
+        }
+        return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
+    }
+    catch {
+        Write-DnLog ("Windows Update search failed: {0}" -f $_.Exception.Message) 'WARN'
+        return $null
+    }
+}
+
+function Install-FrameworkWuUpdates {
+    param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][object[]]$Updates)
+    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $Updates) {
+        try { if (-not $u.EulaAccepted) { $u.AcceptEula() } } catch { }
+        [void]$coll.Add($u)
+    }
+    Write-DnLog ("Windows Update: downloading {0} update(s)..." -f $coll.Count)
+    $downloader = $Session.CreateUpdateDownloader()
+    $downloader.Updates = $coll
+    $dl = $downloader.Download()
+    Write-DnLog ("Windows Update: download ResultCode={0} (2=Succeeded 3=SucceededWithErrors 4=Failed)" -f $dl.ResultCode)
+    $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $coll) {
+        if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-DnLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
+    }
+    if ($ready.Count -eq 0) {
+        return [pscustomobject]@{ Failed = $true; RebootRequired = $false }
+    }
+    Write-DnLog 'Windows Update: installing...'
+    $installer = $Session.CreateUpdateInstaller()
+    $installer.Updates = $ready
+    $inst = $installer.Install()
+    $failed = $false
+    for ($i = 0; $i -lt $ready.Count; $i++) {
+        $one = $inst.GetUpdateResult($i)
+        $ok = $one.ResultCode -in 2, 3
+        if (-not $ok) { $failed = $true }
+        Write-DnLog ("{0}: ResultCode={1} HResult=0x{2:X8}" -f $ready.Item($i).Title, $one.ResultCode, ([int64]$one.HResult -band 0xFFFFFFFFL)) $(if ($ok) { 'INFO' } else { 'ERROR' })
+    }
+    return [pscustomobject]@{ Failed = $failed; RebootRequired = [bool]$inst.RebootRequired }
+}
+
+function Get-CatalogPackageUrls {
+    param([Parameter(Mandatory)][string]$Kb, [Parameter(Mandatory)][string]$Arch)
+    $search = Invoke-WebRequest -Uri ("{0}/Search.aspx?q=KB{1}" -f $CatalogBase, $Kb) -UseBasicParsing -TimeoutSec 60
+    $ids = @([regex]::Matches($search.Content, 'goToDetails\("([0-9a-fA-F-]{36})"\)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    $urls = New-Object System.Collections.Generic.List[string]
+    $pattern = '(?i)-kb{0}-{1}[-_]' -f $Kb, [regex]::Escape($Arch)
+    foreach ($id in $ids) {
+        $body = @{ updateIDs = ('[{{"size":0,"languages":"","uidInfo":"{0}","updateID":"{0}"}}]' -f $id) }
+        $dialog = Invoke-WebRequest -Uri ("{0}/DownloadDialog.aspx" -f $CatalogBase) -Method Post -Body $body -UseBasicParsing -TimeoutSec 60
+        foreach ($m in [regex]::Matches($dialog.Content, 'https?://[^''"\s]+\.msu')) {
+            $url = $m.Value
+            $name = ($url -split '/')[-1]
+            if ($name -match $pattern -and -not $urls.Contains($url)) { $urls.Add($url) }
+        }
+    }
+    return $urls.ToArray()
+}
+
+function Install-FrameworkCatalogFix {
+    param([Parameter(Mandatory)][string]$Kb, [Parameter(Mandatory)][string]$Arch)
+    $urls = @(Get-CatalogPackageUrls -Kb $Kb -Arch $Arch)
+    if ($urls.Count -eq 0) {
+        Write-DnLog ("Catalog: no {0} .msu for KB{1}. Install it from Windows Update." -f $Arch, $Kb) 'WARN'
+        return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+    }
+    $wu = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
+    if ($wu -and $wu.StartType -eq 'Disabled') {
+        Write-DnLog 'wusa needs the Windows Update service (wuauserv), and it is disabled.' 'ERROR'
+        return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+    }
+    foreach ($url in $urls) {
+        $file = Join-Path $WorkingDirectory (($url -split '/')[-1])
+        try {
+            Write-DnLog ("Catalog: downloading {0}" -f $url)
+            $wc = New-Object Net.WebClient
+            $wc.Headers.Add('User-Agent', "DotNetUpdate/$ScriptVersion")
+            $wc.DownloadFile($url, $file)
+            Write-DnLog ("Installing KB{0} with wusa /quiet /norestart..." -f $Kb)
+            $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wusa.exe') -ArgumentList ('"{0}"' -f $file), '/quiet', '/norestart' -PassThru -Wait -WindowStyle Hidden
+            $code = [int64]$p.ExitCode -band 0xFFFFFFFFL
+            Write-DnLog ("wusa exit code: 0x{0:X8}" -f $code)
+            switch ($code) {
+                0 { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+                3010 { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
+                0x00240006 { Write-DnLog ("KB{0} is already installed." -f $Kb); return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+                0x80240017L { Write-DnLog ("KB{0} package is not applicable to this PC." -f $Kb) 'WARN' }
+                default { Write-DnLog ("wusa failed for KB{0}." -f $Kb) 'ERROR' }
+            }
+        }
+        catch {
+            Write-DnLog $_.Exception.Message 'ERROR'
+        }
+        finally {
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+}
+
+function Invoke-DotNetFrameworkUpdate {
+    Write-Host ''
+    Write-DnLog '===== .NET FRAMEWORK / ASP.NET ====='
+    $state = Get-DotNetFrameworkState
+    if (-not $state.Fw -and -not $state.Net35) {
+        Write-DnVerdict -Status '.NET FRAMEWORK - NOT DETECTED' -Detail 'No .NET Framework 3.5 or 4.x registration found.'
+        return 0
+    }
+    Write-DnLog ("Windows build {0}.{1} ({2}) {3} | .NET Framework 4.x={4} (Release {5}) | 3.5 enabled={6}" -f `
+            $state.Build, $state.Ubr, $state.DisplayVersion, $state.Arch, $state.FwLabel, $state.Release, $state.Net35)
+
+    $required = @(Get-FrameworkRequiredFixes -State $state)
+    $record = Get-InstalledUpdateRecord
+    if ($required.Count -eq 0) {
+        Write-DnLog ("No {0} security update is published for Windows build {1} with .NET Framework {2}. Upgrade Windows to a supported version." -f $FrameworkFixCve, $state.Build, $state.FwLabel) 'WARN'
+    }
+    foreach ($r in $required) {
+        $have = Test-FrameworkFixInstalled -Row $r -Record $record
+        Write-DnLog ("{0} KB{1} {2}: {3}" -f $FrameworkFixCve, $r.Kb, $r.Product, $(if ($have) { 'INSTALLED' } else { 'MISSING' }))
+    }
+    $missing = @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
+
+    $wu = Find-FrameworkWuUpdates -MissingKbs @($missing | ForEach-Object { [string]$_.Kb })
+    $offered = @(if ($wu) { $wu.Updates })
+    foreach ($u in $offered) {
+        Write-DnLog ("Windows Update offers: {0}" -f $u.Title)
+    }
+
+    if ($CheckOnly) {
+        if ($missing.Count -gt 0 -or $offered.Count -gt 0) {
+            Write-DnVerdict -Status '.NET FRAMEWORK - UPDATE AVAILABLE' `
+                -Detail ("{0} missing: {1}. Windows Update offers {2} .NET Framework update(s)." -f $FrameworkFixCve, $(if ($missing.Count) { ($missing | ForEach-Object { "KB$($_.Kb)" }) -join ', ' } else { 'none' }), $offered.Count)
+            return 2
+        }
+        if ($required.Count -eq 0) {
+            Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
+                -Detail ("Build {0} has no {1} update. Upgrade Windows." -f $state.Build, $FrameworkFixCve)
+            return 2
+        }
+        Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' -Detail ("{0} security update is installed." -f $FrameworkFixCve)
+        return 0
+    }
+
+    if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
+        New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
+    }
+
+    $failures = 0
+    $reboot = $false
+    if ($offered.Count -gt 0) {
+        try {
+            $res = Install-FrameworkWuUpdates -Session $wu.Session -Updates $offered
+            if ($res.Failed) { $failures++ }
+            if ($res.RebootRequired) { $reboot = $true }
+        }
+        catch {
+            Write-DnLog ("Windows Update install failed: {0}" -f $_.Exception.Message) 'ERROR'
+            $failures++
+        }
+    }
+
+    $record = Get-InstalledUpdateRecord
+    $installedNow = @{}
+    foreach ($r in @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })) {
+        Write-DnLog ("KB{0} is still missing. Trying the Microsoft Update Catalog." -f $r.Kb)
+        try {
+            $res = Install-FrameworkCatalogFix -Kb $r.Kb -Arch $state.Arch
+            if ($res.Installed) { $installedNow[$r.Kb] = $true }
+            if ($res.RebootRequired) { $reboot = $true }
+            if ($res.Failed) { $failures++ }
+        }
+        catch {
+            Write-DnLog ("Catalog install of KB{0} failed: {1}" -f $r.Kb, $_.Exception.Message) 'ERROR'
+            $failures++
+        }
+    }
+
+    $record = Get-InstalledUpdateRecord
+    $stillMissing = @($required | Where-Object { -not $installedNow.ContainsKey($_.Kb) -and -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
+    $rebootText = if ($reboot) { ' Reboot is required to finish. Not rebooting.' } else { '' }
+    if ($reboot) { Write-DnLog 'PENDING_REBOOT' 'WARN' }
+
+    if ($stillMissing.Count -gt 0) {
+        $list = ($stillMissing | ForEach-Object { "KB$($_.Kb)" }) -join ', '
+        if ($failures -gt 0) {
+            Write-DnVerdict -Status '.NET FRAMEWORK - ERROR, PATCH NOT INSTALLED' -Detail ("{0} still missing: {1}.{2}" -f $FrameworkFixCve, $list, $rebootText)
+            return 1
+        }
+        Write-DnVerdict -Status '.NET FRAMEWORK - STILL MISSING AFTER ATTEMPT' -Detail ("{0} still missing: {1}. Reboot or re-run -CheckOnly.{2}" -f $FrameworkFixCve, $list, $rebootText)
+        return 2
+    }
+    if ($required.Count -eq 0) {
+        Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
+            -Detail ("Build {0} has no {1} update. Upgrade Windows.{2}" -f $state.Build, $FrameworkFixCve, $rebootText)
+        return 2
+    }
+    if ($failures -gt 0) {
+        Write-DnLog ("Note: {0} install step(s) failed, but the {1} update is installed." -f $failures, $FrameworkFixCve) 'WARN'
+    }
+    Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' -Detail ("{0} security update is installed.{1}" -f $FrameworkFixCve, $rebootText)
+    return 0
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 # --- main ---
 Write-DnLog ("DotNetUpdate {0}" -f $ScriptVersion)
 Write-DnLog ("User: {0} | CheckOnly={1} Force={2}" -f `
         [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force)
-Write-DnLog 'Policy: same-major security patches only for .NET 6+ (Runtime / Desktop / ASP.NET / SDK). Never jumps majors.'
 
-$installed = @(Get-InstalledDotNetComponents)
-if ($installed.Count -eq 0) {
-    Write-DnVerdict -Status 'SKIPPED - NO .NET 6+ DETECTED' -Detail 'No Microsoft.NETCore / Desktop / AspNetCore / SDK majors >= 6 found under Program Files\dotnet.'
-    Complete-Dn -Code 0
-    return
-}
+$coreCode = 1
+try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
+catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
 
-if ($Architecture -and $Architecture.Count -gt 0) {
-    $wantArch = @($Architecture | ForEach-Object { $_.ToLowerInvariant() })
-    $installed = @($installed | Where-Object { $wantArch -contains $_.Architecture })
-}
+$frameworkCode = 1
+try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }
+catch { Write-DnLog (".NET Framework check failed: {0}" -f $_.Exception.Message) 'ERROR' }
 
-Write-DnLog ("Detected {0} component(s):" -f $installed.Count)
-foreach ($c in ($installed | Sort-Object Major, Kind, Architecture)) {
-    Write-DnLog ("  {0,-12} major={1} arch={2} installed={3}" -f $c.Kind, $c.Major, $c.Architecture, $c.Version)
-}
-
-$metaCache = @{}
-$plan = New-Object System.Collections.Generic.List[object]
-$unknown = 0
-
-foreach ($c in $installed) {
-    if (-not $metaCache.ContainsKey($c.Major)) {
-        try {
-            $metaCache[$c.Major] = Get-DotNetReleaseMetadata -Major $c.Major
-        }
-        catch {
-            Write-DnLog ("Failed metadata for {0}.0: {1}" -f $c.Major, $_.Exception.Message) 'ERROR'
-            $metaCache[$c.Major] = $null
-            $unknown++
-            continue
-        }
-    }
-    $meta = $metaCache[$c.Major]
-    if (-not $meta) { continue }
-
-    $targetText = if ($c.Kind -eq 'SDK') { [string]$meta.'latest-sdk' } else { [string]$meta.'latest-runtime' }
-    $target = ConvertTo-DnVersion $targetText
-    $local = $c.VersionObj
-    $needs = $false
-    if ($Force) { $needs = $true }
-    elseif ($local -and $target -and ($local -lt $target)) { $needs = $true }
-    elseif (-not $target) { $unknown++; continue }
-
-    $url = Resolve-DotNetInstallerUrl -Meta $meta -Kind $c.Kind -TargetVersion $targetText `
-        -Architecture $c.Architecture -Major $c.Major -AkaSlug $c.AkaSlug
-    $plan.Add([pscustomobject]@{
-            Kind         = $c.Kind
-            Major        = $c.Major
-            Architecture = $c.Architecture
-            Installed    = $c.Version
-            Target       = $targetText
-            NeedsUpdate  = $needs
-            AkaSlug      = $c.AkaSlug
-            Url          = $url
-        }) | Out-Null
-}
-
-Write-Host ''
-Write-DnLog '===== ASSESSMENT ====='
-foreach ($p in $plan) {
-    $state = if ($p.NeedsUpdate) { 'UPDATE_AVAILABLE' } else { 'UP_TO_DATE' }
-    Write-DnLog ("{0,-12} {1}.x {2,-8} local={3,-12} latest={4,-12} {5}" -f `
-            $p.Kind, $p.Major, $p.Architecture, $p.Installed, $p.Target, $state)
-}
-
-$toUpdate = @($plan | Where-Object { $_.NeedsUpdate })
-if ($toUpdate.Count -eq 0 -and $unknown -eq 0) {
-    Write-DnVerdict -Status 'UP TO DATE - NO UPDATES NEEDED' `
-        -Detail 'All installed .NET 6+ components are on/above the latest patch for their major.'
-    Complete-Dn -Code 0
-    return
-}
-
-if ($CheckOnly) {
-    if ($toUpdate.Count -gt 0) {
-        Write-DnVerdict -Status 'UPDATE AVAILABLE - UPDATES NEEDED' `
-            -Detail ("{0} component(s) behind latest same-major security release." -f $toUpdate.Count)
-        Complete-Dn -Code 2
-        return
-    }
-    Write-DnVerdict -Status 'UNKNOWN - COULD NOT VERIFY' -Detail 'One or more majors failed release-metadata lookup.'
-    Complete-Dn -Code 1
-    return
-}
-
-if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
-    New-Item -ItemType Directory -Path $WorkingDirectory -Force | Out-Null
-}
-
-$failures = 0
-$updated = 0
-foreach ($p in $toUpdate) {
-    Write-DnLog ("--- Updating {0} {1}.x ({2}) {3} -> {4} ---" -f $p.Kind, $p.Major, $p.Architecture, $p.Installed, $p.Target)
-    $file = Join-Path $WorkingDirectory ("{0}-{1}.0-{2}.exe" -f $p.AkaSlug, $p.Major, $p.Architecture)
-    try {
-        $code = Install-DotNetPackage -Url $p.Url -DestPath $file
-        if ($code -eq 0 -or $code -eq 3010) {
-            $updated++
-            if ($code -eq 3010) {
-                Write-DnLog 'Installer requested reboot (3010) - patch applied; reboot when convenient.' 'WARN'
-            }
-        }
-        else {
-            Write-DnLog ("Installer failed with exit {0}" -f $code) 'ERROR'
-            $failures++
-        }
-    }
-    catch {
-        Write-DnLog $_.Exception.Message 'ERROR'
-        $failures++
-    }
-}
-
-# Re-scan
-$after = @(Get-InstalledDotNetComponents)
-$stillBehind = 0
-foreach ($p in $toUpdate) {
-    $now = @($after | Where-Object {
-            $_.Kind -eq $p.Kind -and $_.Major -eq $p.Major -and $_.Architecture -eq $p.Architecture
-        }) | Select-Object -First 1
-    $target = ConvertTo-DnVersion $p.Target
-    if ($now -and $target -and ($now.VersionObj -ge $target)) {
-        Write-DnLog ("OK {0} {1}.x {2}: now {3}" -f $p.Kind, $p.Major, $p.Architecture, $now.Version)
-    }
-    else {
-        $cur = if ($now) { $now.Version } else { '(missing)' }
-        Write-DnLog ("STILL BEHIND {0} {1}.x {2}: {3} (target {4})" -f $p.Kind, $p.Major, $p.Architecture, $cur, $p.Target) 'WARN'
-        $stillBehind++
-    }
-}
-
-if ($stillBehind -gt 0) {
-    if ($failures -gt 0) {
-        Write-DnVerdict -Status 'ERROR - ONE OR MORE INSTALLS FAILED' `
-            -Detail ("updated={0} failures={1} stillBehind={2}" -f $updated, $failures, $stillBehind)
-        Complete-Dn -Code 1
-        return
-    }
-    Write-DnVerdict -Status 'UPDATE AVAILABLE - STILL BEHIND AFTER ATTEMPT' `
-        -Detail ("updated={0} stillBehind={1}. Reboot or re-run -CheckOnly." -f $updated, $stillBehind)
-    Complete-Dn -Code 2
-    return
-}
-
-# Host is current: do not ERROR on download attempts that Desktop (or another package) already covered.
-if ($failures -gt 0) {
-    Write-DnLog ("Note: {0} install attempt(s) failed, but all targets are current after re-scan." -f $failures) 'WARN'
-}
-Write-DnVerdict -Status 'UPDATED - ON LATEST SAME-MAJOR PATCHES' `
-    -Detail ("Successfully patched {0} component(s)." -f $updated)
-Complete-Dn -Code 0
+$finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 } elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 } else { 0 }
+Write-DnLog (".NET 6+ result={0} | .NET Framework result={1} | ResultCode={2}" -f $coreCode, $frameworkCode, $finalCode)
+Complete-Dn -Code $finalCode
 return

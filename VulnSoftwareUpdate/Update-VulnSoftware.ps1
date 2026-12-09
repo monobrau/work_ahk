@@ -142,12 +142,12 @@ function Get-VulnCatalog {
             Notes = 'Updates an installed Home PCs copy via Dell''s bootstrapper. Skips OS Recovery, Remediation, and TechHub. Does not install when absent.'
         }
         [pscustomobject]@{
-            Id = 'DotNet'; Name = '.NET 6+ Runtime / Desktop / ASP.NET / SDK'
+            Id = 'DotNet'; Name = '.NET Framework / ASP.NET and .NET 6+ Runtime / Desktop / ASP.NET Core / SDK'
             Method = 'Delegate'
             DelegatePath = 'DotNetUpdate/Update-DotNetRuntimes.ps1'
             ResultVariable = 'DotNetUpdateResultCode'
             AlwaysRun = $true
-            Notes = 'Same-major security patches only; never jumps majors'
+            Notes = '.NET Framework security updates (no reboot); .NET 6+ same-major security patches only, never jumps majors'
         }
         [pscustomobject]@{
             Id = 'VcRedistLegacy'; Name = 'Visual C++ 2005-2013 Redistributable'
