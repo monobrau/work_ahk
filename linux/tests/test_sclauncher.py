@@ -554,6 +554,12 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "famousashtray" not in hosted
     huntress = input_specs(tools["Huntress silent install"].flags)
     assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
+    repair = tools["NemesIIS repair"]
+    assert "-SaveEvidence" not in build_snippet(repair, scan=False)
+    evidence = build_snippet(repair, scan=True, options=frozenset({"SaveEvidence", "AutoReboot"}))
+    assert evidence.splitlines()[3].endswith("-CheckOnly -SaveEvidence -Exit")
+    rebooted = build_snippet(repair, scan=False, options=frozenset({"SaveEvidence", "AutoReboot"}))
+    assert "-Reboot" in rebooted and "-SaveEvidence" in rebooted
 
 
 def test_the_minimize_button_hides_a_new_launcher_and_leaves_an_old_one():

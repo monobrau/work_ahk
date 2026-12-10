@@ -34,7 +34,7 @@ LocalDefaultsPath := A_ScriptDir "\local-defaults.ini"
 ;        ScanOnly RunOnly PositionalDry Domain CacheBust RebootAdvisory AlwaysNote ConnectSecure
 ;        SkipIfRunning ResetPlatform SentinelOneInstall SentinelOneUnload HuntressInstall AutomateGpo ScreenConnectGpo WebrootUninstallGpo BackupsOnlyDefault ClearAllBackupContent
 ;        PowerIdle FastStartup EolAudit EolAuditGpo PupBlock
-;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary Help StaleAge
+;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary SaveEvidence Help StaleAge
 HelpIntroText := Format("
 (
 SC Tool Launcher copies a ScreenConnect-ready snippet to the clipboard.
@@ -1111,8 +1111,8 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "UaVer", "1.0.0",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly AutoReboot NoExit AlwaysNote",
-        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. For -SaveEvidence or -PublicFacing, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
+        "Flags", "CheckOnly AutoReboot SaveEvidence NoExit AlwaysNote",
+        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
         "ClipboardNote", "NOTE: NemesIIS repair (CVE-2026-105519 out-of-band update + CVE-2026-142748 .NET Framework). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
     ),
     Map(
@@ -1651,6 +1651,7 @@ ShowGui(*) {
     gCtrls["AllowServer"] := gGui.Add("Checkbox", "vOptAllowServer", "Allow Windows Server (asks before copy)")
     gCtrls["SkipFido"] := gGui.Add("Checkbox", "vOptSkipFido", "Skip Fido (download the hosted ISO)")
     gCtrls["IncludeSummary"] := gGui.Add("Checkbox", "vOptIncludeSummary", "Include summary and suggestions")
+    gCtrls["SaveEvidence"] := gGui.Add("Checkbox", "vOptSaveEvidence", "Save evidence first (before any change or restart)")
     gCtrls["LblHuntressRebootAt"] := gGui.Add("Text", "Section", "Reboot at (endpoint local time)")
     gCtrls["HuntressRebootAt"] := gGui.Add("DateTime", "w220 vHuntressRebootAt", "yyyy-MM-dd HH:mm")
     gCtrls["HuntressRebootAt"].Value := DefaultHuntressRebootAt()
@@ -1762,7 +1763,7 @@ ShowGui(*) {
         "LblMode", "ModeScan", "ModeUpdate",
         "LblOptions", "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
         "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning", "ResetPlatform",
-        "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "LblHuntressRebootAt", "HuntressRebootAt",
+        "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "LblHuntressRebootAt", "HuntressRebootAt",
         "LblProduct", "Product", "ProductMulti",
         "LblPupFamily", "PupFamily",
         "LblVendor", "Vendor", "LblAvSecret", "AvSecret",
@@ -1862,7 +1863,7 @@ ReflowGui() {
         else if (InStr(key, "Mode") = 1 || InStr(key, "Fmt") = 1 || key = "Force" || key = "ForceAppShutdown"
             || key = "IncludeBrowsers" || key = "Uninstall" || key = "Detailed" || key = "BlockReinstall"
             || key = "RemoveSupportAssistant" || key = "ClearAllBackupContent" || key = "SkipIfRunning"
-            || key = "ResetPlatform" || key = "AutoReboot" || key = "AllowServer" || key = "SkipFido" || key = "IncludeSummary"
+            || key = "ResetPlatform" || key = "AutoReboot" || key = "AllowServer" || key = "SkipFido" || key = "IncludeSummary" || key = "SaveEvidence"
             || key = "S1Quiet" || key = "AutomateLinkToDomain")
             ch := 20
 
@@ -2183,7 +2184,7 @@ RefreshOptionEnable(*) {
             "LblMode", "ModeScan", "ModeUpdate", "LblOptions",
             "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
             "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning",
-            "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "LblHuntressRebootAt", "HuntressRebootAt",
+            "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "LblHuntressRebootAt", "HuntressRebootAt",
             "LblProduct", "Product", "ProductMulti", "LblPupFamily", "PupFamily",
             "LblVendor", "Vendor", "LblAvSecret", "AvSecret",
             "LblDomainController", "DomainController", "LblDomain", "Domain",
@@ -2249,6 +2250,7 @@ RefreshOptionEnable(*) {
     showAllowServer := ToolHasFlag(t, "AllowServer")
     showSkipFido := ToolHasFlag(t, "SkipFido")
     showIncludeSummary := ToolHasFlag(t, "IncludeSummary")
+    showSaveEvidence := ToolHasFlag(t, "SaveEvidence")
     showSentinelOne := ToolHasFlag(t, "SentinelOneInstall")
     showSentinelOneUnload := ToolHasFlag(t, "SentinelOneUnload")
     showHuntress := ToolHasFlag(t, "HuntressInstall")
@@ -2292,6 +2294,7 @@ RefreshOptionEnable(*) {
         gCtrls["AllowServer"].Value := 0
     SetCtrlShown(gCtrls["SkipFido"], showSkipFido)
     SetCtrlShown(gCtrls["IncludeSummary"], showIncludeSummary)
+    SetCtrlShown(gCtrls["SaveEvidence"], showSaveEvidence)
     if (showHuntress) {
         if gCtrls["Force"].Value && gCtrls["AutoReboot"].Value
             gCtrls["AutoReboot"].Value := 0
@@ -2405,7 +2408,7 @@ RefreshOptionEnable(*) {
 
     anyOpt := showForce || showForceApp || showBrowsers || showUninstall || showDetailed
         || showBlock || showRmHpsa || showClearAllBackup || showSkipIfRunning || showResetPlatform
-        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showGpoLink
+        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showSaveEvidence || showGpoLink
     SetCtrlShown(gCtrls["LblOptions"], anyOpt)
 
     ; Find-only tools: hide "Apply" mode entirely
@@ -2723,6 +2726,8 @@ BuildSwitches(tool, isScan, isCommands) {
         sw.Push("-Detailed")
     if CtrlActive(gCtrls["IncludeSummary"]) && gCtrls["IncludeSummary"].Value
         sw.Push("-IncludeSummary")
+    if ToolHasFlag(tool, "SaveEvidence") && CtrlActive(gCtrls["SaveEvidence"]) && gCtrls["SaveEvidence"].Value
+        sw.Push("-SaveEvidence")
 
     if ToolHasFlag(tool, "Delete") && !isScan
         sw.Push("-Delete")
@@ -3427,6 +3432,8 @@ DescribeSelection(tool, isScan) {
         parts.Push("Allow Server")
     if CtrlActive(gCtrls["IncludeSummary"]) && gCtrls["IncludeSummary"].Value
         parts.Push("Summary and suggestions")
+    if CtrlActive(gCtrls["SaveEvidence"]) && gCtrls["SaveEvidence"].Value
+        parts.Push("Save evidence")
     if CtrlActive(gCtrls["SkipFido"]) && gCtrls["SkipFido"].Value
         parts.Push("Skip Fido")
     if ToolHasFlag(tool, "BackupsOnlyDefault") {

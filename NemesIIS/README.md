@@ -63,4 +63,4 @@ If a server may have been compromised, patching does not remove what an attacker
 $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.0.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/NemesIIS/Repair-NemesIIS.ps1?ref=main'); & ([scriptblock]::Create($script)) -CheckOnly -NoExit
 ```
 
-ScreenConnect: see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (2 hour timeout; a cumulative update can take most of that on Server 2016). Or ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot`.
+ScreenConnect: see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (2 hour timeout; a cumulative update can take most of that on Server 2016). Or ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot` and its Save evidence box adds `-SaveEvidence`.

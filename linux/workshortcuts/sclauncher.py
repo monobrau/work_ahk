@@ -274,6 +274,8 @@ def option_specs(tool: ScTool) -> list[tuple[str, str]]:
         rows.append(("SkipFido", "Skip Fido (download the hosted ISO)"))
     if "IncludeSummary" in flags:
         rows.append(("IncludeSummary", "Include summary and suggestions"))
+    if "SaveEvidence" in flags:
+        rows.append(("SaveEvidence", "Save evidence first (before any change or restart)"))
     return rows
 
 
@@ -1251,6 +1253,8 @@ def _switches(
         parts.append("-Detailed")
     if "IncludeSummary" in chosen and "IncludeSummary" in flags:
         parts.append("-IncludeSummary")
+    if "SaveEvidence" in chosen and "SaveEvidence" in flags:
+        parts.append("-SaveEvidence")
     if "Delete" in flags and not scan:
         parts.append("-Delete")
     if "BackupsOnlyDefault" in flags:
