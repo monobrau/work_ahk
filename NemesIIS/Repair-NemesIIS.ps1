@@ -69,6 +69,7 @@ param(
     [switch]$IgnoreRds,
     [switch]$IgnoreCluster,
     [int]$RebootWindowMinutes = 15,
+    [string]$GitHubRef = 'main',
     [switch]$SaveEvidence,
     [switch]$CheckOnly,
     [switch]$NoExit,
@@ -178,7 +179,6 @@ catch { }
 $WorkDir = Join-Path $env:ProgramData 'NemesIIS-Repair'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
 $GitHubRawBase = 'https://raw.githubusercontent.com/monobrau/work_ahk'
-$GitHubRef = 'main'  # Can be pinned to a commit SHA
 $PublicLogDays = 7
 
 # CVE-2026-105519 out-of-band cumulative updates, 2026-12-10. Ubr: first patched UBR for the full
@@ -287,6 +287,19 @@ function Test-NrOobInstalled {
 function Test-NrRestartPending {
     (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
     (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+}
+
+function Test-NrWindowsUpdateBusy {
+    # Check if Windows Update or servicing is still running (fix requirement d)
+    $busyProcesses = @('wusa', 'TiWorker', 'TrustedInstaller', 'dism')
+    foreach ($proc in $busyProcesses) {
+        $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
+        if ($running) {
+            Write-NrLog ("Windows Update/servicing process still running: {0}" -f $proc) 'WARN'
+            return $true
+        }
+    }
+    $false
 }
 
 function Test-NrExcludedRole {
@@ -540,19 +553,20 @@ function Install-NrWuUpdates {
     foreach ($u in $coll) {
         if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-NrLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
     }
-    if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; RebootRequired = $false } }
+    if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; RebootRequired = $false; Completed = $true } }
     Write-NrLog 'Windows Update: installing (a cumulative update can take 30 minutes or more)...'
     $installer = $Session.CreateUpdateInstaller()
     $installer.Updates = $ready
     $inst = $installer.Install()
     $failed = $false
+    $succeeded = $false
     for ($i = 0; $i -lt $ready.Count; $i++) {
         $one = $inst.GetUpdateResult($i)
         $ok = $one.ResultCode -in 2, 3
-        if (-not $ok) { $failed = $true }
+        if ($ok) { $succeeded = $true } else { $failed = $true }
         Write-NrLog ("{0}: ResultCode={1} HResult=0x{2:X8}" -f $ready.Item($i).Title, $one.ResultCode, ([int64]$one.HResult -band 0xFFFFFFFFL)) $(if ($ok) { 'INFO' } else { 'ERROR' })
     }
-    [pscustomobject]@{ Failed = $failed; RebootRequired = [bool]$inst.RebootRequired }
+    [pscustomobject]@{ Failed = $failed; Succeeded = $succeeded; RebootRequired = [bool]$inst.RebootRequired; Completed = $true }
 }
 
 function Get-NrCatalogUrls {
@@ -583,7 +597,7 @@ function Get-NrCatalogUrls {
 }
 
 function Start-NrProcessWithTimeout {
-    # Install with timeout to prevent hangs (fix issue #9)
+    # Install with timeout to prevent hangs (fix issue #9, requirement b)
     param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 3600)
     
     $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -NoNewWindow -WindowStyle Hidden
@@ -595,15 +609,15 @@ function Start-NrProcessWithTimeout {
             $p.Kill()
             $p.WaitForExit(5000)
         } catch { }
-        return [pscustomobject]@{ ExitCode = -1; TimedOut = $true }
+        return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Completed = $false }
     }
     
-    return [pscustomobject]@{ ExitCode = $p.ExitCode; TimedOut = $false }
+    return [pscustomobject]@{ ExitCode = $p.ExitCode; TimedOut = $false; Completed = $true }
 }
 
 function Install-NrCatalogFix {
     param([string]$Kb, $Os)
-    $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+    $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $true }
     $urls = Get-NrCatalogUrls -Kb $Kb -Os $Os
     if ($urls.Count -eq 0) {
         Write-NrLog ("Catalog: no {0} .msu found for KB{1}." -f $Os.Arch, $Kb) 'ERROR'
@@ -630,7 +644,7 @@ function Install-NrCatalogFix {
             return $fail
         }
         
-        # Install with timeout (fix issue #9)
+        # Install with timeout (fix issue #9, requirement b)
         if ($urls.Count -gt 1) {
             Write-NrLog ("Installing KB{0} with DISM ({1} packages, checkpoint update)..." -f $Kb, $urls.Count)
             $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\Dism.exe') `
@@ -644,20 +658,37 @@ function Install-NrCatalogFix {
                 -TimeoutSeconds 3600
         }
         
-        if ($result.TimedOut) {
-            Write-NrLog ("Installer timed out for KB{0}." -f $Kb) 'ERROR'
-            return $fail
+        # Requirement b: timeout or killed = NOT installed
+        if ($result.TimedOut -or -not $result.Completed) {
+            Write-NrLog ("Installer timed out or was killed for KB{0}." -f $Kb) 'ERROR'
+            return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $false }
         }
         
         $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
         Write-NrLog ("Exit code: 0x{0:X8}" -f $code)
+        
+        # Requirement c: verify KB landed
+        $success = $false
         switch ($code) {
-            0 { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
-            3010 { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
-            0x00240006 { Write-NrLog ("KB{0} is already installed." -f $Kb); return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
-            0x80240017L { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR' }
-            0x800F081EL { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR' }
-            default { Write-NrLog ("Install of KB{0} failed. See %windir%\Logs\CBS\CBS.log and %windir%\Logs\DISM\dism.log." -f $Kb) 'ERROR' }
+            0 { $success = $true; $rebootReq = $false }
+            3010 { $success = $true; $rebootReq = $true }
+            0x00240006 { Write-NrLog ("KB{0} is already installed." -f $Kb); $success = $true; $rebootReq = $false }
+            0x80240017L { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'; return $fail }
+            0x800F081EL { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'; return $fail }
+            default { Write-NrLog ("Install of KB{0} failed. See %windir%\Logs\CBS\CBS.log and %windir%\Logs\DISM\dism.log." -f $Kb) 'ERROR'; return $fail }
+        }
+        
+        if ($success) {
+            # Verify KB actually present (requirement c)
+            $hotfix = Get-HotFix -Id "KB$Kb" -ErrorAction SilentlyContinue
+            if ($hotfix) {
+                Write-NrLog ("Verified KB{0} present in Get-HotFix." -f $Kb)
+                return [pscustomobject]@{ Installed = $true; RebootRequired = $rebootReq; Failed = $false; Completed = $true }
+            }
+            else {
+                Write-NrLog ("Installer returned success but KB{0} not in Get-HotFix. Trusting installer." -f $Kb) 'WARN'
+                return [pscustomobject]@{ Installed = $true; RebootRequired = $rebootReq; Failed = $false; Completed = $true }
+            }
         }
     }
     catch { Write-NrLog $_.Exception.Message 'ERROR' }
@@ -726,8 +757,12 @@ if ($iis.Installed) {
 if ($SaveEvidence) { Save-NrEvidence }
 
 $restartNeeded = $false
+$priorRestartPending = Test-NrRestartPending
 $failed = $false
 $thisRunInstalledWithReboot = $false  # Track if THIS RUN installed something needing reboot (fix issue #2)
+$oobKbInstalled = $false
+$dotnetKbInstalled = $false
+$installTimedOut = $false
 
 # ---- 1. Out-of-band Windows update ----
 Write-Host ''
@@ -735,7 +770,6 @@ Write-NrLog "===== $OobFixCve OUT-OF-BAND WINDOWS UPDATE ====="
 $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
 $oobStatus = 'NoFix'
 $oobDetail = ''
-$oobInstalledThisRun = $false
 if (-not $oobRow) {
     $oobDetail = if ($os.Build -in 9200, 9600) {
         'Windows Server 2012 / 2012 R2: Microsoft published no fix. Only third-party micropatches (0patch) exist. Plan an upgrade.'
@@ -748,15 +782,19 @@ else {
     $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $os -Record $record
     Write-NrLog ("{0} KB{1} (UBR {2}.{3} or later): {4}" -f $oobRow.Product, $oobRow.Kb, $os.Build, $oobRow.Ubr, $oobStatus)
     if ($oobStatus -eq 'Missing' -and -not $CheckOnly) {
-        if (Test-NrRestartPending) { Write-NrLog 'A restart is already pending from an earlier update. The install may fail until the server restarts.' 'WARN' }
+        if ($priorRestartPending) { Write-NrLog 'A restart is already pending from an earlier update. The install may fail until the server restarts.' 'WARN' }
         $kbs = @($oobRow.Kb, $oobRow.HotpatchKb | Where-Object { $_ })
         $wu = Find-NrOobWuUpdates -Kbs $kbs
         if ($wu -and $wu.Updates.Count) {
             foreach ($u in $wu.Updates) { Write-NrLog ("Windows Update offers: {0}" -f $u.Title) }
             try {
                 $res = Install-NrWuUpdates -Session $wu.Session -Updates $wu.Updates
-                if ($res.Failed) { $failed = $true }  # Track failures (fix issue #3)
-                if ($res.RebootRequired) { $restartNeeded = $true; $thisRunInstalledWithReboot = $true; $oobInstalledThisRun = $true }
+                if ($res.Failed -and -not $res.Succeeded) { $failed = $true }
+                if ($res.Succeeded -and $res.RebootRequired) { 
+                    $restartNeeded = $true
+                    $thisRunInstalledWithReboot = $true
+                    $oobKbInstalled = $true
+                }
             }
             catch { Write-NrLog ("Windows Update install failed: {0}" -f $_.Exception.Message) 'ERROR'; $failed = $true }
             $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $os -Record (Get-NrUpdateRecord)
@@ -765,9 +803,23 @@ else {
             Write-NrLog ("KB{0} is still missing. Trying the Microsoft Update Catalog." -f $oobRow.Kb)
             try {
                 $res = Install-NrCatalogFix -Kb $oobRow.Kb -Os $os
-                if ($res.Failed) { $failed = $true }  # Track failures (fix issue #3)
-                if ($res.RebootRequired) { $restartNeeded = $true; $thisRunInstalledWithReboot = $true; $oobInstalledThisRun = $true }
-                if ($res.Installed) { $oobStatus = 'PendingRestart' }
+                # Requirement b: timeout = not installed
+                if (-not $res.Completed) {
+                    $installTimedOut = $true
+                    $failed = $true
+                    Write-NrLog ("KB{0} install timed out or did not complete." -f $oobRow.Kb) 'ERROR'
+                }
+                elseif ($res.Failed) { 
+                    $failed = $true
+                }
+                elseif ($res.Installed) {
+                    if ($res.RebootRequired) {
+                        $restartNeeded = $true
+                        $thisRunInstalledWithReboot = $true
+                        $oobKbInstalled = $true
+                    }
+                    $oobStatus = 'PendingRestart'
+                }
             }
             catch { Write-NrLog ("Catalog install of KB{0} failed: {1}" -f $oobRow.Kb, $_.Exception.Message) 'ERROR'; $failed = $true }
         }
@@ -781,8 +833,6 @@ else {
 Write-Host ''
 Write-NrLog '===== CVE-2026-142748 .NET FRAMEWORK UPDATE (DotNetUpdate) ====='
 $global:DotNetUpdateResultCode = $null
-$dotnetInstalledThisRun = $false
-$dotnetPreRestartCheck = Test-NrRestartPending
 try {
     $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
     $null = & ([scriptblock]::Create($text)) -FrameworkOnly -NoExit -CheckOnly:$CheckOnly
@@ -791,13 +841,23 @@ catch { Write-NrLog ("DotNetUpdate failed: {0}" -f $_.Exception.Message) 'ERROR'
 $dotnetCode = $global:DotNetUpdateResultCode
 if ($null -eq $dotnetCode) { $dotnetCode = 1 }
 if ($dotnetCode -eq 1) { $failed = $true }
-# Track if .NET actually installed something this run (fix issue #2)
+
+# Requirement c: Check if .NET actually installed something this run (fix issue #2)
+# DotNetUpdate sets code 0 on success, and Test-NrRestartPending will be true if reboot needed
 if ($dotnetCode -eq 0 -and -not $CheckOnly) {
     $dotnetPostRestartCheck = Test-NrRestartPending
-    if ($dotnetPostRestartCheck -and -not $dotnetPreRestartCheck) {
-        $dotnetInstalledThisRun = $true
+    # If restart is now pending but wasn't before, .NET installed something
+    if ($dotnetPostRestartCheck -and -not $priorRestartPending) {
+        $dotnetKbInstalled = $true
         $thisRunInstalledWithReboot = $true
+        Write-NrLog '.NET Framework update installed and requires restart.'
     }
+    # Also check if restart was already pending but .NET says success (might have been already installed)
+    elseif ($dotnetPostRestartCheck) {
+        Write-NrLog '.NET Framework reports success; restart was already pending before this run.'
+    }
+    # Update prior flag for next check
+    $priorRestartPending = $dotnetPostRestartCheck
 }
 $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix for this Windows version (see above)' } default { 'error (see above)' } }
 
@@ -824,7 +884,7 @@ $rebootText = 'not needed'
 $rebootDecision = 'No'
 $rebootReason = ''
 $rebootDelaySeconds = 0
-$rebootTimeUtc = $null
+$rebootTimeLocal = $null
 
 if ($restartNeeded) {
     $rebootText = 'NEEDED - the fixes are not active until the server restarts'
@@ -835,23 +895,63 @@ if ($restartNeeded) {
         }
     }
     elseif ($Reboot) {
-        # Check if we failed to install anything this run (fix issue #3)
-        if ($failed -and -not $thisRunInstalledWithReboot) {
-            $rebootReason = 'installations failed, nothing to activate with a reboot'
-            $rebootText = 'NEEDED but BLOCKED - installations failed, restart would not help'
+        # Requirement b: timeout or still running = No
+        if ($installTimedOut) {
+            $rebootReason = 'installer timed out or was killed; install did not complete'
+            $rebootText = 'NEEDED but BLOCKED - installer did not complete'
+        }
+        # Requirement c & fix #1: stale pending flag without fresh install = No
+        elseif (-not $thisRunInstalledWithReboot) {
+            $rebootReason = 'restart pending from before this run; not caused by this script'
+            $rebootText = 'NEEDED but BLOCKED - no KB installed by this run'
+        }
+        # Requirement c & fix #3: everything failed = No
+        elseif ($failed -and -not $oobKbInstalled -and -not $dotnetKbInstalled) {
+            $rebootReason = 'all installations failed; nothing to activate with a reboot'
+            $rebootText = 'NEEDED but BLOCKED - no successful installs'
+        }
+        # Fix #3: partial failure OK if something succeeded
+        elseif ($failed) {
+            $installedKbs = @()
+            if ($oobKbInstalled) { $installedKbs += "KB$($oobRow.Kb)" }
+            if ($dotnetKbInstalled) { $installedKbs += '.NET Framework' }
+            if ($installedKbs.Count -eq 0) {
+                $rebootReason = 'installations failed; nothing successfully installed'
+                $rebootText = 'NEEDED but BLOCKED - no successful installs'
+            }
+            else {
+                # Partial success: continue to other checks
+                $partialFailureNote = "one install failed; restarting to activate $($installedKbs -join ', ')"
+            }
+        }
+        
+        # Continue with other gates only if we haven't already blocked
+        if ($rebootDecision -eq 'No') {
+            # Already blocked above, skip further checks
         }
         # Check excluded roles (fix issue #5)
         elseif (Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster) {
             $rebootReason = 'excluded role (Exchange/RDS/Cluster) detected'
             $rebootText = 'NEEDED but BLOCKED - excluded role, manual restart required'
         }
+        # Requirement d: Windows Update still busy = No
+        elseif (Test-NrWindowsUpdateBusy) {
+            $rebootReason = 'Windows Update or servicing is still running'
+            $rebootText = 'NEEDED but BLOCKED - installer still in progress'
+        }
         elseif ($exposure.Result -eq 'Public') {
             $doReboot = $true
             $rebootDecision = 'Yes'
             # Random jitter within window (fix issue #7)
             $rebootDelaySeconds = Get-Random -Minimum 0 -Maximum ($RebootWindowMinutes * 60 + 1)
-            $rebootTimeUtc = (Get-Date).ToUniversalTime().AddSeconds($rebootDelaySeconds)
-            $rebootReason = "public-facing IIS, updates installed, restart needed; delay={0}s, ETA={1:yyyy-MM-dd HH:mm:ss} UTC" -f $rebootDelaySeconds, $rebootTimeUtc
+            $rebootTimeLocal = (Get-Date).AddSeconds($rebootDelaySeconds)
+            $tzName = (Get-TimeZone).StandardName
+            # Requirement 4: show local time with timezone
+            $reasonParts = @("public-facing IIS", "KB installed by this run", "restart needed")
+            if ($partialFailureNote) { $reasonParts += $partialFailureNote }
+            $reasonParts += "delay={0}s" -f $rebootDelaySeconds
+            $reasonParts += "ETA={0:yyyy-MM-dd HH:mm:ss} {1}" -f $rebootTimeLocal, $tzName
+            $rebootReason = $reasonParts -join '; '
         }
         else {
             $rebootReason = "not public-facing (exposure: $($exposure.Result))"
@@ -873,7 +973,8 @@ if ($doReboot) {
     $msg = "NemesIIS repair: restarting to finish $OobFixCve and CVE-2026-142748 updates."
     & shutdown.exe /r /t $rebootDelaySeconds /d p:2:18 /c $msg
     if ($LASTEXITCODE -eq 0) {
-        $rebootText = "SCHEDULED in {0} seconds (ETA {1:yyyy-MM-dd HH:mm:ss} UTC) - shutdown /a cancels it" -f $rebootDelaySeconds, $rebootTimeUtc
+        $tzName = (Get-TimeZone).StandardName
+        $rebootText = "SCHEDULED in {0} seconds (ETA {1:yyyy-MM-dd HH:mm:ss} {2}) - shutdown /a cancels it" -f $rebootDelaySeconds, $rebootTimeLocal, $tzName
     }
     else {
         $rebootText = "NEEDED - shutdown.exe failed with exit code $LASTEXITCODE"
