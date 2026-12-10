@@ -246,6 +246,7 @@ Describe 'Reboot Decision Function' {
     
     It 'Returns No when Windows Update still busy' {
         Mock Test-NrWindowsUpdateBusy { $true }
+        Mock Test-NrExcludedRole { $false }
         
         $result = Get-NrRebootDecision `
             -RestartNeeded $true `

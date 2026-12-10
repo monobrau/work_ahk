@@ -407,17 +407,17 @@ function Get-NrRebootDecision {
     elseif ($Failed -and -not $OobKbInstalled -and -not $DotnetKbInstalled) {
         $reason = 'all installations failed; nothing to activate with a reboot'
     }
-    # Gate 7: Excluded role?
+    # Gate 7: Public-facing? (check early to avoid expensive checks for internal servers)
+    elseif ($ExposureResult -ne 'Public') {
+        $reason = "not public-facing (exposure: $ExposureResult)"
+    }
+    # Gate 8: Excluded role?
     elseif (Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster) {
         $reason = 'excluded role (Exchange/RDS/Cluster) detected'
     }
-    # Gate 8: Windows Update still busy? (with wait)
+    # Gate 9: Windows Update still busy? (with wait)
     elseif (Test-NrWindowsUpdateBusy -WaitMinutes $ServicingWaitMinutes) {
         $reason = "Windows Update or servicing still running after $ServicingWaitMinutes minute wait"
-    }
-    # Gate 9: Public-facing?
-    elseif ($ExposureResult -ne 'Public') {
-        $reason = "not public-facing (exposure: $ExposureResult)"
     }
     # All gates passed - YES!
     else {
