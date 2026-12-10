@@ -382,4 +382,14 @@ Describe 'Integration Tests' {
         $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $scriptContent | Should -Match 'raw\.githubusercontent\.com'
     }
+    
+    It 'No invalid expression syntax (if/switch/foreach without $)' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        # Pattern: -f (if or similar constructs without $ subexpression
+        # Valid: $(if ...) or @(foreach ...)
+        # Invalid: (if ...) in -f context
+        $scriptContent | Should -Not -Match '-f\s+\(if\s+\('
+        $scriptContent | Should -Not -Match '-f\s+\(switch\s+\('
+        $scriptContent | Should -Not -Match '-f\s+\(foreach\s+\('
+    }
 }

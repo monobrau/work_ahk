@@ -81,7 +81,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.1.1'
+$ScriptVersion = '1.1.2'
 
 function Write-NrLog {
     param([string]$Message, [string]$Level = 'INFO')
@@ -909,10 +909,16 @@ $oobKbInstalled = $false
 $dotnetKbInstalled = $false
 $installTimedOut = $false
 
+# Compute step numbers (fix: (if ...) is invalid syntax, needs plain assignment)
+$stepTotal = if ($SaveEvidence) { 4 } else { 3 }
+$stepOob = if ($SaveEvidence) { 2 } else { 1 }
+$stepDotnet = if ($SaveEvidence) { 3 } else { 2 }
+$stepRestart = if ($SaveEvidence) { 4 } else { 3 }
+
 # ---- 1. Out-of-band Windows update ----
 Write-Host ''
 Write-Host '================================================================================'
-Write-NrLog ('Step {0}/4: Windows update ({1})' -f (if ($SaveEvidence) { 2 } else { 1 }), $OobFixCve)
+Write-NrLog ('Step {0}/{1}: Windows update ({2})' -f $stepOob, $stepTotal, $OobFixCve)
 Write-Host '================================================================================'
 $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
 $oobStatus = 'NoFix'
@@ -979,7 +985,7 @@ else {
 # ---- 2. .NET Framework (DotNetUpdate -FrameworkOnly) ----
 Write-Host ''
 Write-Host '================================================================================'
-Write-NrLog ('Step {0}/4: .NET Framework update (CVE-2026-142748)' -f (if ($SaveEvidence) { 3 } else { 2 }))
+Write-NrLog ('Step {0}/{1}: .NET Framework update (CVE-2026-142748)' -f $stepDotnet, $stepTotal)
 Write-Host '================================================================================'
 $global:DotNetUpdateResultCode = $null
 
@@ -1014,7 +1020,7 @@ $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix f
 # ---- 3. Restart ----
 Write-Host ''
 Write-Host '================================================================================'
-Write-NrLog ('Step {0}/4: Restart decision' -f (if ($SaveEvidence) { 4 } else { 3 }))
+Write-NrLog ('Step {0}/{1}: Restart decision' -f $stepRestart, $stepTotal)
 Write-Host '================================================================================'
 if (Test-NrRestartPending) { $restartNeeded = $true }
 
