@@ -198,12 +198,32 @@ function Get-NrOsState {
     $nativeArch = $null
     try { $nativeArch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
     if (-not $nativeArch) { $nativeArch = $env:PROCESSOR_ARCHITECTURE }
+    
+    # Determine system role (Workstation, Server, or Domain Controller) - fix issue #3
+    $role = 'Unknown'
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+        $role = switch ($cs.DomainRole) {
+            0 { 'Workstation' }              # Standalone Workstation
+            1 { 'Workstation' }              # Member Workstation
+            2 { 'Server' }                   # Standalone Server
+            3 { 'Server' }                   # Member Server
+            4 { 'Domain Controller' }        # Backup Domain Controller
+            5 { 'Domain Controller' }        # Primary Domain Controller
+            default { 'Unknown' }
+        }
+    } catch {
+        # Fallback to ProductType
+        $role = if ([int]$os.ProductType -eq 1) { 'Workstation' } else { 'Server' }
+    }
+    
     [pscustomobject]@{
         Caption  = [string]$os.Caption
         Build    = [int]$cv.CurrentBuildNumber
         Ubr      = [int]$cv.UBR
         IsServer = ([int]$os.ProductType -ne 1)
         Arch     = switch -Regex ($nativeArch) { '^ARM64$' { 'arm64' } '^x86$' { 'x86' } default { 'x64' } }
+        Role     = $role
     }
 }
 
@@ -243,21 +263,67 @@ function Test-NrRestartPending {
 }
 
 function Test-NrPublicAddress {
-    param([string]$Text)
+    param([string]$Text, [string[]]$LocalIPv6Prefixes = @())
     $ip = $null
     if (-not [Net.IPAddress]::TryParse($Text, [ref]$ip)) { return $false }
     if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
     $b = $ip.GetAddressBytes()
     if ($b.Length -eq 4) {
+        # RFC1918 private addresses
         if ($b[0] -in 0, 10, 127 -or $b[0] -ge 224) { return $false }
-        if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return $false }
-        if ($b[0] -eq 169 -and $b[1] -eq 254) { return $false }
-        if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $false }
-        if ($b[0] -eq 192 -and $b[1] -eq 168) { return $false }
+        if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return $false }  # CGNAT RFC6598
+        if ($b[0] -eq 169 -and $b[1] -eq 254) { return $false }  # Link-local
+        if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $false }  # RFC1918
+        if ($b[0] -eq 192 -and $b[1] -eq 168) { return $false }  # RFC1918
+        # Additional reserved ranges (fix issue #1)
+        if ($b[0] -eq 192 -and $b[1] -eq 0 -and $b[2] -eq 0) { return $false }  # IETF Protocol Assignments
+        if ($b[0] -eq 192 -and $b[1] -eq 0 -and $b[2] -eq 2) { return $false }  # TEST-NET-1
+        if ($b[0] -eq 198 -and $b[1] -ge 18 -and $b[1] -le 19) { return $false }  # Benchmarking
+        if ($b[0] -eq 198 -and $b[1] -eq 51 -and $b[2] -eq 100) { return $false }  # TEST-NET-2
+        if ($b[0] -eq 203 -and $b[1] -eq 0 -and $b[2] -eq 113) { return $false }  # TEST-NET-3
         return $true
     }
-    # IPv6 global unicast is 2000::/3; loopback, link-local, unique-local and multicast fall outside it.
-    return (($b[0] -band 0xE0) -eq 0x20)
+    # IPv6: Check against reserved ranges and local prefixes (fix issue #1)
+    # Loopback, link-local, ULA, documentation, multicast
+    if ($b[0] -eq 0 -and $b[1] -eq 0 -and $b[2] -eq 0 -and $b[3] -eq 0 -and
+        $b[4] -eq 0 -and $b[5] -eq 0 -and $b[6] -eq 0 -and $b[7] -eq 0 -and
+        $b[8] -eq 0 -and $b[9] -eq 0 -and $b[10] -eq 0 -and $b[11] -eq 0 -and
+        $b[12] -eq 0 -and $b[13] -eq 0 -and $b[14] -eq 0 -and $b[15] -eq 1) { return $false }  # ::1 loopback
+    if (($b[0] -band 0xFE) -eq 0xFC) { return $false }  # fc00::/7 ULA
+    if ($b[0] -eq 0xFE -and ($b[1] -band 0xC0) -eq 0x80) { return $false }  # fe80::/10 link-local
+    if ($b[0] -eq 0xFF) { return $false }  # ff00::/8 multicast
+    if ($b[0] -eq 0x20 -and $b[1] -eq 0x01 -and $b[2] -eq 0x0D -and $b[3] -eq 0xB8) { return $false }  # 2001:db8::/32 documentation
+    
+    # Check if in global unicast range (2000::/3)
+    if (($b[0] -band 0xE0) -ne 0x20) { return $false }
+    
+    # Check against local IPv6 prefixes (ISP LAN delegation exclusion)
+    if ($LocalIPv6Prefixes.Count -gt 0) {
+        foreach ($prefix in $LocalIPv6Prefixes) {
+            $parts = $prefix -split '/'
+            if ($parts.Count -ne 2) { continue }
+            $prefixAddr = $null
+            if (-not [Net.IPAddress]::TryParse($parts[0], [ref]$prefixAddr)) { continue }
+            $prefixLen = [int]$parts[1]
+            $prefixBytes = $prefixAddr.GetAddressBytes()
+            
+            # Compare prefix bits
+            $match = $true
+            $bitsToCheck = $prefixLen
+            for ($i = 0; $i -lt 16 -and $bitsToCheck -gt 0; $i++) {
+                $bitsInByte = [Math]::Min(8, $bitsToCheck)
+                $mask = [byte](0xFF -shl (8 - $bitsInByte))
+                if (($b[$i] -band $mask) -ne ($prefixBytes[$i] -band $mask)) {
+                    $match = $false
+                    break
+                }
+                $bitsToCheck -= $bitsInByte
+            }
+            if ($match) { return $false }  # In local prefix, not public
+        }
+    }
+    
+    return $true
 }
 
 function Get-NrIisState {
@@ -279,6 +345,28 @@ function Get-NrIisState {
     $state
 }
 
+function Get-NrLocalIPv6Prefixes {
+    # Get /64 IPv6 prefixes from local NICs to exclude ISP LAN delegations (fix issue #1)
+    $prefixes = @()
+    try {
+        $adapters = Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -ErrorAction Stop | Where-Object {
+            $_.IPAddress -ne '::1' -and -not $_.IPAddress.StartsWith('fe80:')
+        }
+        foreach ($a in $adapters) {
+            try {
+                $ip = [ipaddress]$a.IPAddress
+                $bytes = $ip.GetAddressBytes()
+                # Zero out last 8 bytes to get /64 prefix
+                for ($i = 8; $i -lt 16; $i++) { $bytes[$i] = 0 }
+                $prefixAddr = [ipaddress]::new($bytes)
+                $prefix = "$($prefixAddr.ToString())/64"
+                if ($prefixes -notcontains $prefix) { $prefixes += $prefix }
+            } catch { }
+        }
+    } catch { }
+    $prefixes
+}
+
 # Public when any W3C log line from the last $PublicLogDays days has a public client IP (c-ip).
 function Find-NrPublicClient {
     param([string[]]$LogDirs)
@@ -292,6 +380,12 @@ function Find-NrPublicClient {
     if (-not $files.Count) {
         return [pscustomobject]@{ Result = 'Unknown'; Detail = "No IIS log written in the last $PublicLogDays days in: $($LogDirs -join ', ')" }
     }
+    # Get local IPv6 prefixes to exclude ISP LAN delegations (fix issue #1)
+    $localIPv6Prefixes = @(Get-NrLocalIPv6Prefixes)
+    if ($localIPv6Prefixes.Count -gt 0) {
+        Write-NrLog ("Local IPv6 prefixes (ISP LAN exclusion): {0}" -f ($localIPv6Prefixes -join ', '))
+    }
+    
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
     $lines = 0
     foreach ($f in $files) {
@@ -318,7 +412,7 @@ function Find-NrPublicClient {
                 if ($dateIdx -ge 0 -and $p[$dateIdx] -lt $cutoffDate) { continue }
                 $lines++
                 if (-not $seen.Add($p[$ipIdx])) { continue }
-                if (Test-NrPublicAddress $p[$ipIdx]) {
+                if (Test-NrPublicAddress -Text $p[$ipIdx] -LocalIPv6Prefixes $localIPv6Prefixes) {
                     return [pscustomobject]@{ Result = 'Public'; Detail = "Request from public address $($p[$ipIdx]) in $($f.FullName)" }
                 }
             }
@@ -511,12 +605,15 @@ function Save-NrEvidence {
 # --------------------------------------------------------------------------------------
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
-Write-NrLog ("{0} | build {1}.{2} | {3} | CheckOnly={4} Reboot={5} SaveEvidence={6}" -f $os.Caption, $os.Build, $os.Ubr, $os.Arch, $CheckOnly, $Reboot, $SaveEvidence)
+Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
+Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3}" -f $os.Caption, $CheckOnly, $Reboot, $SaveEvidence)
 if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
 $iis = Get-NrIisState
 Write-NrLog ("IIS installed={0} running={1} ASP.NET={2}" -f $iis.Installed, $iis.Running, $iis.AspNet)
-$exposure = [pscustomobject]@{ Result = 'NoIIS'; Detail = 'IIS is not installed.' }
+# Use role-appropriate wording for NoIIS case (fix issue #3)
+$noIisDetail = if ($os.Role -eq 'Workstation') { 'workstation, IIS is not installed' } else { 'IIS is not installed' }
+$exposure = [pscustomobject]@{ Result = 'NoIIS'; Detail = $noIisDetail }
 if ($iis.Installed) {
     if ($PublicFacing) { $exposure = [pscustomobject]@{ Result = 'Public'; Detail = 'Set by -PublicFacing.' } }
     elseif ($Internal) { $exposure = [pscustomobject]@{ Result = 'Internal'; Detail = 'Set by -Internal.' } }
@@ -595,18 +692,56 @@ $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix f
 # ---- 3. Restart ----
 Write-Host ''
 if (Test-NrRestartPending) { $restartNeeded = $true }
+
+# Log interactive sessions but do NOT block reboot (fix issue #3)
+try {
+    $sessions = @(quser 2>$null | Select-Object -Skip 1)
+    if ($sessions.Count -gt 0) {
+        $users = @($sessions | ForEach-Object {
+            $parts = $_ -split '\s+', 5
+            if ($parts.Count -ge 2) { $parts[1] }
+        }) | Where-Object { $_ }
+        if ($users.Count -gt 0) {
+            Write-NrLog ("Interactive sessions logged in: {0}" -f ($users -join ', ')) 'INFO'
+        }
+    }
+} catch { }
+
 $doReboot = $false
 $rebootText = 'not needed'
+$rebootDecision = 'No'
+$rebootReason = ''
+
 if ($restartNeeded) {
     $rebootText = 'NEEDED - the fixes are not active until the server restarts'
     if ($CheckOnly) {
-        if ($Reboot) { Write-NrLog '-CheckOnly: not restarting.' 'WARN' }
+        if ($Reboot) {
+            Write-NrLog '-CheckOnly: not restarting.' 'WARN'
+            $rebootReason = 'CheckOnly mode'
+        }
     }
     elseif ($Reboot) {
-        if ($exposure.Result -eq 'Public') { $doReboot = $true }
-        else { $rebootText += " (not restarting: -Reboot only restarts public-facing IIS, and this is '$($exposure.Result)')" }
+        if ($exposure.Result -eq 'Public') {
+            $doReboot = $true
+            $rebootDecision = 'Yes'
+            $rebootReason = 'public-facing IIS, updates installed, restart needed'
+        }
+        else {
+            $rebootReason = "not public-facing (exposure: $($exposure.Result))"
+            $rebootText += " (not restarting: -Reboot only restarts public-facing IIS, and this is '$($exposure.Result)')"
+        }
+    }
+    else {
+        $rebootReason = '-Reboot not specified'
     }
 }
+else {
+    $rebootReason = 'restart not needed'
+}
+
+# Explicit decision logging (fix issue #6)
+Write-NrLog ("REBOOT DECISION: {0} - {1}" -f $rebootDecision, $rebootReason)
+
 if ($doReboot) {
     $msg = "NemesIIS repair: restarting in 60 seconds to finish $OobFixCve and CVE-2026-142748 updates."
     & shutdown.exe /r /t 60 /d p:2:18 /c $msg
@@ -634,7 +769,8 @@ $status = switch ($finalCode) { 0 { 'PATCHED' } 1 { 'ERROR' } 2 { 'NOT FULLY PAT
 
 Write-Host ''
 Write-Host ("======== NEMESIIS REPAIR STATUS: {0} ========" -f $status)
-Write-Host ("Computer:        {0} ({1}, build {2}.{3})" -f $env:COMPUTERNAME, $os.Caption, $os.Build, $os.Ubr)
+Write-Host ("Computer:        {0} | Role: {1}" -f $env:COMPUTERNAME, $os.Role)
+Write-Host ("OS:              {0}, build {1}.{2}" -f $os.Caption, $os.Build, $os.Ubr)
 Write-Host ("{0}: out-of-band update {1}" -f $OobFixCve, $oobText)
 Write-Host ("CVE-2026-142748: .NET Framework update {0}" -f $dotnetText)
 Write-Host ("IIS:             installed={0} ASP.NET={1} public-facing={2}" -f $iis.Installed, $iis.AspNet, $exposure.Result)

@@ -1,0 +1,49 @@
+# CVE Verification - Official Microsoft Sources
+
+## Summary
+
+Based on official Microsoft advisories fetched during this verification, **both CVEs require SEPARATE updates** and affected systems need restarts after each update.
+
+## Sources Fetched and Verified
+
+1. CVE-2026-105519 MSRC Blog: https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519
+2. KB5143580 (Server 2025): https://support.microsoft.com/en-us/servicing/os/windows-server/2026/12/kb5143580-windows-server-2025-security-update
+3. KB5143579 (Windows 11): https://support.microsoft.com/en-us/servicing/os/windows-11/2026/12/kb5143579-windows-11-24h2-25h2-26h2-security-update
+4. CVE-2026-142748 MSRC: https://msrc.microsoft.com/update-guide/en-US/advisory/CVE-2026-142748
+5. .NET Framework Dec 2026: https://learn.microsoft.com/en-us/dotnet/framework/release-notes/2026/12-08-december-cumulative-update
+
+## CVE-2026-105519 (IIS - December 10, 2026)
+
+Type: IIS Application Access Restriction Bypass
+Severity: Critical
+Exploited: Yes (actively exploited in the wild)
+
+### Official Quote from KB5143580:
+
+"Note: This update is separate from the cumulative update for .NET Framework released on December 8, 2026, which addresses CVE-2026-142748. Install the latest applicable Windows and .NET Framework security updates for your configuration to ensure both vulnerabilities are addressed."
+
+Restart Required: YES
+
+## CVE-2026-142748 (.NET Framework - December 8, 2026)
+
+Type: .NET Framework Remote Code Execution (NemesIIS)
+Severity: Critical (CVSS 9.8/9.1)
+Exploited: Yes
+
+### Official Quote from MSRC:
+
+"Customers should install the .NET Framework security updates listed in this CVE on all affected Windows and Windows Server systems, then restart those systems."
+
+KB5137299 verified on DELLIO2 (Win11 Pro, build 26300) via Windows Update on 2026-12-10
+
+Restart Required: YES
+
+## KEY FINDING: Updates Are SEPARATE
+
+All Windows KB articles explicitly state the .NET Framework update is SEPARATE.
+
+## Conclusion
+
+1. Both updates are REQUIRED
+2. Restarts required after each
+3. The script correctly installs BOTH

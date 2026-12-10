@@ -64,3 +64,27 @@ $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-boot
 ```
 
 ScreenConnect: see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (2 hour timeout; a cumulative update can take most of that on Server 2016). Or ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot` and its Save evidence box adds `-SaveEvidence`.
+
+## Hardening (December 2026)
+
+The script has been hardened with comprehensive safety checks:
+
+**IPv6 Public Address Detection (Critical)**
+- Added missing reserved ranges: 192.0.0.0/24, 192.0.2.0/24, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32
+- Excludes ISP IPv6 LAN delegations (e.g., 2601::/20) by extracting local /64 prefixes from server NICs
+- Prevents internal-only IIS servers with ISP-delegated LAN addresses from being incorrectly classified as public
+
+**Role Detection and Logging**
+- Shows system role (Workstation/Server/Domain Controller) in output
+- Uses role-appropriate wording in messages (e.g., "workstation, IIS not found" vs "IIS not found")
+- Workstations with public-facing IIS are treated the same as servers (can be rebooted)
+
+**Explicit Reboot Decision Logging**
+- Every run prints: `REBOOT DECISION: Yes/No - reason`
+- Makes ScreenConnect output show clearly why a system was or wasn't rebooted
+
+**Interactive Session Handling**
+- Logged-in interactive users are logged but do NOT block reboot
+- Any machine with active IIS confirmed as public-facing will restart when needed
+
+See [CVE_VERIFICATION.md](CVE_VERIFICATION.md) for official Microsoft sources confirming both CVEs require separate updates.
