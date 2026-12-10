@@ -5,4 +5,22 @@
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/NemesIIS/Check-NemesIIS.ps1?ref=main'); & ([scriptblock]::Create($script)) -Exit
+$ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1'); if([string]::IsNullOrWhiteSpace($script)){Write-Host 'Failed to fetch script from GitHub' -ForegroundColor Red; exit 2}; & ([scriptblock]::Create($script)) -Exit
+
+# Repair (EMERGENCY PATCHING - reboots confirmed public-facing IIS servers)
+#!ps
+#timeout=7200000
+#maxlength=500000
+$ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'); if([string]::IsNullOrWhiteSpace($script)){Write-Host 'Failed to fetch script from GitHub' -ForegroundColor Red; exit 2}; & ([scriptblock]::Create($script)) -Exit
+
+# Repair - Check Only
+#!ps
+#timeout=1800000
+#maxlength=200000
+$ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'); if([string]::IsNullOrWhiteSpace($script)){Write-Host 'Failed to fetch script from GitHub' -ForegroundColor Red; exit 2}; & ([scriptblock]::Create($script)) -CheckOnly -Exit
+
+# Repair - Patch Only (no reboot)
+#!ps
+#timeout=7200000
+#maxlength=500000
+$ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'); if([string]::IsNullOrWhiteSpace($script)){Write-Host 'Failed to fetch script from GitHub' -ForegroundColor Red; exit 2}; & ([scriptblock]::Create($script)) -PatchOnly -Exit
