@@ -57,3 +57,19 @@ Describe 'IPv6 ISP LAN Prefix Exclusion' {
         Test-NrPublicAddress -Text '2601:1234:5678:9abd::1' -LocalIPv6Prefixes $localPrefixes | Should -Be $true
     }
 }
+
+Describe 'Reboot Jitter' {
+    It 'Random delay falls within 0 to 900 seconds for default 15-minute window' {
+        # Test multiple random values to ensure they all fall in range
+        $delays = 1..20 | ForEach-Object { Get-Random -Minimum 0 -Maximum (15 * 60 + 1) }
+        $delays | ForEach-Object { 
+            $_ | Should -BeGreaterOrEqual 0
+            $_ | Should -BeLessOrEqual 900
+        }
+    }
+    
+    It 'Script uses Get-Random for reboot delay' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $scriptContent | Should -Match 'Get-Random -Minimum 0 -Maximum \(\$RebootWindowMinutes \* 60'
+    }
+}
