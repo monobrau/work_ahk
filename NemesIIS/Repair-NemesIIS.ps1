@@ -81,7 +81,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.1.0'
+$ScriptVersion = '1.1.1'
 
 function Write-NrLog {
     param([string]$Message, [string]$Level = 'INFO')
@@ -858,13 +858,13 @@ function Save-NrEvidence {
         try { & $items[$name] (Join-Path $folder $name) }
         catch { Write-NrLog ("Evidence: could not save {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
     }
-    Write-NrLog 'Evidence: running the NemesIIS compromise check...'
+    Write-NrLog 'Evidence: running compromise check...'
     try {
         $text = Get-NrRepoScript 'NemesIIS/Check-NemesIIS.ps1'
-        $null = & ([scriptblock]::Create($text)) -ReportFolder $folder -NoPause -NoExit
-        Write-NrLog ("Evidence: compromise check exit code {0} (0 clean, 1 review, 2 incomplete)." -f $LASTEXITCODE)
+        $null = & ([scriptblock]::Create($text)) -ReportFolder $folder -NoPause -NoExit -CalledFromRepair
+        Write-NrLog ("Evidence: check exit code {0} (0 clean, 1 review, 2 incomplete)." -f $LASTEXITCODE)
     }
-    catch { Write-NrLog ("Evidence: the compromise check failed: {0}" -f $_.Exception.Message) 'WARN' }
+    catch { Write-NrLog ("Evidence: check failed: {0}" -f $_.Exception.Message) 'WARN' }
     Write-NrLog "Evidence saved to $folder"
 }
 
@@ -893,7 +893,13 @@ if ($iis.Installed) {
     Write-NrLog ("Public-facing: {0}. {1}" -f $exposure.Result, $exposure.Detail)
 }
 
-if ($SaveEvidence) { Save-NrEvidence }
+if ($SaveEvidence) {
+    Write-Host ''
+    Write-Host '================================================================================'
+    Write-NrLog 'Step 1/4: Saving evidence (before patching). Missing patches shown here get installed next.'
+    Write-Host '================================================================================'
+    Save-NrEvidence
+}
 
 $restartNeeded = $false
 $priorRestartPending = Test-NrRestartPending
@@ -905,7 +911,9 @@ $installTimedOut = $false
 
 # ---- 1. Out-of-band Windows update ----
 Write-Host ''
-Write-NrLog "===== $OobFixCve OUT-OF-BAND WINDOWS UPDATE ====="
+Write-Host '================================================================================'
+Write-NrLog ('Step {0}/4: Windows update ({1})' -f (if ($SaveEvidence) { 2 } else { 1 }), $OobFixCve)
+Write-Host '================================================================================'
 $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
 $oobStatus = 'NoFix'
 $oobDetail = ''
@@ -970,7 +978,9 @@ else {
 
 # ---- 2. .NET Framework (DotNetUpdate -FrameworkOnly) ----
 Write-Host ''
-Write-NrLog '===== CVE-2026-142748 .NET FRAMEWORK UPDATE (DotNetUpdate) ====='
+Write-Host '================================================================================'
+Write-NrLog ('Step {0}/4: .NET Framework update (CVE-2026-142748)' -f (if ($SaveEvidence) { 3 } else { 2 }))
+Write-Host '================================================================================'
 $global:DotNetUpdateResultCode = $null
 
 # Bug fix #3: Capture pending state immediately before .NET install
@@ -1003,6 +1013,9 @@ $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix f
 
 # ---- 3. Restart ----
 Write-Host ''
+Write-Host '================================================================================'
+Write-NrLog ('Step {0}/4: Restart decision' -f (if ($SaveEvidence) { 4 } else { 3 }))
+Write-Host '================================================================================'
 if (Test-NrRestartPending) { $restartNeeded = $true }
 
 # Log interactive sessions but do NOT block reboot (fix issue #3)
@@ -1081,28 +1094,55 @@ if ($doReboot) {
     }
 }
 
-$oobText = switch ($oobStatus) {
-    'Active' { 'installed and active' }
-    'PendingRestart' { 'installed, waiting for restart' }
-    'Missing' { 'missing' }
-    'Failed' { 'install failed (see above)' }
-    default { "no fix. $oobDetail" }
-}
+# Crisp final summary
 $finalCode = if ($failed) { 1 }
 elseif ($oobStatus -in 'Missing', 'NoFix' -or $dotnetCode -eq 2) { 2 }
 elseif ($restartNeeded -and -not $doReboot) { 3 }
 else { 0 }
-$status = switch ($finalCode) { 0 { 'PATCHED' } 1 { 'ERROR' } 2 { 'NOT FULLY PATCHED' } 3 { 'PATCHED, RESTART NEEDED' } }
 
 Write-Host ''
-Write-Host ("======== NEMESIIS REPAIR STATUS: {0} ========" -f $status)
-Write-Host ("Computer:        {0} | Role: {1}" -f $env:COMPUTERNAME, $os.Role)
-Write-Host ("OS:              {0}, build {1}.{2}" -f $os.Caption, $os.Build, $os.Ubr)
-Write-Host ("{0}: out-of-band update {1}" -f $OobFixCve, $oobText)
-Write-Host ("CVE-2026-142748: .NET Framework update {0}" -f $dotnetText)
-Write-Host ("IIS:             installed={0} ASP.NET={1} public-facing={2}" -f $iis.Installed, $iis.AspNet, $exposure.Result)
-Write-Host ("Restart:         {0}" -f $rebootText)
-Write-Host '================================================'
+Write-Host '================================================================================'
+Write-Host 'SUMMARY'
+Write-Host '================================================================================'
+Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr)
+
+# Windows update status
+$oobLine = switch ($oobStatus) {
+    'Active' { 'Installed' }
+    'PendingRestart' { 'Installed' }
+    'Missing' { 'Failed' }
+    'Failed' { 'Failed' }
+    'NoFix' { "No fix for this Windows" }
+}
+Write-Host ("{0}: {1}" -f $OobFixCve, $oobLine)
+
+# .NET update status
+$dotnetLine = switch ($dotnetCode) {
+    0 { 'Installed' }
+    2 { 'No fix for this Windows' }
+    default { 'Failed' }
+}
+Write-Host ("CVE-2026-142748: {0}" -f $dotnetLine)
+
+# Restart line
+if ($doReboot) {
+    $tzAbbr = (Get-TimeZone).StandardName -replace '\s*(Standard|Daylight)\s*Time', ''
+    Write-Host ("Restart: Yes at {0:h:mm tt} {1} (random within {2} min)" -f $rebootTimeLocal, $tzAbbr, $RebootWindowMinutes)
+} elseif ($restartNeeded) {
+    Write-Host ("Restart: No - {0}" -f $rebootReason)
+} else {
+    Write-Host "Restart: Not needed"
+}
+
+# Exit code
+$statusText = switch ($finalCode) {
+    0 { 'patched' }
+    1 { 'error' }
+    2 { 'not fully patched' }
+    3 { 'patched, restart needed' }
+}
+Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
+Write-Host '================================================================================'
 Write-Host ''
 Complete-NemesIISRepair $finalCode
 return

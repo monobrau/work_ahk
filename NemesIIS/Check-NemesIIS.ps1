@@ -67,7 +67,8 @@ param(
     [string]$ReportFolder = (Join-Path $env:PUBLIC 'NemesIIS-Check'),
     [switch]$NoPause,
     [switch]$Exit,
-    [switch]$NoExit
+    [switch]$NoExit,
+    [switch]$CalledFromRepair
 )
 
 function Complete-NemesIISRun {
@@ -736,7 +737,11 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
         if ($kbs.Contains($r.Kb) -or $also.Count -or ($r.Cu -and $latestMonth -and $latestMonth -ge $fixMonth)) {
             $c.Info.Add("KB$($r.Kb), or a later .NET Framework update, is installed.")
         } else {
-            $c.Findings.Add("KB$($r.Kb) is not installed, so this server is still exposed to CVE-2026-142748. Run the .NET updater (DotNetUpdate), then restart.")
+            if ($CalledFromRepair) {
+                $c.Findings.Add("KB$($r.Kb) not installed yet. Repair installs it next.")
+            } else {
+                $c.Findings.Add("KB$($r.Kb) not installed. Run NemesIIS repair.")
+            }
         }
     }
 }
