@@ -770,13 +770,13 @@ $reviewCount = @($Results | Where-Object { $_.Status -eq 'REVIEW' }).Count
 $gapCount    = @($Results | Where-Object { $_.Status -eq 'INCOMPLETE' }).Count
 Write-Host ''
 if ($reviewCount) {
-    $overall = 'REVIEW'; $exit = 1
+    $overall = 'REVIEW'; $exitCode = 1
     Write-Host "  RESULT: REVIEW - $reviewCount check(s) found items to look at. These are leads, not proof of compromise." -ForegroundColor Red
 } elseif ($gapCount) {
-    $overall = 'INCOMPLETE'; $exit = 2
+    $overall = 'INCOMPLETE'; $exitCode = 2
     Write-Host "  RESULT: INCOMPLETE - nothing found, but $gapCount check(s) were missing data (see GAP lines)." -ForegroundColor Yellow
 } else {
-    $overall = 'CLEAN'; $exit = 0
+    $overall = 'CLEAN'; $exitCode = 0
     Write-Host "  RESULT: CLEAN - no NemesIIS indicators found since $Since." -ForegroundColor Green
 }
 
@@ -803,4 +803,4 @@ if (-not $NoPause -and -not $Exit -and -not $NoExit -and [Environment]::UserInte
     Write-Host '  Press Enter to close this window...' -ForegroundColor White
     [void](Read-Host)
 }
-Complete-NemesIISRun $exit
+Complete-NemesIISRun $exitCode
