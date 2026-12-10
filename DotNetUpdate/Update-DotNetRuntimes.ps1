@@ -46,7 +46,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.1.0'
+$ScriptVersion = '1.1.1'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -487,7 +487,7 @@ function Get-InstalledUpdateRecord {
     $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     try {
         foreach ($h in @(Get-HotFix -ErrorAction Stop)) {
-            [void]$kbs.Add(([string]$h.HotFixID) -replace '(?i)^KB', '')
+            [void]$kbs.Add((([string]$h.HotFixID) -replace '(?i)^KB', ''))
         }
     }
     catch { }

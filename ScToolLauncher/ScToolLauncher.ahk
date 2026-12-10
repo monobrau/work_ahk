@@ -203,7 +203,7 @@ Mozilla Firefox
         "Path", "DotNetUpdate",
         "Script", "Update-DotNetRuntimes.ps1",
         "UaPrefix", "DotNetUpdate-bootstrap",
-        "UaVer", "1.1.0",
+        "UaVer", "1.1.1",
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
         "Flags", "CheckOnly Force NoExit",
@@ -1082,6 +1082,22 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Flags", "ScanOnly NoExit AlwaysNote",
         "Note", "Read-only. Generic or all-same-character serials (e.g., 0123456789ABCDE, 000000000) are flagged 'not unique - whitelist by VID_PID instead'. Native SD card readers expose CID (manufacturer, OEM, product, revision, serial). A mounted card on a built-in slot also returns the raw register and manufacturing date. USB readers cannot. CSV saved to %TEMP%.",
         "ClipboardNote", "NOTE: Read-only USB/SD removable storage device ID collection. Generic serials are flagged. CSV export: %TEMP%\\RemovableIds_<COMPUTERNAME>.csv"
+    ),
+    Map(
+        "Category", "Untested",
+        "Name", "NemesIIS compromise check",
+        "Summary", "Read-only NemesIIS (CVE-2026-142748) check for IIS servers, script by JV. Looks for cleared event logs, svc_iis and new admin or Remote Desktop accounts, Defender exclusions, PowerShell copies, new tasks and services, new .aspx/.ashx/.asmx files, o_* and hidden ProgramData drops, w3wp.exe starting csc/vbc, long IIS requests with no User-Agent, and a missing .NET Framework patch. CSV to C:\Users\Public\NemesIIS-Check.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
+        "Fetch", "Contents",
+        "Path", "NemesIIS",
+        "Script", "Check-NemesIIS.ps1",
+        "UaPrefix", "NemesIIS-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 1800000,
+        "TimeoutUpdate", 1800000,
+        "Flags", "ScanOnly NoExit AlwaysNote",
+        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run the .NET updater for that.",
+        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 clean, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
     ),
     Map(
         "Category", "Antivirus",
