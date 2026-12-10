@@ -276,6 +276,8 @@ def option_specs(tool: ScTool) -> list[tuple[str, str]]:
         rows.append(("IncludeSummary", "Include summary and suggestions"))
     if "SaveEvidence" in flags:
         rows.append(("SaveEvidence", "Save evidence first (before any change or restart)"))
+    if "IgnoreExchange" in flags:
+        rows.append(("IgnoreExchange", "Include Exchange servers in restart"))
     return rows
 
 
@@ -1255,6 +1257,8 @@ def _switches(
         parts.append("-IncludeSummary")
     if "SaveEvidence" in chosen and "SaveEvidence" in flags:
         parts.append("-SaveEvidence")
+    if "IgnoreExchange" in chosen and "IgnoreExchange" in flags:
+        parts.append("-IgnoreExchange")
     if "Delete" in flags and not scan:
         parts.append("-Delete")
     if "BackupsOnlyDefault" in flags:
