@@ -1,5 +1,7 @@
 # NemesIIS check
 
+To patch, see [NemesIIS repair](#nemesiis-repair).
+
 Read-only check of a Windows IIS server for NemesIIS (CVE-2026-142748) indicators of compromise. The script changes nothing on the server. It writes a CSV of every result to `C:\Users\Public\NemesIIS-Check` (`-ReportFolder`).
 
 | Status | Meaning |
@@ -29,3 +31,36 @@ See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (30 minute timeout)
 ## Credit
 
 Written by JV.
+
+# NemesIIS repair
+
+`Repair-NemesIIS.ps1` installs both NemesIIS fixes on any Windows PC or server, with or without IIS:
+
+1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first, then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
+2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted.
+
+| Windows | Out-of-band KB | Patched build |
+| --- | --- | --- |
+| Server 2025 | 5143580 (Hotpatch 5143588) | 26100.34034 |
+| Server 2022 | 5143584 | 20348.6019 |
+| Server 2019, Windows 10 1809 | 5143582 | 17763.9625 |
+| Server 2016, Windows 10 1607 | 5143581 | 14393.9784 |
+| Windows 11 24H2, 25H2, 26H2 | 5143579 (Hotpatch 5143587) | 26100/26200/26300.10251 |
+| Windows 11 26H1 | 5143578 | 28000.3782 |
+| Windows 10 21H2, 22H2 | 5143583 | 19044/19045.7943 |
+
+Server 2012 / 2012 R2 have no Microsoft fix for either CVE (only third-party 0patch micropatches). The script reports them and changes nothing. Windows 11 23H2 is not in the out-of-band list either.
+
+Both fixes take effect only after a restart. Without `-Reboot` the script never restarts. With `-Reboot` it restarts only a public-facing IIS machine (server or workstation) that needs a restart; everything else is patched and left for its normal restart. Public-facing means an IIS log written in the last 7 days has a request from a public IP address. Behind a reverse proxy or load balancer the logs only show private addresses, so pass `-PublicFacing` (or `-Internal`) to skip the log check. The restart is the whole computer, scheduled 60 seconds out; `shutdown /a` cancels it.
+
+`-SaveEvidence` saves a snapshot before anything changes: processes with command lines, connections, sessions, services, tasks, DNS cache, local admins, `applicationHost.config`, the Security/System/Application/PowerShell event logs, and a [compromise check](#nemesiis-check) report. It goes to `%ProgramData%\NemesIIS-Repair\Evidence-<host>-<time>`, readable only by Administrators and SYSTEM. `-CheckOnly` reports without installing or restarting.
+
+Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is still needed, `2` a fix is missing or not published for this Windows version, `1` error or not elevated.
+
+If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft also advises rotating the ASP.NET machine keys.
+
+```powershell
+$wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.0.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/NemesIIS/Repair-NemesIIS.ps1?ref=main'); & ([scriptblock]::Create($script)) -CheckOnly -NoExit
+```
+
+ScreenConnect: see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (2 hour timeout; a cumulative update can take most of that on Server 2016). Or ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot`.

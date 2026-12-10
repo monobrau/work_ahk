@@ -1100,6 +1100,22 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 clean, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
     ),
     Map(
+        "Category", "Untested",
+        "Name", "NemesIIS repair",
+        "Summary", "Installs the CVE-2026-105519 out-of-band Windows update (2026-12-10) and the CVE-2026-142748 .NET Framework update on any Windows PC or server, from Windows Update with a Microsoft Update Catalog fallback. Leaves .NET 6+ and the IIS hosting bundle alone. Server 2012/2012 R2 have no fix and are only reported.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
+        "Fetch", "Contents",
+        "Path", "NemesIIS",
+        "Script", "Repair-NemesIIS.ps1",
+        "UaPrefix", "NemesIIS-Repair-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 1800000,
+        "TimeoutUpdate", 7200000,
+        "Flags", "CheckOnly AutoReboot NoExit AlwaysNote",
+        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. For -SaveEvidence or -PublicFacing, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
+        "ClipboardNote", "NOTE: NemesIIS repair (CVE-2026-105519 out-of-band update + CVE-2026-142748 .NET Framework). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+    ),
+    Map(
         "Category", "Antivirus",
         "Name", "Cylance / Webroot cleanup",
         "Summary", "Offboarding / leftover cleanup after migrating off Cylance or Webroot (OpenText CEP). Uninstall + residual sweep. Dry-run first; elevated delete. Prefer PowerShell/SYSTEM.",

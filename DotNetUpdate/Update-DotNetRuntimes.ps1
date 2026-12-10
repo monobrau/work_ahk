@@ -23,6 +23,10 @@
 .PARAMETER Architecture
     win-x64 and/or win-x86. Default: architectures that appear installed (fallback win-x64).
 
+.PARAMETER FrameworkOnly
+    Patch .NET Framework 3.5 / 4.x only. Skips .NET 6+ and the IIS hosting bundle, whose
+    installer restarts IIS.
+
 .PARAMETER WorkingDirectory
     Download folder. Default: %ProgramData%\DotNetUpdate
 
@@ -37,6 +41,7 @@ param(
     [switch]$CheckOnly,
     [switch]$Force,
     [string[]]$Architecture,
+    [switch]$FrameworkOnly,
     [string]$WorkingDirectory = (Join-Path $env:ProgramData 'DotNetUpdate'),
     [switch]$NoExit,
     [switch]$Exit
@@ -46,7 +51,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.1.1'
+$ScriptVersion = '1.2.0'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -55,6 +60,7 @@ $CatalogBase = 'https://www.catalog.update.microsoft.com'
 # Builds: Windows build number (28000 stands for 26H1 and newer). Fw: installed .NET Framework
 # (481 = 4.8.1, 48 = 4.8, 472 = 4.7.2, older = 4.6.2-4.7.1, 35 = .NET Framework 3.5 enabled).
 # Cu rows are .NET Framework cumulative updates; a later month's .NET Framework update also satisfies them.
+# Also: later Windows cumulative updates that include the fix (KB5143581 is the 2026-12-10 out-of-band update).
 $FrameworkFixCve = 'CVE-2026-142748'
 $FrameworkFixMonth = '2026-12'
 $FrameworkFixTable = @(
@@ -69,7 +75,7 @@ $FrameworkFixTable = @(
     [pscustomobject]@{ Builds = @(17763); Fw = @('472'); Kb = '5137290'; Cu = $true; Product = '.NET Framework 3.5 and 4.7.2 (Windows 10 1809, Server 2019)' }
     [pscustomobject]@{ Builds = @(17763); Fw = @('48'); Kb = '5137289'; Cu = $true; Product = '.NET Framework 3.5 and 4.8 (Windows 10 1809, Server 2019)' }
     [pscustomobject]@{ Builds = @(14393); Fw = @('48'); Kb = '5137295'; Cu = $true; Product = '.NET Framework 4.8 (Windows 10 1607, Server 2016)' }
-    [pscustomobject]@{ Builds = @(14393); Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false; Product = 'Windows cumulative update with .NET Framework 3.5 and 4.6.2-4.7.2 (Windows 10 1607, Server 2016)' }
+    [pscustomobject]@{ Builds = @(14393); Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false; Also = @('5143581'); Product = 'Windows cumulative update with .NET Framework 3.5 and 4.6.2-4.7.2 (Windows 10 1607, Server 2016)' }
 )
 
 try {
@@ -513,6 +519,7 @@ function Get-InstalledUpdateRecord {
 function Test-FrameworkFixInstalled {
     param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)]$Record)
     if ($Record.Kbs.Contains([string]$Row.Kb)) { return $true }
+    foreach ($kb in @($Row.Also)) { if ($kb -and $Record.Kbs.Contains([string]$kb)) { return $true } }
     if ($Row.Cu -and $Record.LatestFrameworkMonth -and ($Record.LatestFrameworkMonth -ge $FrameworkFixMonth)) { return $true }
     return $false
 }
@@ -747,12 +754,15 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 # --- main ---
 Write-DnLog ("DotNetUpdate {0}" -f $ScriptVersion)
-Write-DnLog ("User: {0} | CheckOnly={1} Force={2}" -f `
-        [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force)
+Write-DnLog ("User: {0} | CheckOnly={1} Force={2} FrameworkOnly={3}" -f `
+        [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $FrameworkOnly)
 
-$coreCode = 1
-try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
-catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
+$coreCode = 0
+if (-not $FrameworkOnly) {
+    $coreCode = 1
+    try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
+    catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
+}
 
 $frameworkCode = 1
 try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }

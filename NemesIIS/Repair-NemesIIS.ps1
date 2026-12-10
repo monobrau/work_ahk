@@ -1,0 +1,645 @@
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+    Install the NemesIIS fixes (CVE-2026-142748 and CVE-2026-105519) and optionally restart.
+
+.DESCRIPTION
+    Runs on any Windows PC or server, with or without IIS:
+      1. Out-of-band Windows update of 2026-12-10 (CVE-2026-105519, IIS access-restriction
+         bypass). Patched when the build's UBR is at the fixed level, the KB (or its Hotpatch
+         KB) is installed, or a later month's cumulative update is installed. Installs from
+         Windows Update, then from the Microsoft Update Catalog (wusa, or DISM when the package
+         comes with a checkpoint update).
+      2. .NET Framework security update of 2026-12-08 (CVE-2026-142748). Runs DotNetUpdate
+         with -FrameworkOnly, so .NET 6+ and the IIS hosting bundle are left alone.
+    The out-of-band update goes first: on Server 2016 / Windows 10 1607 it also carries the
+    .NET Framework 4.6.2-4.7.2 fix.
+
+    Both fixes take effect only after a restart. Without -Reboot the script never restarts.
+    With -Reboot it restarts only a public-facing IIS machine (server or workstation) that
+    needs a restart. Public-facing means an IIS log written in the last 7 days has a request
+    from a public IP address. Behind a reverse proxy or load balancer the logs only show
+    private addresses; use -PublicFacing there. The restart is scheduled 60 seconds out
+    (shutdown /a cancels it).
+
+    Windows Server 2012 / 2012 R2 and other builds that Microsoft did not patch are reported,
+    not changed.
+
+    Exit codes: 0 patched (restart scheduled, or none needed), 3 patched but a restart is
+    still needed, 2 a fix is missing or not published for this Windows version, 1 error.
+
+.PARAMETER Reboot
+    Restart when a restart is needed, but only if IIS is installed and the machine is
+    public-facing. See the description.
+
+.PARAMETER PublicFacing
+    Treat this server as public-facing without reading the IIS logs.
+
+.PARAMETER Internal
+    Treat this server as internal without reading the IIS logs.
+
+.PARAMETER SaveEvidence
+    Before changing anything, save a snapshot (processes, connections, sessions, services,
+    tasks, DNS cache, local admins, IIS config, Security/System/Application/PowerShell event
+    logs) and run Check-NemesIIS into %ProgramData%\NemesIIS-Repair\Evidence-<host>-<time>.
+    Only Administrators and SYSTEM can read the folder. Adds several minutes on a busy server.
+
+.PARAMETER CheckOnly
+    Report only. Installs nothing and never restarts.
+
+.PARAMETER NoExit
+    Keep the PowerShell host open (Backstage). The result code is left in $LASTEXITCODE.
+
+.PARAMETER Exit
+    Always exit with the result code (ScreenConnect Commands / RMM).
+
+.EXAMPLE
+    .\Repair-NemesIIS.ps1 -CheckOnly
+
+.EXAMPLE
+    .\Repair-NemesIIS.ps1 -Reboot -SaveEvidence
+#>
+[CmdletBinding()]
+param(
+    [switch]$Reboot,
+    [switch]$PublicFacing,
+    [switch]$Internal,
+    [switch]$SaveEvidence,
+    [switch]$CheckOnly,
+    [switch]$NoExit,
+    [switch]$Exit
+)
+
+Set-StrictMode -Off
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+
+$ScriptVersion = '1.0.0'
+
+function Write-NrLog {
+    param([string]$Message, [string]$Level = 'INFO')
+    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Write-Host "[$ts][$Level] $Message"
+}
+
+function Test-NrShouldExitProcess {
+    if ($NoExit) { return $false }
+    if ($Exit) { return $true }
+    if (-not [string]::IsNullOrEmpty($PSCommandPath)) { return $true }
+    if ([Environment]::UserInteractive) { return $false }
+    return $true
+}
+
+function Complete-NemesIISRepair {
+    param([int]$Code)
+    $global:LASTEXITCODE = $Code
+    if (Test-NrShouldExitProcess) { exit $Code }
+    Write-NrLog ("Done. ResultCode={0} (PowerShell host kept open)." -f $Code)
+}
+
+if ($PublicFacing -and $Internal) {
+    Write-NrLog 'Use -PublicFacing or -Internal, not both.' 'ERROR'
+    Complete-NemesIISRepair 1
+    return
+}
+
+# #Requires is not enforced when the script is downloaded and run as a script block.
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-NrLog 'Run this from an elevated PowerShell (Run as administrator).' 'ERROR'
+    Complete-NemesIISRepair 1
+    return
+}
+
+# 32-bit PowerShell (common under ScreenConnect) sees SysWOW64 in place of System32, so DISM,
+# wusa and the IIS configuration would be the wrong ones. Rerun the same script in 64-bit PowerShell.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $ps64 = Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $ps64)) {
+        Write-NrLog 'Run this script from 64-bit PowerShell.' 'ERROR'
+        Complete-NemesIISRepair 1
+        return
+    }
+    $id = [guid]::NewGuid().ToString('N')
+    $self = $PSCommandPath
+    $tmp = @()
+    if (-not $self) {
+        $self = Join-Path $env:TEMP "Repair-NemesIIS-$id.ps1"
+        [IO.File]::WriteAllText($self, $MyInvocation.MyCommand.ScriptBlock.ToString(), (New-Object System.Text.UTF8Encoding $true))
+        $tmp += $self
+    }
+    $quote = { param($s) "'" + ([string]$s -replace "'", "''") + "'" }
+    $cmd = '$global:LASTEXITCODE = 1; & ' + (& $quote $self)
+    foreach ($k in @($PSBoundParameters.Keys)) {
+        if ($k -in 'Exit', 'NoExit') { continue }
+        $v = $PSBoundParameters[$k]
+        if ($v -is [switch]) { $cmd += " -${k}:`$$([bool]$v)" }
+        else { $cmd += " -$k " + (& $quote $v) }
+    }
+    $cmd += ' -Exit; exit $LASTEXITCODE'
+    # -File, not -EncodedCommand: an encoded command writes Write-Host output a second time as CLIXML on stderr.
+    $wrapper = Join-Path $env:TEMP "Repair-NemesIIS-run-$id.ps1"
+    [IO.File]::WriteAllText($wrapper, $cmd, (New-Object System.Text.UTF8Encoding $true))
+    $tmp += $wrapper
+    & $ps64 -NoProfile -ExecutionPolicy Bypass -File $wrapper
+    $code = $LASTEXITCODE
+    foreach ($f in $tmp) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    Complete-NemesIISRepair $code
+    return
+}
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
+catch { }
+
+# --------------------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------------------
+$WorkDir = Join-Path $env:ProgramData 'NemesIIS-Repair'
+$CatalogBase = 'https://www.catalog.update.microsoft.com'
+$RepoContents = 'https://api.github.com/repos/monobrau/work_ahk/contents'
+$PublicLogDays = 7
+
+# CVE-2026-105519 out-of-band cumulative updates, 2026-12-10. Ubr: first patched UBR for the full
+# update. Server: $true / $false when the same build number has separate server and client KBs.
+# Hotpatch KBs install at a lower UBR, so they only count when the KB itself is installed.
+# A cumulative update from a later month also satisfies a row.
+$OobFixCve = 'CVE-2026-105519'
+$OobFixMonth = '2026-12'
+$OobFixTable = @(
+    [pscustomobject]@{ Builds = @(28000); Server = $false; Kb = '5143578'; Ubr = 3782; HotpatchKb = $null; Product = 'Windows 11 26H1' }
+    [pscustomobject]@{ Builds = @(26100, 26200, 26300); Server = $false; Kb = '5143579'; Ubr = 10251; HotpatchKb = '5143587'; Product = 'Windows 11 24H2/25H2/26H2' }
+    [pscustomobject]@{ Builds = @(26100); Server = $true; Kb = '5143580'; Ubr = 34034; HotpatchKb = '5143588'; Product = 'Windows Server 2025' }
+    [pscustomobject]@{ Builds = @(20348); Server = $true; Kb = '5143584'; Ubr = 6019; HotpatchKb = $null; Product = 'Windows Server 2022' }
+    [pscustomobject]@{ Builds = @(19044, 19045); Server = $false; Kb = '5143583'; Ubr = 7943; HotpatchKb = $null; Product = 'Windows 10 21H2/22H2' }
+    [pscustomobject]@{ Builds = @(17763); Server = $null; Kb = '5143582'; Ubr = 9625; HotpatchKb = $null; Product = 'Windows Server 2019 / Windows 10 1809' }
+    [pscustomobject]@{ Builds = @(14393); Server = $null; Kb = '5143581'; Ubr = 9784; HotpatchKb = $null; Product = 'Windows Server 2016 / Windows 10 1607' }
+)
+
+# --------------------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------------------
+function Get-NrRepoScript {
+    param([string]$RelPath)
+    if ($PSScriptRoot) {
+        $local = Join-Path (Split-Path $PSScriptRoot -Parent) $RelPath
+        if (Test-Path -LiteralPath $local) { return [IO.File]::ReadAllText($local) }
+    }
+    $wc = New-Object Net.WebClient
+    $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
+    $wc.Headers.Add('Accept', 'application/vnd.github.raw')
+    return $wc.DownloadString(('{0}/{1}?ref=main' -f $RepoContents, $RelPath))
+}
+
+function Get-NrOsState {
+    $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem
+    $nativeArch = $null
+    try { $nativeArch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
+    if (-not $nativeArch) { $nativeArch = $env:PROCESSOR_ARCHITECTURE }
+    [pscustomobject]@{
+        Caption  = [string]$os.Caption
+        Build    = [int]$cv.CurrentBuildNumber
+        Ubr      = [int]$cv.UBR
+        IsServer = ([int]$os.ProductType -ne 1)
+        Arch     = switch -Regex ($nativeArch) { '^ARM64$' { 'arm64' } '^x86$' { 'x86' } default { 'x64' } }
+    }
+}
+
+function Get-NrUpdateRecord {
+    $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try { foreach ($h in @(Get-HotFix -ErrorAction Stop)) { [void]$kbs.Add((([string]$h.HotFixID) -replace '(?i)^KB', '')) } } catch { }
+    $latestCuMonth = ''
+    try {
+        $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+        $count = $searcher.GetTotalHistoryCount()
+        if ($count -gt 0) {
+            foreach ($h in @($searcher.QueryHistory(0, $count))) {
+                if ($h.Operation -ne 1 -or $h.ResultCode -notin 2, 3) { continue }
+                $title = [string]$h.Title
+                foreach ($m in [regex]::Matches($title, 'KB(\d{6,8})')) { [void]$kbs.Add($m.Groups[1].Value) }
+                if ($title -match '^(\d{4}-\d{2}) Cumulative Update for ' -and $title -notmatch '\.NET|(?i)\bPreview\b' -and $Matches[1] -gt $latestCuMonth) {
+                    $latestCuMonth = $Matches[1]
+                }
+            }
+        }
+    }
+    catch { Write-NrLog ("Could not read Windows Update history: {0}" -f $_.Exception.Message) 'WARN' }
+    [pscustomobject]@{ Kbs = $kbs; LatestCuMonth = $latestCuMonth }
+}
+
+function Test-NrOobInstalled {
+    param($Row, $Os, $Record)
+    if ($Os.Ubr -ge $Row.Ubr) { return 'Active' }
+    if ($Record.Kbs.Contains($Row.Kb) -or ($Record.LatestCuMonth -and $Record.LatestCuMonth -gt $OobFixMonth)) { return 'PendingRestart' }
+    if ($Row.HotpatchKb -and $Record.Kbs.Contains($Row.HotpatchKb)) { return 'Active' }
+    return 'Missing'
+}
+
+function Test-NrRestartPending {
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+}
+
+function Test-NrPublicAddress {
+    param([string]$Text)
+    $ip = $null
+    if (-not [Net.IPAddress]::TryParse($Text, [ref]$ip)) { return $false }
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    $b = $ip.GetAddressBytes()
+    if ($b.Length -eq 4) {
+        if ($b[0] -in 0, 10, 127 -or $b[0] -ge 224) { return $false }
+        if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return $false }
+        if ($b[0] -eq 169 -and $b[1] -eq 254) { return $false }
+        if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $false }
+        if ($b[0] -eq 192 -and $b[1] -eq 168) { return $false }
+        return $true
+    }
+    # IPv6 global unicast is 2000::/3; loopback, link-local, unique-local and multicast fall outside it.
+    return (($b[0] -band 0xE0) -eq 0x20)
+}
+
+function Get-NrIisState {
+    $svc = Get-Service -Name 'W3SVC' -ErrorAction SilentlyContinue
+    $state = [pscustomobject]@{ Installed = [bool]$svc; Running = [bool]($svc -and $svc.Status -eq 'Running'); AspNet = $false; LogDirs = @() }
+    $cfgPath = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+    if (-not (Test-Path -LiteralPath $cfgPath)) { return $state }
+    try { [xml]$cfg = Get-Content -LiteralPath $cfgPath -Raw -ErrorAction Stop }
+    catch { Write-NrLog ("Could not read applicationHost.config: {0}" -f $_.Exception.Message) 'WARN'; return $state }
+    $state.AspNet = [bool]$cfg.SelectSingleNode("//handlers/add[starts-with(@type,'System.Web.')]")
+    $logDirs = @()
+    $def = $cfg.SelectSingleNode('//sites/siteDefaults/logFile')
+    if ($def -and $def.GetAttribute('directory')) { $logDirs += $def.GetAttribute('directory') }
+    else { $logDirs += '%SystemDrive%\inetpub\logs\LogFiles' }
+    foreach ($lf in $cfg.SelectNodes('//sites/site/logFile')) {
+        if ($lf.GetAttribute('directory')) { $logDirs += $lf.GetAttribute('directory') }
+    }
+    $state.LogDirs = @($logDirs | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique)
+    $state
+}
+
+# Public when any W3C log line from the last $PublicLogDays days has a public client IP (c-ip).
+function Find-NrPublicClient {
+    param([string[]]$LogDirs)
+    $cutoff = (Get-Date).AddDays(-$PublicLogDays)
+    $cutoffDate = $cutoff.ToUniversalTime().ToString('yyyy-MM-dd')
+    $files = @(foreach ($d in $LogDirs) {
+            if (Test-Path -LiteralPath $d) {
+                Get-ChildItem -LiteralPath $d -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $cutoff }
+            }
+        }) | Sort-Object LastWriteTime -Descending
+    if (-not $files.Count) {
+        return [pscustomobject]@{ Result = 'Unknown'; Detail = "No IIS log written in the last $PublicLogDays days in: $($LogDirs -join ', ')" }
+    }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $lines = 0
+    foreach ($f in $files) {
+        $ipIdx = -1
+        $dateIdx = -1
+        $reader = $null
+        try {
+            # IIS keeps today's log open for writing.
+            $fs = New-Object IO.FileStream($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            $reader = New-Object IO.StreamReader($fs)
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if ($line.Length -eq 0) { continue }
+                if ($line[0] -eq '#') {
+                    if ($line.StartsWith('#Fields:')) {
+                        $names = $line.Substring(8).Trim() -split '\s+'
+                        $ipIdx = [array]::IndexOf($names, 'c-ip')
+                        $dateIdx = [array]::IndexOf($names, 'date')
+                    }
+                    continue
+                }
+                if ($ipIdx -lt 0) { continue }
+                $p = $line.Split(' ')
+                if ($p.Length -le $ipIdx) { continue }
+                if ($dateIdx -ge 0 -and $p[$dateIdx] -lt $cutoffDate) { continue }
+                $lines++
+                if (-not $seen.Add($p[$ipIdx])) { continue }
+                if (Test-NrPublicAddress $p[$ipIdx]) {
+                    return [pscustomobject]@{ Result = 'Public'; Detail = "Request from public address $($p[$ipIdx]) in $($f.FullName)" }
+                }
+            }
+        }
+        catch { Write-NrLog ("Could not read {0}: {1}" -f $f.FullName, $_.Exception.Message) 'WARN' }
+        finally { if ($reader) { $reader.Dispose() } }
+    }
+    if ($lines -eq 0) {
+        return [pscustomobject]@{ Result = 'Unknown'; Detail = "IIS logs from the last $PublicLogDays days have no W3C client IP (c-ip) entries." }
+    }
+    [pscustomobject]@{ Result = 'Internal'; Detail = "$lines requests in the last $PublicLogDays days, all from $($seen.Count) private address(es)." }
+}
+
+function Find-NrOobWuUpdates {
+    param([string[]]$Kbs)
+    $disableAccess = $null
+    try { $disableAccess = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction Stop).DisableWindowsUpdateAccess } catch { }
+    if ($disableAccess -eq 1) {
+        Write-NrLog 'Windows Update: DisableWindowsUpdateAccess=1. Skipping the Windows Update search.' 'WARN'
+        return $null
+    }
+    try {
+        $session = New-Object -ComObject Microsoft.Update.Session
+        $session.ClientApplicationID = 'NemesIIS-Repair'
+        Write-NrLog 'Windows Update: searching for the out-of-band update...'
+        $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+        $picked = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $result.Updates.Count; $i++) {
+            $u = $result.Updates.Item($i)
+            $title = [string]$u.Title
+            $ids = @($u.KBArticleIDs | ForEach-Object { [string]$_ })
+            $isFix = @($ids | Where-Object { $Kbs -contains $_ }).Count -gt 0
+            $isLaterCu = ($title -match '^(\d{4}-\d{2}) Cumulative Update for ') -and ($Matches[1] -gt $OobFixMonth) -and ($title -notmatch '\.NET|(?i)\bPreview\b')
+            if ($isFix -or $isLaterCu) { $picked.Add($u) | Out-Null }
+        }
+        return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
+    }
+    catch {
+        Write-NrLog ("Windows Update search failed: {0}" -f $_.Exception.Message) 'WARN'
+        return $null
+    }
+}
+
+function Install-NrWuUpdates {
+    param($Session, [object[]]$Updates)
+    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $Updates) {
+        try { if (-not $u.EulaAccepted) { $u.AcceptEula() } } catch { }
+        [void]$coll.Add($u)
+    }
+    Write-NrLog ("Windows Update: downloading {0} update(s)..." -f $coll.Count)
+    $downloader = $Session.CreateUpdateDownloader()
+    $downloader.Updates = $coll
+    $dl = $downloader.Download()
+    Write-NrLog ("Windows Update: download ResultCode={0} (2=Succeeded 3=SucceededWithErrors 4=Failed)" -f $dl.ResultCode)
+    $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $coll) {
+        if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-NrLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
+    }
+    if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; RebootRequired = $false } }
+    Write-NrLog 'Windows Update: installing (a cumulative update can take 30 minutes or more)...'
+    $installer = $Session.CreateUpdateInstaller()
+    $installer.Updates = $ready
+    $inst = $installer.Install()
+    $failed = $false
+    for ($i = 0; $i -lt $ready.Count; $i++) {
+        $one = $inst.GetUpdateResult($i)
+        $ok = $one.ResultCode -in 2, 3
+        if (-not $ok) { $failed = $true }
+        Write-NrLog ("{0}: ResultCode={1} HResult=0x{2:X8}" -f $ready.Item($i).Title, $one.ResultCode, ([int64]$one.HResult -band 0xFFFFFFFFL)) $(if ($ok) { 'INFO' } else { 'ERROR' })
+    }
+    [pscustomobject]@{ Failed = $failed; RebootRequired = [bool]$inst.RebootRequired }
+}
+
+function Get-NrCatalogUrls {
+    param([string]$Kb, $Os)
+    $search = Invoke-WebRequest -Uri ("{0}/Search.aspx?q=KB{1}" -f $CatalogBase, $Kb) -UseBasicParsing -TimeoutSec 60
+    $items = @(foreach ($m in [regex]::Matches($search.Content, "id='([0-9a-fA-F-]{36})_link'[^>]*>\s*([^<]+?)\s*<")) {
+            [pscustomobject]@{ Id = $m.Groups[1].Value; Title = $m.Groups[2].Value }
+        })
+    $items = @($items | Where-Object { $_.Title -match ('(?i)\b{0}-based' -f $Os.Arch) -and $_.Title -notmatch '(?i)hotpatch|dynamic' })
+    # Same KB can cover several versions (24H2/25H2/26H2) or server and client editions.
+    $exact = @($items | Where-Object { $_.Title -match ('\({0}\.\d+\)' -f $Os.Build) })
+    if ($exact.Count) { $items = $exact }
+    $edition = @($items | Where-Object { ($_.Title -match '(?i)server') -eq $Os.IsServer })
+    if ($edition.Count) { $items = $edition }
+
+    $urls = @{}
+    $pattern = '(?i)-{0}[-_]' -f [regex]::Escape($Os.Arch)
+    foreach ($it in $items) {
+        Write-NrLog ("Catalog: {0}" -f $it.Title)
+        $body = @{ updateIDs = ('[{{"size":0,"languages":"","uidInfo":"{0}","updateID":"{0}"}}]' -f $it.Id) }
+        $dialog = Invoke-WebRequest -Uri ("{0}/DownloadDialog.aspx" -f $CatalogBase) -Method Post -Body $body -UseBasicParsing -TimeoutSec 60
+        foreach ($m in [regex]::Matches($dialog.Content, 'https?://[^''"\s]+\.msu')) {
+            $name = ($m.Value -split '/')[-1]
+            if ($name -match $pattern -and -not $urls.ContainsKey($name)) { $urls[$name] = $m.Value }
+        }
+    }
+    $urls
+}
+
+function Install-NrCatalogFix {
+    param([string]$Kb, $Os)
+    $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+    $urls = Get-NrCatalogUrls -Kb $Kb -Os $Os
+    if ($urls.Count -eq 0) {
+        Write-NrLog ("Catalog: no {0} .msu found for KB{1}." -f $Os.Arch, $Kb) 'ERROR'
+        return $fail
+    }
+    $wu = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
+    if ($wu -and $wu.StartType -eq 'Disabled') {
+        Write-NrLog 'Installing an .msu needs the Windows Update service (wuauserv), and it is disabled.' 'ERROR'
+        return $fail
+    }
+    $dir = Join-Path $WorkDir "KB$Kb"
+    try {
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        foreach ($name in $urls.Keys) {
+            Write-NrLog ("Catalog: downloading {0}" -f $urls[$name])
+            $wc = New-Object Net.WebClient
+            $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
+            $wc.DownloadFile($urls[$name], (Join-Path $dir $name))
+        }
+        $target = @(Get-ChildItem -LiteralPath $dir -Filter '*.msu' | Where-Object { $_.Name -match "(?i)-kb$Kb-" })[0]
+        if (-not $target) {
+            Write-NrLog ("Catalog: the download has no KB{0} package." -f $Kb) 'ERROR'
+            return $fail
+        }
+        if ($urls.Count -gt 1) {
+            # Checkpoint cumulative updates: DISM picks up the prerequisite .msu from the same folder.
+            Write-NrLog ("Installing KB{0} with DISM ({1} packages, checkpoint update)..." -f $Kb, $urls.Count)
+            $p = Start-Process -FilePath (Join-Path $env:windir 'System32\Dism.exe') -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $target.FullName), '/Quiet', '/NoRestart' -PassThru -Wait -WindowStyle Hidden
+        }
+        else {
+            Write-NrLog ("Installing KB{0} with wusa /quiet /norestart..." -f $Kb)
+            $p = Start-Process -FilePath (Join-Path $env:windir 'System32\wusa.exe') -ArgumentList ('"{0}"' -f $target.FullName), '/quiet', '/norestart' -PassThru -Wait -WindowStyle Hidden
+        }
+        $code = [int64]$p.ExitCode -band 0xFFFFFFFFL
+        Write-NrLog ("Exit code: 0x{0:X8}" -f $code)
+        switch ($code) {
+            0 { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+            3010 { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
+            0x00240006 { Write-NrLog ("KB{0} is already installed." -f $Kb); return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+            0x80240017L { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR' }
+            0x800F081EL { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR' }
+            default { Write-NrLog ("Install of KB{0} failed. See %windir%\Logs\CBS\CBS.log and %windir%\Logs\DISM\dism.log." -f $Kb) 'ERROR' }
+        }
+    }
+    catch { Write-NrLog $_.Exception.Message 'ERROR' }
+    finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    $fail
+}
+
+function Save-NrEvidence {
+    $folder = Join-Path $WorkDir ("Evidence-{0}-{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    & icacls.exe $folder /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+    Write-NrLog "Saving evidence to $folder"
+    $items = [ordered]@{
+        'processes.csv'          = { param($f) Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CreationDate, ExecutablePath, CommandLine | Export-Csv -LiteralPath $f -NoTypeInformation }
+        'netstat.txt'            = { param($f) & netstat.exe -ano | Out-File -LiteralPath $f -Encoding utf8 }
+        'sessions.txt'           = { param($f) & quser.exe 2>&1 | Out-File -LiteralPath $f -Encoding utf8 }
+        'services.csv'           = { param($f) Get-CimInstance Win32_Service | Select-Object Name, DisplayName, State, StartMode, StartName, PathName | Export-Csv -LiteralPath $f -NoTypeInformation }
+        'tasks.csv'              = { param($f) & schtasks.exe /query /fo csv /v | Out-File -LiteralPath $f -Encoding utf8 }
+        'dnscache.txt'           = { param($f) & ipconfig.exe /displaydns | Out-File -LiteralPath $f -Encoding utf8 }
+        'local-admins.txt'       = { param($f) & net.exe localgroup administrators | Out-File -LiteralPath $f -Encoding utf8 }
+        'applicationHost.config' = { param($f) $src = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'; if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $f } }
+        'Security.evtx'          = { param($f) & wevtutil.exe epl Security $f }
+        'System.evtx'            = { param($f) & wevtutil.exe epl System $f }
+        'Application.evtx'       = { param($f) & wevtutil.exe epl Application $f }
+        'PowerShell.evtx'        = { param($f) & wevtutil.exe epl 'Microsoft-Windows-PowerShell/Operational' $f }
+    }
+    foreach ($name in $items.Keys) {
+        try { & $items[$name] (Join-Path $folder $name) }
+        catch { Write-NrLog ("Evidence: could not save {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
+    }
+    Write-NrLog 'Evidence: running the NemesIIS compromise check...'
+    try {
+        $text = Get-NrRepoScript 'NemesIIS/Check-NemesIIS.ps1'
+        $null = & ([scriptblock]::Create($text)) -ReportFolder $folder -NoPause -NoExit
+        Write-NrLog ("Evidence: compromise check exit code {0} (0 clean, 1 review, 2 incomplete)." -f $LASTEXITCODE)
+    }
+    catch { Write-NrLog ("Evidence: the compromise check failed: {0}" -f $_.Exception.Message) 'WARN' }
+    Write-NrLog "Evidence saved to $folder"
+}
+
+# --------------------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------------------
+$os = Get-NrOsState
+Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
+Write-NrLog ("{0} | build {1}.{2} | {3} | CheckOnly={4} Reboot={5} SaveEvidence={6}" -f $os.Caption, $os.Build, $os.Ubr, $os.Arch, $CheckOnly, $Reboot, $SaveEvidence)
+if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
+
+$iis = Get-NrIisState
+Write-NrLog ("IIS installed={0} running={1} ASP.NET={2}" -f $iis.Installed, $iis.Running, $iis.AspNet)
+$exposure = [pscustomobject]@{ Result = 'NoIIS'; Detail = 'IIS is not installed.' }
+if ($iis.Installed) {
+    if ($PublicFacing) { $exposure = [pscustomobject]@{ Result = 'Public'; Detail = 'Set by -PublicFacing.' } }
+    elseif ($Internal) { $exposure = [pscustomobject]@{ Result = 'Internal'; Detail = 'Set by -Internal.' } }
+    elseif ($Reboot) {
+        Write-NrLog "Reading IIS logs from the last $PublicLogDays days for public client addresses..."
+        $exposure = Find-NrPublicClient -LogDirs $iis.LogDirs
+    }
+    else { $exposure = [pscustomobject]@{ Result = 'NotChecked'; Detail = 'Only checked with -Reboot.' } }
+    Write-NrLog ("Public-facing: {0}. {1}" -f $exposure.Result, $exposure.Detail)
+}
+
+if ($SaveEvidence) { Save-NrEvidence }
+
+$restartNeeded = $false
+$failed = $false
+
+# ---- 1. Out-of-band Windows update ----
+Write-Host ''
+Write-NrLog "===== $OobFixCve OUT-OF-BAND WINDOWS UPDATE ====="
+$oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
+$oobStatus = 'NoFix'
+$oobDetail = ''
+if (-not $oobRow) {
+    $oobDetail = if ($os.Build -in 9200, 9600) {
+        'Windows Server 2012 / 2012 R2: Microsoft published no fix. Only third-party micropatches (0patch) exist. Plan an upgrade.'
+    }
+    else { "Build $($os.Build) has no out-of-band update. Upgrade Windows to a supported version." }
+    Write-NrLog $oobDetail 'WARN'
+}
+else {
+    $record = Get-NrUpdateRecord
+    $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $os -Record $record
+    Write-NrLog ("{0} KB{1} (UBR {2}.{3} or later): {4}" -f $oobRow.Product, $oobRow.Kb, $os.Build, $oobRow.Ubr, $oobStatus)
+    if ($oobStatus -eq 'Missing' -and -not $CheckOnly) {
+        if (Test-NrRestartPending) { Write-NrLog 'A restart is already pending from an earlier update. The install may fail until the server restarts.' 'WARN' }
+        $kbs = @($oobRow.Kb, $oobRow.HotpatchKb | Where-Object { $_ })
+        $wu = Find-NrOobWuUpdates -Kbs $kbs
+        if ($wu -and $wu.Updates.Count) {
+            foreach ($u in $wu.Updates) { Write-NrLog ("Windows Update offers: {0}" -f $u.Title) }
+            try {
+                $res = Install-NrWuUpdates -Session $wu.Session -Updates $wu.Updates
+                if ($res.RebootRequired) { $restartNeeded = $true }
+            }
+            catch { Write-NrLog ("Windows Update install failed: {0}" -f $_.Exception.Message) 'ERROR' }
+            $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $os -Record (Get-NrUpdateRecord)
+        }
+        if ($oobStatus -eq 'Missing') {
+            Write-NrLog ("KB{0} is still missing. Trying the Microsoft Update Catalog." -f $oobRow.Kb)
+            try {
+                $res = Install-NrCatalogFix -Kb $oobRow.Kb -Os $os
+                if ($res.RebootRequired) { $restartNeeded = $true }
+                if ($res.Installed) { $oobStatus = 'PendingRestart' }
+            }
+            catch { Write-NrLog ("Catalog install of KB{0} failed: {1}" -f $oobRow.Kb, $_.Exception.Message) 'ERROR' }
+        }
+        if ($oobStatus -eq 'Missing') { $oobStatus = 'Failed'; $failed = $true }
+        Write-NrLog ("KB{0}: {1}" -f $oobRow.Kb, $oobStatus)
+    }
+    if ($oobStatus -eq 'PendingRestart') { $restartNeeded = $true }
+}
+
+# ---- 2. .NET Framework (DotNetUpdate -FrameworkOnly) ----
+Write-Host ''
+Write-NrLog '===== CVE-2026-142748 .NET FRAMEWORK UPDATE (DotNetUpdate) ====='
+$global:DotNetUpdateResultCode = $null
+try {
+    $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+    $null = & ([scriptblock]::Create($text)) -FrameworkOnly -NoExit -CheckOnly:$CheckOnly
+}
+catch { Write-NrLog ("DotNetUpdate failed: {0}" -f $_.Exception.Message) 'ERROR' }
+$dotnetCode = $global:DotNetUpdateResultCode
+if ($null -eq $dotnetCode) { $dotnetCode = 1 }
+if ($dotnetCode -eq 1) { $failed = $true }
+$dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix for this Windows version (see above)' } default { 'error (see above)' } }
+
+# ---- 3. Restart ----
+Write-Host ''
+if (Test-NrRestartPending) { $restartNeeded = $true }
+$doReboot = $false
+$rebootText = 'not needed'
+if ($restartNeeded) {
+    $rebootText = 'NEEDED - the fixes are not active until the server restarts'
+    if ($CheckOnly) {
+        if ($Reboot) { Write-NrLog '-CheckOnly: not restarting.' 'WARN' }
+    }
+    elseif ($Reboot) {
+        if ($exposure.Result -eq 'Public') { $doReboot = $true }
+        else { $rebootText += " (not restarting: -Reboot only restarts public-facing IIS, and this is '$($exposure.Result)')" }
+    }
+}
+if ($doReboot) {
+    $msg = "NemesIIS repair: restarting in 60 seconds to finish $OobFixCve and CVE-2026-142748 updates."
+    & shutdown.exe /r /t 60 /d p:2:18 /c $msg
+    if ($LASTEXITCODE -eq 0) {
+        $rebootText = 'SCHEDULED in 60 seconds (shutdown /a cancels it)'
+    }
+    else {
+        $rebootText = "NEEDED - shutdown.exe failed with exit code $LASTEXITCODE"
+        $doReboot = $false
+    }
+}
+
+$oobText = switch ($oobStatus) {
+    'Active' { 'installed and active' }
+    'PendingRestart' { 'installed, waiting for restart' }
+    'Missing' { 'missing' }
+    'Failed' { 'install failed (see above)' }
+    default { "no fix. $oobDetail" }
+}
+$finalCode = if ($failed) { 1 }
+elseif ($oobStatus -in 'Missing', 'NoFix' -or $dotnetCode -eq 2) { 2 }
+elseif ($restartNeeded -and -not $doReboot) { 3 }
+else { 0 }
+$status = switch ($finalCode) { 0 { 'PATCHED' } 1 { 'ERROR' } 2 { 'NOT FULLY PATCHED' } 3 { 'PATCHED, RESTART NEEDED' } }
+
+Write-Host ''
+Write-Host ("======== NEMESIIS REPAIR STATUS: {0} ========" -f $status)
+Write-Host ("Computer:        {0} ({1}, build {2}.{3})" -f $env:COMPUTERNAME, $os.Caption, $os.Build, $os.Ubr)
+Write-Host ("{0}: out-of-band update {1}" -f $OobFixCve, $oobText)
+Write-Host ("CVE-2026-142748: .NET Framework update {0}" -f $dotnetText)
+Write-Host ("IIS:             installed={0} ASP.NET={1} public-facing={2}" -f $iis.Installed, $iis.AspNet, $exposure.Result)
+Write-Host ("Restart:         {0}" -f $rebootText)
+Write-Host '================================================'
+Write-Host ''
+Complete-NemesIISRepair $finalCode
+return

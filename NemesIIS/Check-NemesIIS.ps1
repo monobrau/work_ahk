@@ -677,7 +677,7 @@ Invoke-Check 'IIS requests with long paths and no User-Agent' {
 # Same fix table as DotNetUpdate\Update-DotNetRuntimes.ps1; keep the two in step.
 # Build 28000 stands for 26H1 and newer. Fw: 481 = 4.8.1, 48 = 4.8, 472 = 4.7.2,
 # older = 4.6.2-4.7.1, 35 = .NET Framework 3.5. Cu rows are also met by any later
-# month's .NET Framework update.
+# month's .NET Framework update. Also: later Windows cumulative updates that include the fix.
 Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
     param($c)
     $fixMonth = '2026-12'
@@ -693,7 +693,7 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
         @{ Builds = @(17763);        Fw = @('472');                Kb = '5137290'; Cu = $true }
         @{ Builds = @(17763);        Fw = @('48');                 Kb = '5137289'; Cu = $true }
         @{ Builds = @(14393);        Fw = @('48');                 Kb = '5137295'; Cu = $true }
-        @{ Builds = @(14393);        Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false }
+        @{ Builds = @(14393);        Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false; Also = @('5143581') }
     )
 
     $release = 0
@@ -732,7 +732,8 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
     foreach ($r in $rows) {
         if ($seen.ContainsKey($r.Kb)) { continue }
         $seen[$r.Kb] = 1
-        if ($kbs.Contains($r.Kb) -or ($r.Cu -and $latestMonth -and $latestMonth -ge $fixMonth)) {
+        $also = @($r.Also | Where-Object { $_ -and $kbs.Contains($_) })
+        if ($kbs.Contains($r.Kb) -or $also.Count -or ($r.Cu -and $latestMonth -and $latestMonth -ge $fixMonth)) {
             $c.Info.Add("KB$($r.Kb), or a later .NET Framework update, is installed.")
         } else {
             $c.Findings.Add("KB$($r.Kb) is not installed, so this server is still exposed to CVE-2026-142748. Run the .NET updater (DotNetUpdate), then restart.")

@@ -17,7 +17,7 @@ Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** 
 | Server 2022 | 3.5, 4.8 / 3.5, 4.8.1 | 5137287 / 5137284 |
 | Windows 10 21H2, 22H2 | 3.5, 4.8 / 3.5, 4.8.1 | 5137288 / 5137285 |
 | Windows 10 1809, Server 2019 | 3.5, 4.7.2 / 3.5, 4.8 | 5137290 / 5137289 |
-| Windows 10 1607, Server 2016 | 4.8 / 3.5 and 4.6.2-4.7.2 | 5137295 / 5134786 (Windows cumulative update) |
+| Windows 10 1607, Server 2016 | 4.8 / 3.5 and 4.6.2-4.7.2 | 5137295 / 5134786 (Windows cumulative update; the 2026-12-10 out-of-band update 5143581 also counts) |
 
 Other Windows versions (for example Windows 11 23H2) have no fix for this CVE. The tool reports them and exits `2`.
 
@@ -29,6 +29,8 @@ Other Windows versions (for example Windows 11 23H2) have no fix for this CVE. T
 - **Does not** install majors that are not already present
 
 Uses Microsoft release-metadata installer URLs (fallback `aka.ms/dotnet/{major}.0/dotnet-runtime-...` etc.) with `/install /quiet /norestart`.
+
+`-FrameworkOnly` skips this section and patches .NET Framework only. [NemesIIS repair](../NemesIIS) uses it.
 
 Also wired into [VulnSoftwareUpdate](../VulnSoftwareUpdate/) as catalog id `DotNet`.
 
