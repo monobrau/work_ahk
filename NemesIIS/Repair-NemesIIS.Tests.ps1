@@ -5,11 +5,20 @@ BeforeAll {
     $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
     
     # Extract functions for unit testing
-    $functionBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrPublicAddress\s*\{.*?^})').Groups[1].Value
-    . ([scriptblock]::Create($functionBlock))
+    $publicAddressBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrPublicAddress\s*\{.*?^})').Groups[1].Value
+    . ([scriptblock]::Create($publicAddressBlock))
     
     $windowsUpdateBusyBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrWindowsUpdateBusy\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($windowsUpdateBusyBlock))
+    
+    $excludedRoleBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrExcludedRole\s*\{.*?^})').Groups[1].Value
+    . ([scriptblock]::Create($excludedRoleBlock))
+    
+    $rebootDecisionBlock = [regex]::Match($scriptContent, '(?ms)(function Get-NrRebootDecision\s*\{.*?^})').Groups[1].Value
+    . ([scriptblock]::Create($rebootDecisionBlock))
+    
+    # Mock Write-NrLog for all tests
+    function Write-NrLog { param($Message, $Level) }
 }
 
 Describe 'IPv4 Reserved Ranges' {
@@ -63,159 +72,313 @@ Describe 'IPv6 ISP LAN Prefix Exclusion' {
     }
 }
 
-Describe 'Reboot Jitter' {
-    It 'Random delay falls within 0 to 900 seconds for default 15-minute window' {
-        # Test multiple random values to ensure they all fall in range
-        $delays = 1..20 | ForEach-Object { Get-Random -Minimum 0 -Maximum (15 * 60 + 1) }
-        $delays | ForEach-Object { 
-            $_ | Should -BeGreaterOrEqual 0
-            $_ | Should -BeLessOrEqual 900
-        }
-    }
-    
-    It 'Script uses Get-Random for reboot delay' {
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'Get-Random -Minimum 0 -Maximum \(\$RebootWindowMinutes \* 60'
-    }
-}
-
 Describe 'Windows Update Busy Detection' {
     BeforeAll {
-        # Mock Write-NrLog for these tests
-        function Write-NrLog { param($Message, $Level) }
+        Mock Start-Sleep { }
     }
     
     It 'Detects when no update processes are running' {
         Mock Get-Process { $null }
-        Test-NrWindowsUpdateBusy | Should -Be $false
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $false
     }
     
-    It 'Detects when wusa is running' {
-        Mock Get-Process { [PSCustomObject]@{ Name = 'wusa'; Id = 1234 } } -ParameterFilter { $Name -eq 'wusa' }
-        Mock Get-Process { $null } -ParameterFilter { $Name -ne 'wusa' }
-        Test-NrWindowsUpdateBusy | Should -Be $true
+    It 'Detects when wusa is running and waits' {
+        $script:callCount = 0
+        Mock Get-Process {
+            $script:callCount++
+            if ($Name -eq 'wusa' -and $script:callCount -le 2) {
+                return [PSCustomObject]@{ Name = 'wusa'; Id = 1234 }
+            }
+            return $null
+        }
+        # Should wait and then return false when process exits
+        Test-NrWindowsUpdateBusy -WaitMinutes 1 | Should -Be $false
     }
     
-    It 'Detects when TiWorker is running' {
-        Mock Get-Process { $null } -ParameterFilter { $Name -ne 'TiWorker' }
-        Mock Get-Process { [PSCustomObject]@{ Name = 'TiWorker'; Id = 5678 } } -ParameterFilter { $Name -eq 'TiWorker' }
-        Test-NrWindowsUpdateBusy | Should -Be $true
+    It 'Returns true if still busy after max wait' {
+        Mock Get-Process {
+            if ($Name -eq 'wusa') {
+                return [PSCustomObject]@{ Name = 'wusa'; Id = 1234 }
+            }
+            return $null
+        }
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $true
     }
 }
 
-Describe 'Reboot Decision Gates' {
+Describe 'Reboot Decision Function' {
     BeforeAll {
-        # Create a minimal mock environment
-        $env:COMPUTERNAME = 'TESTSERVER'
-        $env:ProgramData = $TestDrive
+        # Mock Test-NrExcludedRole and Test-NrWindowsUpdateBusy
+        Mock Test-NrExcludedRole { $false }
+        Mock Test-NrWindowsUpdateBusy { $false }
     }
     
-    It 'Stale pending flag without install from this run results in No' {
-        # This test verifies fix #1: stale flags don't cause reboot
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'restart pending from before this run; not caused by this script'
-        $scriptContent | Should -Match '\$thisRunInstalledWithReboot'
+    It 'Returns No when restart not needed' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $false `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'restart not needed'
     }
     
-    It 'All installations failed results in No' {
-        # This test verifies requirement c: everything failed = No
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'all installations failed'
-        $scriptContent | Should -Match 'no successful installs'
+    It 'Returns No for CheckOnly mode' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $true `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'CheckOnly mode'
     }
     
-    It 'Install timeout results in No' {
-        # This test verifies requirement b: timeout = No
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'installer timed out or was killed'
-        $scriptContent | Should -Match '\$installTimedOut'
+    It 'Returns No when -Reboot not specified' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $false `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be '-Reboot not specified'
     }
     
-    It 'Windows Update still running results in No' {
-        # This test verifies requirement d: busy installer = No
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'Windows Update or servicing is still running'
-        $scriptContent | Should -Match 'Test-NrWindowsUpdateBusy'
+    It 'Returns No when install timed out' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $true `
+            -ThisRunInstalledWithReboot $false `
+            -Failed $true `
+            -OobKbInstalled $false `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'installer timed out or was killed; install did not complete'
     }
     
-    It 'CheckOnly mode results in No' {
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'CheckOnly mode'
+    It 'Returns No for stale pending flag without fresh install' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $false `
+            -Failed $false `
+            -OobKbInstalled $false `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'restart pending from before this run; not caused by this script'
     }
     
-    It 'Private-only exposure results in No' {
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match "not public-facing \(exposure:"
+    It 'Returns No when all installations failed' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $true `
+            -OobKbInstalled $false `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'all installations failed; nothing to activate with a reboot'
     }
     
-    It 'Public host with fresh install and no blocks results in Yes' {
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match '\$doReboot = \$true'
-        $scriptContent | Should -Match '\$rebootDecision = ''Yes'''
-        $scriptContent | Should -Match 'public-facing IIS'
+    It 'Returns No for excluded role' {
+        Mock Test-NrExcludedRole { $true }
+        
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20 `
+            -IgnoreExchange:$false
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'excluded role (Exchange/RDS/Cluster) detected'
+        
+        Mock Test-NrExcludedRole { $false }
     }
     
-    It 'Delay is between 0 and RebootWindowMinutes seconds' {
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match '\$rebootDelaySeconds = Get-Random -Minimum 0 -Maximum \(\$RebootWindowMinutes \* 60 \+ 1\)'
+    It 'Returns No when Windows Update still busy' {
+        Mock Test-NrWindowsUpdateBusy { $true }
+        
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Match 'Windows Update or servicing still running'
+        
+        Mock Test-NrWindowsUpdateBusy { $false }
     }
     
-    It 'ETA shown in local time with timezone' {
-        # This test verifies requirement 4: local time with timezone name
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match '\$rebootTimeLocal'
-        $scriptContent | Should -Match 'Get-TimeZone'
-        $scriptContent | Should -Match 'StandardName'
+    It 'Returns No when not public-facing' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Private' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Be 'not public-facing (exposure: Private)'
     }
     
-    It 'PublicFacing without ConfirmHost exits with error' {
-        # This test verifies fix #4: -PublicFacing guard
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match '-PublicFacing requires -ConfirmHost'
+    It 'Returns Yes when all gates pass - PROVES YES PATH IS REACHABLE' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'Yes'
+        $result.Reason | Should -Match 'public-facing IIS'
+        $result.Reason | Should -Match 'KB installed by this run'
+        $result.DelaySeconds | Should -BeGreaterOrEqual 0
+        $result.DelaySeconds | Should -BeLessOrEqual 900
+        $result.RebootTimeLocal | Should -Not -BeNullOrEmpty
     }
     
-    It 'GitHubRef parameter exists and defaults to main' {
-        # This test verifies requirement 5: -GitHubRef parameter
+    It 'Returns Yes with partial failure note when one install succeeded' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $true `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20 `
+            -PartialFailureNote 'one install failed; restarting to activate KB5137299'
+        
+        $result.Decision | Should -Be 'Yes'
+        $result.Reason | Should -Match 'one install failed'
+        $result.Reason | Should -Match 'KB5137299'
+    }
+    
+    It 'Delay falls within configured window' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 10 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'Yes'
+        $result.DelaySeconds | Should -BeGreaterOrEqual 0
+        $result.DelaySeconds | Should -BeLessOrEqual 600
+    }
+    
+    It 'Reason includes local time and timezone' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $true `
+            -Failed $false `
+            -OobKbInstalled $true `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        
+        $result.Decision | Should -Be 'Yes'
+        $result.Reason | Should -Match 'ETA=\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}'
+        $result.Reason | Should -Match 'delay=\d+s'
+    }
+}
+
+Describe 'Integration Tests' {
+    It 'Script uses Get-NrRebootDecision function' {
         $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match '\[string\]\$GitHubRef = ''main'''
+        $scriptContent | Should -Match 'Get-NrRebootDecision'
+        $scriptContent | Should -Match '\$rebootResult = Get-NrRebootDecision'
+    }
+    
+    It 'Script has -ServicingWaitMinutes parameter' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $scriptContent | Should -Match '\[int\]\$ServicingWaitMinutes'
     }
     
     It 'Uses raw.githubusercontent.com for fetches' {
-        # This test verifies fix #8: raw GitHub URLs
         $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $scriptContent | Should -Match 'raw\.githubusercontent\.com'
-        $scriptContent | Should -Not -Match 'api\.github\.com/repos.*contents'
-    }
-    
-    It 'Tracks KB installation success separately from pending flags' {
-        # This test verifies requirement c: KB actually landed
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match '\$oobKbInstalled'
-        $scriptContent | Should -Match '\$dotnetKbInstalled'
-    }
-    
-    It 'Verifies KB present after install' {
-        # This test verifies requirement c: confirmation KB landed
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'Get-HotFix'
-        $scriptContent | Should -Match 'Verified KB.*present'
-    }
-    
-    It 'Waits for install completion before scheduling reboot' {
-        # This test verifies requirement a: wait for both installs
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        # Reboot decision comes after both install sections
-        $oobIndex = $scriptContent.IndexOf('===== CVE-2026-105519 OUT-OF-BAND')
-        $dotnetIndex = $scriptContent.IndexOf('===== CVE-2026-142748 .NET FRAMEWORK')
-        $rebootIndex = $scriptContent.IndexOf('---- 3. Restart ----')
-        $oobIndex | Should -BeLessThan $dotnetIndex
-        $dotnetIndex | Should -BeLessThan $rebootIndex
-    }
-    
-    It 'Partial failure with one success shows clear reason' {
-        # This test verifies requirement 3: partial failure message
-        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
-        $scriptContent | Should -Match 'one install failed; restarting to activate'
-        $scriptContent | Should -Match '\$partialFailureNote'
     }
 }

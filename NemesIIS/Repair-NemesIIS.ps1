@@ -69,6 +69,7 @@ param(
     [switch]$IgnoreRds,
     [switch]$IgnoreCluster,
     [int]$RebootWindowMinutes = 15,
+    [int]$ServicingWaitMinutes = 20,
     [string]$GitHubRef = 'main',
     [switch]$SaveEvidence,
     [switch]$CheckOnly,
@@ -290,16 +291,154 @@ function Test-NrRestartPending {
 }
 
 function Test-NrWindowsUpdateBusy {
-    # Check if Windows Update or servicing is still running (fix requirement d)
-    $busyProcesses = @('wusa', 'TiWorker', 'TrustedInstaller', 'dism')
-    foreach ($proc in $busyProcesses) {
+    # Wait for Windows Update/servicing to finish (fix requirement d, bug fix #2)
+    param([int]$WaitMinutes = 20)
+    
+    $criticalProcesses = @('wusa', 'dism')
+    $servicingProcesses = @('TiWorker')
+    $maxWaitSeconds = $WaitMinutes * 60
+    $pollIntervalSeconds = 30
+    $waited = 0
+    
+    # Check once first
+    $critical = @()
+    foreach ($proc in $criticalProcesses) {
         $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
-        if ($running) {
-            Write-NrLog ("Windows Update/servicing process still running: {0}" -f $proc) 'WARN'
-            return $true
+        if ($running) { $critical += $proc }
+    }
+    
+    $tiworker = Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue
+    $servicing = @()
+    if ($tiworker) { $servicing += 'TiWorker' }
+    
+    $busy = $critical + $servicing
+    if ($busy.Count -eq 0) {
+        return $false
+    }
+    
+    # If WaitMinutes is 0, return busy immediately
+    if ($maxWaitSeconds -eq 0) {
+        Write-NrLog ("Windows Update/servicing processes running: {0}. No wait configured." -f ($busy -join ', ')) 'ERROR'
+        return $true
+    }
+    
+    # Wait for processes to finish
+    Write-NrLog ("Windows Update/servicing processes running: {0}. Waiting up to {1} minutes..." -f ($busy -join ', '), $WaitMinutes) 'WARN'
+    
+    while ($waited -lt $maxWaitSeconds) {
+        Start-Sleep -Seconds $pollIntervalSeconds
+        $waited += $pollIntervalSeconds
+        
+        # Check again
+        $critical = @()
+        foreach ($proc in $criticalProcesses) {
+            $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
+            if ($running) { $critical += $proc }
+        }
+        
+        $tiworker = Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue
+        $servicing = @()
+        if ($tiworker) { $servicing += 'TiWorker' }
+        
+        $busy = $critical + $servicing
+        if ($busy.Count -eq 0) {
+            Write-NrLog ("Waited {0} seconds for Windows Update/servicing to finish." -f $waited)
+            return $false
         }
     }
-    $false
+    
+    # Still busy after max wait
+    $stillBusy = @()
+    foreach ($proc in ($criticalProcesses + $servicingProcesses)) {
+        $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
+        if ($running) { $stillBusy += $proc }
+    }
+    
+    Write-NrLog ("Windows Update/servicing still running after {0} minutes: {1}" -f $WaitMinutes, ($stillBusy -join ', ')) 'ERROR'
+    return $true
+}
+
+function Get-NrRebootDecision {
+    # Clean decision function that takes all inputs and returns Decision, Reason, DelaySeconds (bug fix #1)
+    param(
+        [bool]$RestartNeeded,
+        [bool]$CheckOnlyMode,
+        [bool]$RebootRequested,
+        [bool]$InstallTimedOut,
+        [bool]$ThisRunInstalledWithReboot,
+        [bool]$Failed,
+        [bool]$OobKbInstalled,
+        [bool]$DotnetKbInstalled,
+        [string]$ExposureResult,
+        [bool]$IgnoreExchange,
+        [bool]$IgnoreRds,
+        [bool]$IgnoreCluster,
+        [int]$RebootWindowMinutes,
+        [int]$ServicingWaitMinutes,
+        [string]$PartialFailureNote = ''
+    )
+    
+    $decision = 'No'
+    $reason = ''
+    $delaySeconds = 0
+    $rebootTimeLocal = $null
+    
+    # Gate 1: Restart needed?
+    if (-not $RestartNeeded) {
+        $reason = 'restart not needed'
+    }
+    # Gate 2: CheckOnly mode?
+    elseif ($CheckOnlyMode) {
+        $reason = 'CheckOnly mode'
+    }
+    # Gate 3: -Reboot specified?
+    elseif (-not $RebootRequested) {
+        $reason = '-Reboot not specified'
+    }
+    # Gate 4: Install timeout?
+    elseif ($InstallTimedOut) {
+        $reason = 'installer timed out or was killed; install did not complete'
+    }
+    # Gate 5: Fresh install from this run?
+    elseif (-not $ThisRunInstalledWithReboot) {
+        $reason = 'restart pending from before this run; not caused by this script'
+    }
+    # Gate 6: All installations failed?
+    elseif ($Failed -and -not $OobKbInstalled -and -not $DotnetKbInstalled) {
+        $reason = 'all installations failed; nothing to activate with a reboot'
+    }
+    # Gate 7: Excluded role?
+    elseif (Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster) {
+        $reason = 'excluded role (Exchange/RDS/Cluster) detected'
+    }
+    # Gate 8: Windows Update still busy? (with wait)
+    elseif (Test-NrWindowsUpdateBusy -WaitMinutes $ServicingWaitMinutes) {
+        $reason = "Windows Update or servicing still running after $ServicingWaitMinutes minute wait"
+    }
+    # Gate 9: Public-facing?
+    elseif ($ExposureResult -ne 'Public') {
+        $reason = "not public-facing (exposure: $ExposureResult)"
+    }
+    # All gates passed - YES!
+    else {
+        $decision = 'Yes'
+        $delaySeconds = Get-Random -Minimum 0 -Maximum ($RebootWindowMinutes * 60 + 1)
+        $rebootTimeLocal = (Get-Date).AddSeconds($delaySeconds)
+        $tzName = (Get-TimeZone).StandardName
+        
+        $reasonParts = @("public-facing IIS", "KB installed by this run", "restart needed")
+        if ($PartialFailureNote) { $reasonParts += $PartialFailureNote }
+        $reasonParts += "delay={0}s" -f $delaySeconds
+        $reasonParts += "ETA={0:yyyy-MM-dd HH:mm:ss} {1}" -f $rebootTimeLocal, $tzName
+        $reason = $reasonParts -join '; '
+    }
+    
+    return [pscustomobject]@{
+        Decision = $decision
+        Reason = $reason
+        DelaySeconds = $delaySeconds
+        RebootTimeLocal = $rebootTimeLocal
+    }
 }
 
 function Test-NrExcludedRole {
@@ -833,6 +972,10 @@ else {
 Write-Host ''
 Write-NrLog '===== CVE-2026-142748 .NET FRAMEWORK UPDATE (DotNetUpdate) ====='
 $global:DotNetUpdateResultCode = $null
+
+# Bug fix #3: Capture pending state immediately before .NET install
+$dotnetPreRestartPending = Test-NrRestartPending
+
 try {
     $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
     $null = & ([scriptblock]::Create($text)) -FrameworkOnly -NoExit -CheckOnly:$CheckOnly
@@ -842,22 +985,19 @@ $dotnetCode = $global:DotNetUpdateResultCode
 if ($null -eq $dotnetCode) { $dotnetCode = 1 }
 if ($dotnetCode -eq 1) { $failed = $true }
 
-# Requirement c: Check if .NET actually installed something this run (fix issue #2)
-# DotNetUpdate sets code 0 on success, and Test-NrRestartPending will be true if reboot needed
+# Requirement c: Check if .NET actually installed something this run (bug fix #3)
+# Capture state immediately after to avoid OOB false positives
 if ($dotnetCode -eq 0 -and -not $CheckOnly) {
-    $dotnetPostRestartCheck = Test-NrRestartPending
-    # If restart is now pending but wasn't before, .NET installed something
-    if ($dotnetPostRestartCheck -and -not $priorRestartPending) {
+    $dotnetPostRestartPending = Test-NrRestartPending
+    # If restart is now pending but wasn't before .NET ran, .NET installed something
+    if ($dotnetPostRestartPending -and -not $dotnetPreRestartPending) {
         $dotnetKbInstalled = $true
         $thisRunInstalledWithReboot = $true
         Write-NrLog '.NET Framework update installed and requires restart.'
     }
-    # Also check if restart was already pending but .NET says success (might have been already installed)
-    elseif ($dotnetPostRestartCheck) {
-        Write-NrLog '.NET Framework reports success; restart was already pending before this run.'
+    elseif ($dotnetPostRestartPending) {
+        Write-NrLog '.NET Framework reports success; restart was already pending before .NET ran.'
     }
-    # Update prior flag for next check
-    $priorRestartPending = $dotnetPostRestartCheck
 }
 $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix for this Windows version (see above)' } default { 'error (see above)' } }
 
@@ -879,91 +1019,50 @@ try {
     }
 } catch { }
 
-$doReboot = $false
-$rebootText = 'not needed'
-$rebootDecision = 'No'
-$rebootReason = ''
-$rebootDelaySeconds = 0
-$rebootTimeLocal = $null
+# Build partial failure note for decision function
+$partialFailureNote = ''
+if ($failed) {
+    $installedKbs = @()
+    if ($oobKbInstalled) { $installedKbs += "KB$($oobRow.Kb)" }
+    if ($dotnetKbInstalled) { $installedKbs += '.NET Framework' }
+    if ($installedKbs.Count -gt 0) {
+        $partialFailureNote = "one install failed; restarting to activate $($installedKbs -join ', ')"
+    }
+}
 
+# Call the decision function (bug fix #1: clean if/elseif chain)
+$rebootResult = Get-NrRebootDecision `
+    -RestartNeeded $restartNeeded `
+    -CheckOnlyMode $CheckOnly `
+    -RebootRequested $Reboot `
+    -InstallTimedOut $installTimedOut `
+    -ThisRunInstalledWithReboot $thisRunInstalledWithReboot `
+    -Failed $failed `
+    -OobKbInstalled $oobKbInstalled `
+    -DotnetKbInstalled $dotnetKbInstalled `
+    -ExposureResult $exposure.Result `
+    -IgnoreExchange:$IgnoreExchange `
+    -IgnoreRds:$IgnoreRds `
+    -IgnoreCluster:$IgnoreCluster `
+    -RebootWindowMinutes $RebootWindowMinutes `
+    -ServicingWaitMinutes $ServicingWaitMinutes `
+    -PartialFailureNote $partialFailureNote
+
+$rebootDecision = $rebootResult.Decision
+$rebootReason = $rebootResult.Reason
+$rebootDelaySeconds = $rebootResult.DelaySeconds
+$rebootTimeLocal = $rebootResult.RebootTimeLocal
+$doReboot = ($rebootDecision -eq 'Yes')
+
+# Set reboot text based on decision
 if ($restartNeeded) {
     $rebootText = 'NEEDED - the fixes are not active until the server restarts'
-    if ($CheckOnly) {
-        if ($Reboot) {
-            Write-NrLog '-CheckOnly: not restarting.' 'WARN'
-            $rebootReason = 'CheckOnly mode'
-        }
-    }
-    elseif ($Reboot) {
-        # Requirement b: timeout or still running = No
-        if ($installTimedOut) {
-            $rebootReason = 'installer timed out or was killed; install did not complete'
-            $rebootText = 'NEEDED but BLOCKED - installer did not complete'
-        }
-        # Requirement c & fix #1: stale pending flag without fresh install = No
-        elseif (-not $thisRunInstalledWithReboot) {
-            $rebootReason = 'restart pending from before this run; not caused by this script'
-            $rebootText = 'NEEDED but BLOCKED - no KB installed by this run'
-        }
-        # Requirement c & fix #3: everything failed = No
-        elseif ($failed -and -not $oobKbInstalled -and -not $dotnetKbInstalled) {
-            $rebootReason = 'all installations failed; nothing to activate with a reboot'
-            $rebootText = 'NEEDED but BLOCKED - no successful installs'
-        }
-        # Fix #3: partial failure OK if something succeeded
-        elseif ($failed) {
-            $installedKbs = @()
-            if ($oobKbInstalled) { $installedKbs += "KB$($oobRow.Kb)" }
-            if ($dotnetKbInstalled) { $installedKbs += '.NET Framework' }
-            if ($installedKbs.Count -eq 0) {
-                $rebootReason = 'installations failed; nothing successfully installed'
-                $rebootText = 'NEEDED but BLOCKED - no successful installs'
-            }
-            else {
-                # Partial success: continue to other checks
-                $partialFailureNote = "one install failed; restarting to activate $($installedKbs -join ', ')"
-            }
-        }
-        
-        # Continue with other gates only if we haven't already blocked
-        if ($rebootDecision -eq 'No') {
-            # Already blocked above, skip further checks
-        }
-        # Check excluded roles (fix issue #5)
-        elseif (Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster) {
-            $rebootReason = 'excluded role (Exchange/RDS/Cluster) detected'
-            $rebootText = 'NEEDED but BLOCKED - excluded role, manual restart required'
-        }
-        # Requirement d: Windows Update still busy = No
-        elseif (Test-NrWindowsUpdateBusy) {
-            $rebootReason = 'Windows Update or servicing is still running'
-            $rebootText = 'NEEDED but BLOCKED - installer still in progress'
-        }
-        elseif ($exposure.Result -eq 'Public') {
-            $doReboot = $true
-            $rebootDecision = 'Yes'
-            # Random jitter within window (fix issue #7)
-            $rebootDelaySeconds = Get-Random -Minimum 0 -Maximum ($RebootWindowMinutes * 60 + 1)
-            $rebootTimeLocal = (Get-Date).AddSeconds($rebootDelaySeconds)
-            $tzName = (Get-TimeZone).StandardName
-            # Requirement 4: show local time with timezone
-            $reasonParts = @("public-facing IIS", "KB installed by this run", "restart needed")
-            if ($partialFailureNote) { $reasonParts += $partialFailureNote }
-            $reasonParts += "delay={0}s" -f $rebootDelaySeconds
-            $reasonParts += "ETA={0:yyyy-MM-dd HH:mm:ss} {1}" -f $rebootTimeLocal, $tzName
-            $rebootReason = $reasonParts -join '; '
-        }
-        else {
-            $rebootReason = "not public-facing (exposure: $($exposure.Result))"
-            $rebootText += " (not restarting: -Reboot only restarts public-facing IIS, and this is '$($exposure.Result)')"
-        }
-    }
-    else {
-        $rebootReason = '-Reboot not specified'
+    if ($rebootDecision -eq 'No') {
+        $rebootText = "NEEDED but BLOCKED - $rebootReason"
     }
 }
 else {
-    $rebootReason = 'restart not needed'
+    $rebootText = 'not needed'
 }
 
 # Explicit decision logging (fix issue #6)
