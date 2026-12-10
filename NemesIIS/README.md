@@ -21,12 +21,19 @@ The last check reports whether the CVE-2026-142748 .NET Framework update is inst
 Elevated PowerShell on the server. The window stays open:
 
 ```powershell
-$wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/NemesIIS/Check-NemesIIS.ps1?ref=main'); & ([scriptblock]::Create($script)) -NoExit
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -NoExit
 ```
 
 ## ScreenConnect
 
-See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (30 minute timeout). Or use ScToolLauncher (**Untested** → NemesIIS compromise check). The launcher downloads the script from GitHub `main`.
+```powershell
+#!ps
+#timeout=1800000
+#maxlength=200000
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
+```
+
+Or use ScToolLauncher (**Untested** → NemesIIS compromise check). The launcher downloads the script from GitHub `main`.
 
 ## Credit
 
@@ -59,11 +66,22 @@ Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is
 
 If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft also advises rotating the ASP.NET machine keys.
 
+Elevated PowerShell on the server. The window stays open (CheckOnly, no install):
+
 ```powershell
-$wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.0.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/NemesIIS/Repair-NemesIIS.ps1?ref=main'); & ([scriptblock]::Create($script)) -CheckOnly -NoExit
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.1.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
 ```
 
-ScreenConnect: see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) (2 hour timeout; a cumulative update can take most of that on Server 2016). Or ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot`, its Save evidence box adds `-SaveEvidence`, and its "Include Exchange servers in restart" box adds `-IgnoreExchange` (by default Exchange servers are excluded from automatic restart).
+## ScreenConnect
+
+```powershell
+#!ps
+#timeout=1800000
+#maxlength=200000
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.1.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
+```
+
+See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot`, its Save evidence box adds `-SaveEvidence`, and its "Include Exchange servers in restart" box adds `-IgnoreExchange` (by default Exchange servers are excluded from automatic restart).
 
 ## Hardening (December 2026)
 

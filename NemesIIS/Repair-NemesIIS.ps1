@@ -81,7 +81,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.1.0'
 
 function Write-NrLog {
     param([string]$Message, [string]$Level = 'INFO')
