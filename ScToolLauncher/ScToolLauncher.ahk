@@ -1108,7 +1108,7 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.1.3",
+        "UaVer", "1.1.4",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
         "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange NoExit AlwaysNote",

@@ -71,6 +71,11 @@ param(
     [switch]$CalledFromRepair
 )
 
+Set-StrictMode -Off
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$ConfirmPreference = 'None'
+
 function Complete-NemesIISRun {
     param([int]$Code)
     $global:LASTEXITCODE = $Code

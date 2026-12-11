@@ -481,3 +481,111 @@ Describe 'Catalog title matching' {
         @($f.Keys)[0] | Should -Match 'x64_'
     }
 }
+
+Describe 'Non-interactive execution' {
+    BeforeAll {
+        function script:Get-ScriptAst($Path) {
+            [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+        }
+        $script:RepairAst = Get-ScriptAst $script:ScriptPath
+        $script:CheckPath = Join-Path $PSScriptRoot 'Check-NemesIIS.ps1'
+        $script:CheckAst = Get-ScriptAst $script:CheckPath
+    }
+    
+    It 'Repair-NemesIIS: no Read-Host calls' {
+        $calls = $script:RepairAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Read-Host' }, $true)
+        $calls.Count | Should -Be 0
+    }
+    
+    It 'Check-NemesIIS: Read-Host is gated by UserInteractive' {
+        $calls = $script:CheckAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Read-Host' }, $true)
+        # Check-NemesIIS has one Read-Host, but it must be gated
+        if ($calls.Count -gt 0) {
+            $scriptContent = Get-Content -LiteralPath $script:CheckPath -Raw
+            # Verify it's inside the UserInteractive check (allow for newlines/whitespace)
+            $scriptContent | Should -Match '(?s)\[Environment\]::UserInteractive.*?Read-Host'
+        }
+    }
+    
+    It 'No Out-GridView calls in either script' {
+        $repairCalls = $script:RepairAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Out-GridView' }, $true)
+        $checkCalls = $script:CheckAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Out-GridView' }, $true)
+        $repairCalls.Count + $checkCalls.Count | Should -Be 0
+    }
+    
+    It 'No Get-Credential calls in either script' {
+        $repairCalls = $script:RepairAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Get-Credential' }, $true)
+        $checkCalls = $script:CheckAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Get-Credential' }, $true)
+        $repairCalls.Count + $checkCalls.Count | Should -Be 0
+    }
+    
+    It 'No Show-Command calls in either script' {
+        $repairCalls = $script:RepairAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Show-Command' }, $true)
+        $checkCalls = $script:CheckAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Show-Command' }, $true)
+        $repairCalls.Count + $checkCalls.Count | Should -Be 0
+    }
+    
+    It 'No pause command in either script' {
+        $repairCalls = $script:RepairAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'pause' }, $true)
+        $checkCalls = $script:CheckAst.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'pause' }, $true)
+        $repairCalls.Count + $checkCalls.Count | Should -Be 0
+    }
+    
+    It 'wusa.exe calls have /quiet /norestart' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $wusaCalls = [regex]::Matches($scriptContent, '(?i)wusa\.exe[^;]+')
+        foreach ($call in $wusaCalls) {
+            if ($call.Value -notmatch '(?i)usage|help|example|comment|#') {
+                $call.Value | Should -Match '(?i)/quiet'
+                $call.Value | Should -Match '(?i)/norestart'
+            }
+        }
+    }
+    
+    It 'dism.exe calls have /Quiet /NoRestart' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $dismCalls = [regex]::Matches($scriptContent, '(?i)dism\.exe[^;]+')
+        foreach ($call in $dismCalls) {
+            if ($call.Value -notmatch '(?i)usage|help|example|comment|#') {
+                $call.Value | Should -Match '(?i)/Quiet'
+                $call.Value | Should -Match '(?i)/NoRestart'
+            }
+        }
+    }
+    
+    It 'Start-Process calls use -NoNewWindow or are COM object calls' {
+        $startCalls = $script:RepairAst.FindAll({ 
+            $args[0] -is [System.Management.Automation.Language.CommandAst] -and 
+            $args[0].GetCommandName() -eq 'Start-Process' 
+        }, $true)
+        
+        foreach ($call in $startCalls) {
+            $callText = $call.Extent.Text
+            # Must have -NoNewWindow or -WindowStyle Hidden
+            ($callText -match '-NoNewWindow' -or $callText -match '-WindowStyle\s+Hidden') | Should -Be $true
+        }
+    }
+    
+    It 'Both scripts set ProgressPreference to SilentlyContinue' {
+        $repairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $checkContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $repairContent | Should -Match '\$ProgressPreference\s*=\s*[''"]SilentlyContinue[''"]'
+        $checkContent | Should -Match '\$ProgressPreference\s*=\s*[''"]SilentlyContinue[''"]'
+    }
+    
+    It 'Both scripts set ConfirmPreference to None' {
+        $repairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $checkContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $repairContent | Should -Match '\$ConfirmPreference\s*=\s*[''"]None[''"]'
+        $checkContent | Should -Match '\$ConfirmPreference\s*=\s*[''"]None[''"]'
+    }
+    
+    It 'No MessageBox or WScript popup calls' {
+        $repairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $checkContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $repairContent | Should -Not -Match '\[System\.Windows\.Forms\.MessageBox\]'
+        $repairContent | Should -Not -Match 'WScript\..*Popup'
+        $checkContent | Should -Not -Match '\[System\.Windows\.Forms\.MessageBox\]'
+        $checkContent | Should -Not -Match 'WScript\..*Popup'
+    }
+}
