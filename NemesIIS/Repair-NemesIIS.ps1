@@ -81,7 +81,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.1.2'
+$ScriptVersion = '1.1.3'
 
 function Write-NrLog {
     param([string]$Message, [string]$Level = 'INFO')
@@ -186,16 +186,18 @@ $PublicLogDays = 7
 # update. Server: $true / $false when the same build number has separate server and client KBs.
 # Hotpatch KBs install at a lower UBR, so they only count when the KB itself is installed.
 # A cumulative update from a later month also satisfies a row.
+# DirectX64Url: Microsoft's own download link, used only if the Catalog search returns nothing. The
+# file's SHA1 must match the hash in its file name before it is installed.
 $OobFixCve = 'CVE-2026-105519'
 $OobFixMonth = '2026-12'
 $OobFixTable = @(
     [pscustomobject]@{ Builds = @(28000); Server = $false; Kb = '5143578'; Ubr = 3782; HotpatchKb = $null; Product = 'Windows 11 26H1' }
     [pscustomobject]@{ Builds = @(26100, 26200, 26300); Server = $false; Kb = '5143579'; Ubr = 10251; HotpatchKb = '5143587'; Product = 'Windows 11 24H2/25H2/26H2' }
     [pscustomobject]@{ Builds = @(26100); Server = $true; Kb = '5143580'; Ubr = 34034; HotpatchKb = '5143588'; Product = 'Windows Server 2025' }
-    [pscustomobject]@{ Builds = @(20348); Server = $true; Kb = '5143584'; Ubr = 6019; HotpatchKb = $null; Product = 'Windows Server 2022' }
-    [pscustomobject]@{ Builds = @(19044, 19045); Server = $false; Kb = '5143583'; Ubr = 7943; HotpatchKb = $null; Product = 'Windows 10 21H2/22H2' }
-    [pscustomobject]@{ Builds = @(17763); Server = $null; Kb = '5143582'; Ubr = 9625; HotpatchKb = $null; Product = 'Windows Server 2019 / Windows 10 1809' }
-    [pscustomobject]@{ Builds = @(14393); Server = $null; Kb = '5143581'; Ubr = 9784; HotpatchKb = $null; Product = 'Windows Server 2016 / Windows 10 1607' }
+    [pscustomobject]@{ Builds = @(20348); Server = $true; Kb = '5143584'; Ubr = 6019; HotpatchKb = $null; DirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143584-x64_435762a5ca9b4dacca31e05e72690ae41b3b19c0.msu'; Product = 'Windows Server 2022' }
+    [pscustomobject]@{ Builds = @(19044, 19045); Server = $false; Kb = '5143583'; Ubr = 7943; HotpatchKb = $null; DirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143583-x64_aa262933f1ea5287f2819bf875dfdf54c2647301.msu'; Product = 'Windows 10 21H2/22H2' }
+    [pscustomobject]@{ Builds = @(17763); Server = $null; Kb = '5143582'; Ubr = 9625; HotpatchKb = $null; DirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu'; Product = 'Windows Server 2019 / Windows 10 1809' }
+    [pscustomobject]@{ Builds = @(14393); Server = $null; Kb = '5143581'; Ubr = 9784; HotpatchKb = $null; DirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/12/windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu'; Product = 'Windows Server 2016 / Windows 10 1607' }
 )
 
 # --------------------------------------------------------------------------------------
@@ -248,7 +250,9 @@ function Get-NrOsState {
     [pscustomobject]@{
         Caption  = [string]$os.Caption
         Build    = [int]$cv.CurrentBuildNumber
+        CimBuild = [int]$os.BuildNumber
         Ubr      = [int]$cv.UBR
+        Release  = $(if ($cv.DisplayVersion) { [string]$cv.DisplayVersion } elseif ($cv.ReleaseId) { [string]$cv.ReleaseId } else { '' })
         IsServer = ([int]$os.ProductType -ne 1)
         Arch     = switch -Regex ($nativeArch) { '^ARM64$' { 'arm64' } '^x86$' { 'x86' } default { 'x64' } }
         Role     = $role
@@ -708,29 +712,87 @@ function Install-NrWuUpdates {
     [pscustomobject]@{ Failed = $failed; Succeeded = $succeeded; RebootRequired = [bool]$inst.RebootRequired; Completed = $true }
 }
 
-function Get-NrCatalogUrls {
-    param([string]$Kb, $Os)
-    $search = Invoke-WebRequest -Uri ("{0}/Search.aspx?q=KB{1}" -f $CatalogBase, $Kb) -UseBasicParsing -TimeoutSec 60
-    $items = @(foreach ($m in [regex]::Matches($search.Content, "id='([0-9a-fA-F-]{36})_link'[^>]*>\s*([^<]+?)\s*<")) {
-            [pscustomobject]@{ Id = $m.Groups[1].Value; Title = $m.Groups[2].Value }
+function ConvertFrom-NrCatalogSearch {
+    # Reads the result rows out of a Catalog search page. Accepts single or double quotes.
+    param([string]$Html)
+    @(foreach ($m in [regex]::Matches($Html, '(?is)id=[''"]([0-9a-fA-F-]{36})_link[''"][^>]*>\s*([^<]+?)\s*<')) {
+            [pscustomobject]@{ Id = $m.Groups[1].Value; Title = ([System.Net.WebUtility]::HtmlDecode($m.Groups[2].Value)).Trim() }
         })
-    $items = @($items | Where-Object { $_.Title -match ('(?i)\b{0}-based' -f $Os.Arch) -and $_.Title -notmatch '(?i)hotpatch|dynamic' })
-    # Same KB can cover several versions (24H2/25H2/26H2) or server and client editions.
-    $exact = @($items | Where-Object { $_.Title -match ('\({0}\.\d+\)' -f $Os.Build) })
-    if ($exact.Count) { $items = $exact }
-    $edition = @($items | Where-Object { ($_.Title -match '(?i)server') -eq $Os.IsServer })
-    if ($edition.Count) { $items = $edition }
+}
 
+function Select-NrCatalogItems {
+    # Keeps the Catalog rows that fit this machine: architecture, build, then server or client.
+    param($Items, $Os)
+    $keep = @($Items | Where-Object { $_.Title -notmatch '(?i)hotpatch|dynamic' })
+    $keep = @($keep | Where-Object { $_.Title -match ('(?i)\b{0}-based' -f $Os.Arch) })
+    # Same KB can cover several versions (24H2/25H2/26H2) or server and client editions.
+    $exact = @($keep | Where-Object { $_.Title -match ('\({0}\.\d+\)' -f $Os.Build) })
+    if ($exact.Count) { $keep = $exact }
+    $edition = @($keep | Where-Object { ($_.Title -match '(?i)server') -eq $Os.IsServer })
+    if ($edition.Count) { $keep = $edition }
+    $keep
+}
+
+function Select-NrCatalogFiles {
+    # Picks the .msu links for this architecture out of a download dialog page.
+    param([string]$Html, $Os)
+    $all = @{}
+    foreach ($m in [regex]::Matches($Html, 'https?://[^''"\s]+\.msu')) {
+        $name = ($m.Value -split '/')[-1]
+        if (-not $all.ContainsKey($name)) { $all[$name] = $m.Value }
+    }
     $urls = @{}
     $pattern = '(?i)-{0}[-_]' -f [regex]::Escape($Os.Arch)
+    foreach ($name in $all.Keys) { if ($name -match $pattern) { $urls[$name] = $all[$name] } }
+    if ($urls.Count -eq 0) {
+        # Name carries no architecture at all: keep it unless it names a different one.
+        foreach ($name in $all.Keys) { if ($name -notmatch '(?i)-(x86|x64|arm64|arm)[-_]') { $urls[$name] = $all[$name] } }
+    }
+    $urls
+}
+
+function Get-NrCatalogUrls {
+    param([string]$Kb, $Os)
+    $script:NrCatalogNotes = New-Object 'System.Collections.Generic.List[string]'
+    $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NemesIIS-Repair/$ScriptVersion"
+    $hdr = @{ 'Accept-Language' = 'en-US,en;q=0.9' }
+    $queries = @("KB$Kb", "$Kb", ("KB$Kb {0}" -f $Os.Arch))
+    $items = @()
+    for ($attempt = 1; $attempt -le 3 -and $items.Count -eq 0; $attempt++) {
+        $parsedAny = $false
+        $script:NrCatalogNotes.Clear()
+        foreach ($q in $queries) {
+            $uri = '{0}/Search.aspx?q={1}' -f $CatalogBase, [uri]::EscapeDataString($q)
+            try { $search = Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 60 -UserAgent $ua -Headers $hdr }
+            catch { $script:NrCatalogNotes.Add(("search '{0}' failed: {1}" -f $q, $_.Exception.Message)); continue }
+            $found = @(ConvertFrom-NrCatalogSearch -Html ([string]$search.Content))
+            if ($found.Count) { $parsedAny = $true }
+            $items = @(Select-NrCatalogItems -Items $found -Os $Os)
+            $script:NrCatalogNotes.Add(("search '{0}': {1} result(s), {2} fit {3} / build {4}" -f $q, $found.Count, $items.Count, $Os.Arch, $Os.Build))
+            if (-not $items.Count) { foreach ($f in ($found | Select-Object -First 5)) { $script:NrCatalogNotes.Add(("  saw: {0}" -f $f.Title)) } }
+            if ($items.Count) { break }
+        }
+        # Nothing parsed at all means the Catalog returned an empty or error page: wait and ask again.
+        if (-not $items.Count -and -not $parsedAny -and $attempt -lt 3) {
+            Write-NrLog ("Catalog returned no results for KB{0}. Retrying in {1} seconds." -f $Kb, (10 * $attempt)) 'WARN'
+            Start-Sleep -Seconds (10 * $attempt)
+        }
+        elseif (-not $items.Count) { break }
+    }
+
+    $urls = @{}
     foreach ($it in $items) {
         Write-NrLog ("Catalog: {0}" -f $it.Title)
         $body = @{ updateIDs = ('[{{"size":0,"languages":"","uidInfo":"{0}","updateID":"{0}"}}]' -f $it.Id) }
-        $dialog = Invoke-WebRequest -Uri ("{0}/DownloadDialog.aspx" -f $CatalogBase) -Method Post -Body $body -UseBasicParsing -TimeoutSec 60
-        foreach ($m in [regex]::Matches($dialog.Content, 'https?://[^''"\s]+\.msu')) {
-            $name = ($m.Value -split '/')[-1]
-            if ($name -match $pattern -and -not $urls.ContainsKey($name)) { $urls[$name] = $m.Value }
+        $dialog = $null
+        for ($try = 1; $try -le 3 -and -not $dialog; $try++) {
+            try { $dialog = Invoke-WebRequest -Uri ("{0}/DownloadDialog.aspx" -f $CatalogBase) -Method Post -Body $body -UseBasicParsing -TimeoutSec 60 -UserAgent $ua -Headers $hdr }
+            catch { $script:NrCatalogNotes.Add(("download page for '{0}' failed: {1}" -f $it.Title, $_.Exception.Message)); Start-Sleep -Seconds 5 }
         }
+        if (-not $dialog) { continue }
+        $files = Select-NrCatalogFiles -Html ([string]$dialog.Content) -Os $Os
+        if (-not $files.Count) { $script:NrCatalogNotes.Add(("download page for '{0}' had no {1} .msu link" -f $it.Title, $Os.Arch)) }
+        foreach ($name in $files.Keys) { if (-not $urls.ContainsKey($name)) { $urls[$name] = $files[$name] } }
     }
     $urls
 }
@@ -755,12 +817,20 @@ function Start-NrProcessWithTimeout {
 }
 
 function Install-NrCatalogFix {
-    param([string]$Kb, $Os)
+    param([string]$Kb, $Os, [string]$FallbackUrl)
     $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $true }
     $urls = Get-NrCatalogUrls -Kb $Kb -Os $Os
     if ($urls.Count -eq 0) {
-        Write-NrLog ("Catalog: no {0} .msu found for KB{1}." -f $Os.Arch, $Kb) 'ERROR'
-        return $fail
+        Write-NrLog ("Catalog: no {0} .msu found for KB{1} on {2} (build {3})." -f $Os.Arch, $Kb, $Os.Caption, $Os.Build) 'ERROR'
+        foreach ($n in @($script:NrCatalogNotes)) { Write-NrLog ("Catalog: {0}" -f $n) 'WARN' }
+        if ($FallbackUrl -and $Os.Arch -eq 'x64') {
+            Write-NrLog 'Trying Microsoft''s direct download link for this update instead.' 'WARN'
+            $urls = @{ (($FallbackUrl -split '/')[-1]) = $FallbackUrl }
+        }
+        else {
+            Write-NrLog ("Install KB{0} by hand: on a PC with internet open {1}/Search.aspx?q=KB{0} , download the {2} .msu that matches this OS, copy it here, run: wusa.exe <file>.msu /quiet /norestart , then run this script again." -f $Kb, $CatalogBase, $Os.Arch) 'ERROR'
+            return $fail
+        }
     }
     $wu = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
     if ($wu -and $wu.StartType -eq 'Disabled') {
@@ -776,6 +846,16 @@ function Install-NrCatalogFix {
             $wc = New-Object Net.WebClient
             $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
             $wc.DownloadFile($urls[$name], (Join-Path $dir $name))
+            # Catalog file names end in the file's SHA1. Refuse a file that does not match.
+            if ($name -match '_([0-9a-fA-F]{40})\.msu$') {
+                $want = $Matches[1]
+                $got = $null
+                try { $got = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA1 -ErrorAction Stop).Hash } catch { Write-NrLog ("Could not hash {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
+                if ($got -and $got -ne $want) {
+                    Write-NrLog ("Catalog: {0} failed the SHA1 check (expected {1}, got {2}). Not installing it." -f $name, $want, $got) 'ERROR'
+                    return $fail
+                }
+            }
         }
         $target = @(Get-ChildItem -LiteralPath $dir -Filter '*.msu' | Where-Object { $_.Name -match "(?i)-kb$Kb-" })[0]
         if (-not $target) {
@@ -920,6 +1000,9 @@ Write-Host ''
 Write-Host '================================================================================'
 Write-NrLog ('Step {0}/{1}: Windows update ({2})' -f $stepOob, $stepTotal, $OobFixCve)
 Write-Host '================================================================================'
+$relText = $(if ($os.Release) { ' ' + $os.Release } else { '' })
+Write-NrLog ("Detected: {0}{1}, build {2}.{3}, {4}" -f $os.Caption, $relText, $os.Build, $os.Ubr, $os.Arch)
+if ($os.CimBuild -and $os.CimBuild -ne $os.Build) { Write-NrLog ("Registry build {0} and WMI build {1} disagree. Using the registry value." -f $os.Build, $os.CimBuild) 'WARN' }
 $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
 $oobStatus = 'NoFix'
 $oobDetail = ''
@@ -933,7 +1016,7 @@ if (-not $oobRow) {
 else {
     $record = Get-NrUpdateRecord
     $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $os -Record $record
-    Write-NrLog ("{0} KB{1} (UBR {2}.{3} or later): {4}" -f $oobRow.Product, $oobRow.Kb, $os.Build, $oobRow.Ubr, $oobStatus)
+    Write-NrLog ("Matched {0}: needs KB{1} (build {2}.{3} or later): {4}" -f $oobRow.Product, $oobRow.Kb, $os.Build, $oobRow.Ubr, $oobStatus)
     if ($oobStatus -eq 'Missing' -and -not $CheckOnly) {
         if ($priorRestartPending) { Write-NrLog 'A restart is already pending from an earlier update. The install may fail until the server restarts.' 'WARN' }
         $kbs = @($oobRow.Kb, $oobRow.HotpatchKb | Where-Object { $_ })
@@ -955,7 +1038,7 @@ else {
         if ($oobStatus -eq 'Missing') {
             Write-NrLog ("KB{0} is still missing. Trying the Microsoft Update Catalog." -f $oobRow.Kb)
             try {
-                $res = Install-NrCatalogFix -Kb $oobRow.Kb -Os $os
+                $res = Install-NrCatalogFix -Kb $oobRow.Kb -Os $os -FallbackUrl $oobRow.DirectX64Url
                 # Requirement b: timeout = not installed
                 if (-not $res.Completed) {
                     $installTimedOut = $true

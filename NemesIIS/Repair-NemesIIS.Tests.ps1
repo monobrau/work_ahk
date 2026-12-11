@@ -17,6 +17,12 @@ BeforeAll {
     $rebootDecisionBlock = [regex]::Match($scriptContent, '(?ms)(function Get-NrRebootDecision\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($rebootDecisionBlock))
     
+    foreach ($fnName in 'ConvertFrom-NrCatalogSearch', 'Select-NrCatalogItems', 'Select-NrCatalogFiles') {
+        $block = [regex]::Match($scriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+        . ([scriptblock]::Create($block))
+    }
+    $script:OobTable = & ([scriptblock]::Create(([regex]::Match($scriptContent, '(?ms)\$OobFixTable = (@\(.*?^\))').Groups[1].Value)))
+
     # Mock Write-NrLog for all tests
     function Write-NrLog { param($Message, $Level) }
 }
@@ -391,5 +397,87 @@ Describe 'Integration Tests' {
         $scriptContent | Should -Not -Match '-f\s+\(if\s+\('
         $scriptContent | Should -Not -Match '-f\s+\(switch\s+\('
         $scriptContent | Should -Not -Match '-f\s+\(foreach\s+\('
+    }
+}
+
+Describe 'Out-of-band KB table' {
+    BeforeAll {
+        function script:Find-Row($Build, $IsServer) {
+            $script:OobTable | Where-Object { $_.Builds -contains $Build -and ($null -eq $_.Server -or $_.Server -eq $IsServer) } | Select-Object -First 1
+        }
+    }
+    It 'Maps Server 2016 (build 14393) to KB5143581, not the 2019 row' {
+        $r = Find-Row 14393 $true
+        $r.Kb | Should -Be '5143581'
+        $r.Ubr | Should -Be 9784
+    }
+    It 'Maps Server 2019 (build 17763) to KB5143582' {
+        $r = Find-Row 17763 $true
+        $r.Kb | Should -Be '5143582'
+        $r.Ubr | Should -Be 9625
+    }
+    It 'Maps Server 2022 and Server 2025 to their own KBs' {
+        (Find-Row 20348 $true).Kb | Should -Be '5143584'
+        (Find-Row 26100 $true).Kb | Should -Be '5143580'
+    }
+    It 'Direct download links carry the KB number and x64' {
+        foreach ($row in @($script:OobTable | Where-Object { $_.DirectX64Url })) {
+            $row.DirectX64Url | Should -Match ('windows10\.0-kb{0}-x64_[0-9a-f]{{40}}\.msu$' -f $row.Kb)
+        }
+    }
+    It 'Prints the detected product and build' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $scriptContent | Should -Match 'Detected: \{0\}'
+    }
+}
+
+Describe 'Catalog title matching' {
+    BeforeAll {
+        function script:Row($id, $title) { "<a id='$id`_link' href= `"javascript:void(0);`" onclick='goToDetails(`"$id`");' class=`"x`">`r`n   $title`r`n   </a>" }
+        $script:Html2019 = (Row '8665c9a2-c77f-4766-a156-7a1dbe6cbd9a' '2026-12 Cumulative Update for Windows 10 Version 1809 for x64-based Systems (KB5143582)'),
+            (Row '0fecaf03-98c1-4885-b23e-c83d498f301a' '2026-12 Cumulative Update for Windows 10 Version 1809 for x86-based Systems (KB5143582)'),
+            (Row '2d034742-616e-4b29-a796-d9df05571ffc' '2026-12 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5143582)') -join "`r`n"
+        $script:Html2016 = (Row 'f91062cc-c386-46d4-8cc8-a180ee5b9f85' '2026-12 Cumulative Update for Windows 10 Version 1607 for x86-based Systems (KB5143581)'),
+            (Row '4f10afd9-b74f-4bf2-a41c-bba78b7188f6' '2026-12 Cumulative Update for Windows Server 2016 for x64-based Systems (KB5143581)'),
+            (Row '92d57017-82d3-4fce-89f9-b23d7370992c' '2026-12 Cumulative Update for Windows 10 Version 1607 for x64-based Systems (KB5143581)') -join "`r`n"
+    }
+    It 'Parses result rows from the Catalog page' {
+        @(ConvertFrom-NrCatalogSearch -Html $script:Html2019).Count | Should -Be 3
+    }
+    It 'Parses double-quoted ids too' {
+        $h = '<a id="2d034742-616e-4b29-a796-d9df05571ffc_link" href="#">Cumulative Update for Windows Server 2019 for x64-based Systems (KB5143582)</a>'
+        @(ConvertFrom-NrCatalogSearch -Html $h).Count | Should -Be 1
+    }
+    It 'Picks the Server 2019 x64 row for build 17763' {
+        $os = [pscustomobject]@{ Arch = 'x64'; Build = 17763; IsServer = $true }
+        $r = @(Select-NrCatalogItems -Items (ConvertFrom-NrCatalogSearch -Html $script:Html2019) -Os $os)
+        $r.Count | Should -Be 1
+        $r[0].Title | Should -Match 'Windows Server 2019 for x64'
+    }
+    It 'Picks the Server 2016 x64 row for build 14393' {
+        $os = [pscustomobject]@{ Arch = 'x64'; Build = 14393; IsServer = $true }
+        $r = @(Select-NrCatalogItems -Items (ConvertFrom-NrCatalogSearch -Html $script:Html2016) -Os $os)
+        $r.Count | Should -Be 1
+        $r[0].Title | Should -Match 'Windows Server 2016 for x64'
+    }
+    It 'Picks the Windows 10 1809 x64 row for a workstation' {
+        $os = [pscustomobject]@{ Arch = 'x64'; Build = 17763; IsServer = $false }
+        $r = @(Select-NrCatalogItems -Items (ConvertFrom-NrCatalogSearch -Html $script:Html2019) -Os $os)
+        $r.Count | Should -Be 1
+        $r[0].Title | Should -Match 'Windows 10 Version 1809 for x64'
+    }
+    It 'Finds the x64 .msu in a download page' {
+        $os = [pscustomobject]@{ Arch = 'x64'; Build = 17763; IsServer = $true }
+        $h = "downloadInformation[0].files[0].url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu';"
+        $f = Select-NrCatalogFiles -Html $h -Os $os
+        $f.Count | Should -Be 1
+        @($f.Keys)[0] | Should -Match '^windows10\.0-kb5143582-x64_'
+    }
+    It 'Skips an x86 .msu on an x64 machine' {
+        $os = [pscustomobject]@{ Arch = 'x64'; Build = 14393; IsServer = $true }
+        $h = "'https://x.test/windows10.0-kb5143581-x86_f0e314d6c3678a8aa8da85363f1dfb8f952b4c8a.msu' 'https://x.test/windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu'"
+        $f = Select-NrCatalogFiles -Html $h -Os $os
+        $f.Count | Should -Be 1
+        @($f.Keys)[0] | Should -Match 'x64_'
     }
 }
