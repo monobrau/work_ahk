@@ -741,8 +741,13 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "AspKeys" in repair.flags
     assert "InterimMitigate" in repair.flags
     assert "ConvertExplicitKeys" in repair.flags
-    assert repair.ua_ver == "1.3.0"
+    assert repair.ua_ver == "1.3.1"
     plain_cmd = build_snippet(repair, scan=False).splitlines()[3]
+    assert "$wc.Encoding=[Text.Encoding]::UTF8" in plain_cmd or "$wc.Encoding = [Text.Encoding]::UTF8" in plain_cmd
+    check = tools["NemesIIS compromise check"]
+    assert check.ua_ver == "1.3.1"
+    check_cmd = build_snippet(check, scan=True).splitlines()[3]
+    assert "$wc.Encoding=[Text.Encoding]::UTF8" in check_cmd or "$wc.Encoding = [Text.Encoding]::UTF8" in check_cmd
     assert "-SaveEvidence" not in plain_cmd
     assert "-InterimMitigate" not in plain_cmd
     assert "-ConvertExplicitKeysToAutoGen" not in plain_cmd

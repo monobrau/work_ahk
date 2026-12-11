@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.0).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.1).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -1151,7 +1151,7 @@ Invoke-Check 'ASP.NET Application events 1309 and 1316 since cutoff' {
             # Still surface 1309/1316 from ASP.NET providers; skip unrelated sources with same IDs
             if ($src -notmatch '(?i)ASP') { continue }
         }
-        $c.Findings.Add("$($e.TimeCreated): ASP.NET event $($e.Id) from $src — $(Get-Short (($e.Message -split "`r?`n")[0]) 220)")
+        $c.Findings.Add("$($e.TimeCreated): ASP.NET event $($e.Id) from $src -- $(Get-Short (($e.Message -split "`r?`n")[0]) 220)")
     }
     $c.Info.Add("Checked Application log for ASP.NET Event IDs 1309 and 1316 since $Since.")
 }

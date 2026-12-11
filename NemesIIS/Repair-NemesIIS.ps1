@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.0'
+$ScriptVersion = '1.3.1'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -346,6 +346,7 @@ function Get-NrRepoScript {
     $url = '{0}/{1}/{2}' -f $GitHubRawBase, $GitHubRef, $RelPath
     Write-NrLog ("Fetching from GitHub: {0}" -f $url)
     $wc = New-Object Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
     $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
     $content = $wc.DownloadString($url)
     # Fail closed (fix issue #8)
@@ -1177,7 +1178,7 @@ function Get-NrMachineKeyByteLengths {
 }
 
 function Format-NrAspKeyFinding {
-    # Safe for console/logs: path, type, algorithms, short fingerprint — never raw key material.
+    # Safe for console/logs: path, type, algorithms, short fingerprint -- never raw key material.
     param($Finding)
     $fp = if ($Finding.Fingerprint) { $Finding.Fingerprint } else { '-' }
     $val = if ($Finding.Validation) { $Finding.Validation } else { '-' }
@@ -1391,7 +1392,7 @@ function Get-NrAutoGenKeyPaths {
         }
     } catch { }
 
-    # HKLM AutoGenKeys\<SID> (used when no profile is loaded) — native and WOW6432Node
+    # HKLM AutoGenKeys\<SID> (used when no profile is loaded) -- native and WOW6432Node
     foreach ($root in @(
             'HKLM:\SOFTWARE\Microsoft\ASP.NET',
             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\ASP.NET'
@@ -1446,7 +1447,7 @@ function Get-NrAutoGenFindingFromItem {
             foreach ($p in $props.PSObject.Properties) {
                 if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
                 $val = $p.Value
-                # Fingerprint only — never log or return raw key bytes/secrets.
+                # Fingerprint only -- never log or return raw key bytes/secrets.
                 if ($val -is [byte[]]) { $materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
                 elseif ($null -ne $val) { $materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
             }
@@ -1666,12 +1667,12 @@ function Test-NrPatchesReadyForAspKeyRotation {
         [object]$DotnetCode,
         [bool]$AspKeysOnlyMode
     )
-    # Refuse when either patch is PendingRestart — rotating while vulnerable code is still
+    # Refuse when either patch is PendingRestart -- rotating while vulnerable code is still
     # loaded in memory leaves the server exploitable. Reboot first, then -RotateAspKeysOnly.
     if ($OobStatus -eq 'PendingRestart') {
         return [pscustomobject]@{
             Ready = $false
-            Reason = 'OOB patch is PendingRestart — reboot first so System.Web / http.sys code is replaced, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable.'
+            Reason = 'OOB patch is PendingRestart -- reboot first so System.Web / http.sys code is replaced, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable.'
         }
     }
     $stale = @(Get-NrStaleW3wpBeforeSystemWeb)
@@ -1679,7 +1680,7 @@ function Test-NrPatchesReadyForAspKeyRotation {
         $ids = ($stale | ForEach-Object { $_.ProcessId }) -join ', '
         return [pscustomobject]@{
             Ready = $false
-            Reason = ("stale w3wp.exe still running (PID {0}) started before System.Web.dll LastWriteTime — recycle/reboot first so patched ASP.NET is loaded, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable." -f $ids)
+            Reason = ("stale w3wp.exe still running (PID {0}) started before System.Web.dll LastWriteTime -- recycle/reboot first so patched ASP.NET is loaded, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable." -f $ids)
         }
     }
     if ($AspKeysOnlyMode) {
@@ -1785,7 +1786,7 @@ function Update-NrMachineKeyXmlFile {
         if (-not $skip.Action) { $skip.Action = 'skipped-externalized' }
         $results += $skip
         Write-NrLog (Format-NrAspKeyFinding $skip)
-        Write-NrLog ("ASP.NET key skip: externalized/encrypted machineKey ({0}) in {1} — will not modify." -f $(if ($f.ExternalReason) { $f.ExternalReason } else { 'external' }), $FilePath) 'WARN'
+        Write-NrLog ("ASP.NET key skip: externalized/encrypted machineKey ({0}) in {1} -- will not modify." -f $(if ($f.ExternalReason) { $f.ExternalReason } else { 'external' }), $FilePath) 'WARN'
     }
     $static = @($findings | Where-Object { $_.HasStaticKeys })
     if ($static.Count -eq 0) {
@@ -1959,7 +1960,7 @@ function Get-NrAspKeyRoleGuidance {
             $lines += 'Multi-node farm (NLB / ARR / IIS Shared Configuration / cluster): do not rotate per node. Coordinate a shared key rotation across all nodes and compare short SHA-256 fingerprints before recycling.'
         }
         elseif ($r -match 'RDS|RD Web|RDMS|TSGateway') {
-            $lines += 'RD Web Access: single-server RD Web rotation is safe with -IgnoreRds (signs active users out only). Multi-node RDS farms must coordinate shared keys like any other farm — do not rotate one node alone.'
+            $lines += 'RD Web Access: single-server RD Web rotation is safe with -IgnoreRds (signs active users out only). Multi-node RDS farms must coordinate shared keys like any other farm -- do not rotate one node alone.'
         }
         else {
             $lines += ("Next step required before automatic rotation: {0}" -f $r)
@@ -2057,7 +2058,7 @@ function Invoke-NrAspKeyRotation {
         Write-NrLog 'ASP.NET key rotation BLOCKED: strong compromise indicators were found. Patching does not invalidate stolen keys; key rotation does not remove webshells or persistence. ISOLATE AND REBUILD.' 'ERROR'
         return [pscustomobject]@{
             Rotated = 0; Skipped = $true; Reasons = @('strong compromise indicators')
-            Summary = 'blocked (ISOLATE AND REBUILD — strong IOCs)'
+            Summary = 'blocked (ISOLATE AND REBUILD -- strong IOCs)'
             Results = @(); BackupFolder = $null; RecycledPools = 0
         }
     }
@@ -2367,7 +2368,7 @@ function Invoke-NrCompromisePreflight {
         Write-Host ' Automatic reboot and key rotation are BLOCKED for this run.' -ForegroundColor Red
         Write-Host '********************************************************************************' -ForegroundColor Red
         Write-Host ''
-        Write-NrLog 'ISOLATE AND REBUILD — strong compromise indicators; auto-reboot and key rotation skipped.' 'ERROR'
+        Write-NrLog 'ISOLATE AND REBUILD -- strong compromise indicators; auto-reboot and key rotation skipped.' 'ERROR'
         $result.Summary = 'STRONG_IOC (ISOLATE AND REBUILD)'
     }
     elseif ($code -eq 2) { $result.Summary = 'INCOMPLETE' }
@@ -2441,7 +2442,7 @@ function Invoke-NrInterimMitigate {
 }
 
 function Get-NrExposureTriage {
-    # Read-only exposure triage — never auto-modify.
+    # Read-only exposure triage -- never auto-modify.
     $notes = @()
     $appHost = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
     if (-not (Test-Path -LiteralPath $appHost)) {
@@ -2451,7 +2452,7 @@ function Get-NrExposureTriage {
         [xml]$xml = Get-Content -LiteralPath $appHost -Raw
         $apps = @($xml.SelectNodes('//sites/site/application'))
         if ($apps.Count -eq 0) {
-            $notes += 'IIS installed with no site applications — W3SVC can be stopped if unused.'
+            $notes += 'IIS installed with no site applications -- W3SVC can be stopped if unused.'
         }
         foreach ($pool in @($xml.SelectNodes('//applicationPools/add'))) {
             $pm = $pool.SelectSingleNode('processModel')
@@ -2499,7 +2500,7 @@ function Get-NrIis2BleedSummary {
     if ($covered) {
         return ("CVE-2026-145705 (iis2bleed): covered by Dec 2026 CU ({0})" -f $httpNote)
     }
-    return ("CVE-2026-145705 (iis2bleed): NOT confirmed patched — install Dec 8/10 cumulative update ({0})" -f $httpNote)
+    return ("CVE-2026-145705 (iis2bleed): NOT confirmed patched -- install Dec 8/10 cumulative update ({0})" -f $httpNote)
 }
 
 function Test-NrSystemWebDllFloors {
@@ -2571,7 +2572,7 @@ function Test-NrSystemWebDllFloors {
     }
     $staleW3 = @(Get-NrStaleW3wpBeforeSystemWeb)
     foreach ($s in $staleW3) {
-        Write-NrLog ("w3wp.exe PID {0} started {1:o} before System.Web.dll write — restart/recycle needed." -f $s.ProcessId, $s.StartTime) 'WARN'
+        Write-NrLog ("w3wp.exe PID {0} started {1:o} before System.Web.dll write -- restart/recycle needed." -f $s.ProcessId, $s.StartTime) 'WARN'
     }
     return [pscustomobject]@{
         Checked = $checked
@@ -2795,7 +2796,7 @@ $relText = $(if ($os.Release) { ' ' + $os.Release } else { '' })
 Write-NrLog ("Detected: {0}{1}, build {2}.{3}, {4}" -f $os.Caption, $relText, $os.Build, $os.Ubr, $os.Arch)
 if ($os.CimBuild -and $os.CimBuild -ne $os.Build) { Write-NrLog ("Registry build {0} and WMI build {1} disagree. Using the registry value." -f $os.Build, $os.CimBuild) 'WARN' }
 if ([int]$os.Build -eq 22631) {
-    Write-NrLog 'Windows 11 23H2 (build 22631): out-of-band / KB5137286 catalog coverage may be incomplete — verify patches manually if status looks wrong.' 'WARN'
+    Write-NrLog 'Windows 11 23H2 (build 22631): out-of-band / KB5137286 catalog coverage may be incomplete -- verify patches manually if status looks wrong.' 'WARN'
 }
 $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
 $oobStatus = 'NoFix'
@@ -2911,7 +2912,7 @@ $swCheck = Test-NrSystemWebDllFloors -Os $os
 if ($swCheck.NeedsReview) {
     $dotnetNeedsReview = $true
     $systemWebSummary = ("NEEDS_REVIEW ({0} copy(ies) below floor)" -f $swCheck.BelowFloor.Count)
-    Write-NrLog 'System.Web.dll file version and KB/WU status disagree or are below floor — NEEDS_REVIEW.' 'WARN'
+    Write-NrLog 'System.Web.dll file version and KB/WU status disagree or are below floor -- NEEDS_REVIEW.' 'WARN'
 }
 elseif ($swCheck.Checked -gt 0) {
     $systemWebSummary = ("OK ({0} copy(ies) checked)" -f $swCheck.Checked)
@@ -2992,7 +2993,7 @@ if ($failed) {
 if ($script:NrStrongCompromise) {
     $rebootResult = [pscustomobject]@{
         Decision = 'No'
-        Reason = 'ISOLATE AND REBUILD — strong compromise indicators; automatic reboot blocked (patching does not invalidate stolen keys; rotation does not remove webshells/persistence)'
+        Reason = 'ISOLATE AND REBUILD -- strong compromise indicators; automatic reboot blocked (patching does not invalidate stolen keys; rotation does not remove webshells/persistence)'
         DelaySeconds = 0
         RebootTimeLocal = $null
     }

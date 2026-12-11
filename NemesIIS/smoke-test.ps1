@@ -57,10 +57,10 @@ Write-Host "  Without -CalledFromRepair: KB$($r.Kb) not installed. Run NemesIIS 
     . ([scriptblock]::Create($testBlock))
     $null = & ([scriptblock]::Create($testBlock)) -CalledFromRepair
     $null = & ([scriptblock]::Create($testBlock))
-    Write-Host "  ✓ Check-NemesIIS .NET messages work" -ForegroundColor Green
+    Write-Host "  [OK] Check-NemesIIS .NET messages work" -ForegroundColor Green
 }
 catch {
-    Write-Host "  ✗ FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  [X] FAILED: $($_.Exception.Message)" -ForegroundColor Red
     $global:LASTEXITCODE = 1
 }
 
@@ -84,10 +84,10 @@ try {
     if ($line1 -notmatch 'Step 2/4') { throw "Expected 'Step 2/4', got: $line1" }
     if ($line2 -notmatch 'Step 3/4') { throw "Expected 'Step 3/4', got: $line2" }
     if ($line3 -notmatch 'Step 4/4') { throw "Expected 'Step 4/4', got: $line3" }
-    Write-Host "  ✓ Step numbers correct with -SaveEvidence" -ForegroundColor Green
+    Write-Host "  [OK] Step numbers correct with -SaveEvidence" -ForegroundColor Green
 }
 catch {
-    Write-Host "  ✗ FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  [X] FAILED: $($_.Exception.Message)" -ForegroundColor Red
     $global:LASTEXITCODE = 1
 }
 
@@ -111,10 +111,10 @@ try {
     if ($line1 -notmatch 'Step 1/3') { throw "Expected 'Step 1/3', got: $line1" }
     if ($line2 -notmatch 'Step 2/3') { throw "Expected 'Step 2/3', got: $line2" }
     if ($line3 -notmatch 'Step 3/3') { throw "Expected 'Step 3/3', got: $line3" }
-    Write-Host "  ✓ Step numbers correct without -SaveEvidence" -ForegroundColor Green
+    Write-Host "  [OK] Step numbers correct without -SaveEvidence" -ForegroundColor Green
 }
 catch {
-    Write-Host "  ✗ FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  [X] FAILED: $($_.Exception.Message)" -ForegroundColor Red
     $global:LASTEXITCODE = 1
 }
 
@@ -144,10 +144,10 @@ try {
     if ($line1 -notmatch 'TESTSERVER \| Server \| Build 20348\.6019') { throw "Bad line1: $line1" }
     if ($line4 -notmatch 'Restart: Yes at \d+:\d+ [AP]M .+ \(random within 15 min\)') { throw "Bad line4: $line4" }
     if ($line5 -ne 'Exit code: 0 (patched)') { throw "Bad line5: $line5" }
-    Write-Host "  ✓ Summary formatting works" -ForegroundColor Green
+    Write-Host "  [OK] Summary formatting works" -ForegroundColor Green
 }
 catch {
-    Write-Host "  ✗ FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  [X] FAILED: $($_.Exception.Message)" -ForegroundColor Red
     $global:LASTEXITCODE = 1
 }
 
@@ -162,21 +162,21 @@ try {
     if ($scriptContent -match '-f\s+\(foreach\s+\(') {
         throw "Found invalid -f (foreach ( pattern in script"
     }
-    Write-Host "  ✓ No invalid expression syntax found" -ForegroundColor Green
+    Write-Host "  [OK] No invalid expression syntax found" -ForegroundColor Green
 }
 catch {
-    Write-Host "  ✗ FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  [X] FAILED: $($_.Exception.Message)" -ForegroundColor Red
     $global:LASTEXITCODE = 1
 }
 
 # Check $Error for any parsing or runtime errors
 if ($Error.Count -gt 0) {
-    Write-Host "`n✗ $($Error.Count) error(s) in `$Error:" -ForegroundColor Red
+    Write-Host "`n[X] $($Error.Count) error(s) in `$Error:" -ForegroundColor Red
     $Error | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
     $global:LASTEXITCODE = 1
 }
 else {
-    Write-Host "`n✓ No errors in `$Error" -ForegroundColor Green
+    Write-Host "`n[OK] No errors in `$Error" -ForegroundColor Green
 }
 
 if (-not $global:LASTEXITCODE) { $global:LASTEXITCODE = 0 }
