@@ -241,6 +241,8 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
         rows.append(InputSpec("vendor", "Vendor", "choice", "All", ("All", "Cylance", "Webroot")))
         rows.append(InputSpec("av_secret", "Cylance password or Webroot keycode (not saved)", "secret"))
     if "AspKeys" in flags:
+        # NemesIIS InterimMitigate / ConvertExplicitKeys are option checkboxes
+        # (sclauncher.option_specs), not typed fields here.
         rows.append(
             InputSpec(
                 "asp_keys",

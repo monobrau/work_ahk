@@ -20,10 +20,14 @@ BeforeAll {
     $rebootDecisionBlock = [regex]::Match($scriptContent, '(?ms)(function Get-NrRebootDecision\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($rebootDecisionBlock))
     
+    # Stale-w3wp helper is called by the patch gate; stub before extracting the gate.
+    function Get-NrStaleW3wpBeforeSystemWeb { @() }
+
     foreach ($fnName in 'ConvertFrom-NrCatalogSearch', 'Select-NrCatalogItems', 'Select-NrCatalogFiles',
         'Get-NrSha256Fingerprint', 'Get-NrRandomHex', 'Get-NrStaticKeyHex', 'Get-NrMachineKeyByteLengths',
         'Format-NrAspKeyFinding', 'Test-NrPatchesReadyForAspKeyRotation', 'Test-NrAspKeyRotationAllowed',
-        'Get-NrMachineKeyFindingsFromFile', 'New-NrAclLockedFolder', 'Update-NrMachineKeyXmlFile') {
+        'Get-NrMachineKeyFindingsFromFile', 'New-NrAclLockedFolder', 'Update-NrMachineKeyXmlFile',
+        'Get-NrAspKeyRoleGuidance') {
         $block = [regex]::Match($scriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
         if (-not $block) { throw "Failed to extract function $fnName" }
         . ([scriptblock]::Create($block))
@@ -850,7 +854,9 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$AuditAspKeysOnly'
         $c | Should -Match '\[switch\]\$RotateAspKeysOnly'
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
-        $c | Should -Match '\$ScriptVersion = ''1\.2\.0'''
+        $c | Should -Match '\[switch\]\$InterimMitigate'
+        $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.0'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -868,12 +874,16 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Invoke-NrIisAppPoolRecycle'
     }
 
-    It 'Normal repair rotates only after both patches are confirmed' {
+    It 'Normal repair rotates only after both patches are confirmed Active (not PendingRestart)' {
+        Mock Get-NrStaleW3wpBeforeSystemWeb { @() }
         $ready = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:$false
         $ready.Ready | Should -Be $true
         $blocked = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Missing' -DotnetCode 0 -AspKeysOnlyMode:$false
         $blocked.Ready | Should -Be $false
         $blocked.Reason | Should -Match 'patches not confirmed'
+        $pending = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'PendingRestart' -DotnetCode 0 -AspKeysOnlyMode:$false
+        $pending.Ready | Should -Be $false
+        $pending.Reason | Should -Match 'PendingRestart'
         $keysOnly = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Missing' -DotnetCode 1 -AspKeysOnlyMode:$true
         $keysOnly.Ready | Should -Be $true
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
@@ -881,9 +891,28 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'rotation deferred'
     }
 
-    It 'SUMMARY includes ASP.NET Keys line' {
+    It 'Refuses rotation when stale w3wp started before System.Web.dll' {
+        Mock Get-NrStaleW3wpBeforeSystemWeb {
+            @([pscustomobject]@{ ProcessId = 4242; StartTime = (Get-Date).AddHours(-2); DllWrite = (Get-Date).AddHours(-1) })
+        }
+        $blocked = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:$true
+        $blocked.Ready | Should -Be $false
+        $blocked.Reason | Should -Match 'stale w3wp'
+        $blocked.Reason | Should -Match 'RotateAspKeysOnly'
+    }
+
+    It 'SUMMARY includes ASP.NET Keys line and RESULT line' {
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'ASP\.NET Keys: \{0\}'
+        $c | Should -Match "RESULT: exit="
+        $c | Should -Match 'ISOLATE AND REBUILD'
+        $c | Should -Match 'ALREADY_RUNNING'
+    }
+
+    It 'Combined and AspKeysOnly modes recycle app pools after rotation' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'Recycle app pools in combined mode too'
+        $c | Should -Match '(?s)Invoke-NrAspKeyRotation.*?-RecycleAppPools'
     }
 
     It 'Skips rotation on Exchange/SharePoint/RDS/Cluster unless Ignore\* is set' {
@@ -899,6 +928,9 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Get-NrSharePointExclusionReasons'
         $c | Should -Match 'IgnoreSharePoint'
         $c | Should -Match 'ASP\.NET key rotation skipped'
+        $c | Should -Match 'Get-NrAspKeyRoleGuidance'
+        $c | Should -Match 'Set-SPMachineKey'
+        $c | Should -Match 'KB5086984'
     }
 
     It 'SharePoint detection looks at services, registry, and products' {
@@ -906,6 +938,49 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'SPTimerV4'
         $c | Should -Match 'Web Server Extensions'
         $c | Should -Match "DisplayName -match 'SharePoint'"
+    }
+
+    It 'AutoGen coverage includes HKLM, WOW6432Node, service SIDs, and IIS APPPOOL' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'S-1-5-19'
+        $c | Should -Match 'S-1-5-20'
+        $c | Should -Match 'S-1-5-82-'
+        $c | Should -Match 'WOW6432Node\\Microsoft\\ASP\.NET'
+        $c | Should -Match 'Get-NrUnloadedAutoGenCandidates'
+        $c | Should -Match 'reg\.exe unload'
+        $c | Should -Match '\[GC\]::Collect\(\)'
+    }
+
+    It 'Detects externalized machineKey configSource/file/configProtectionProvider' {
+        $cfg = Join-Path $TestDrive 'ext-web.config'
+        '<configuration><system.web><machineKey configSource="keys.config" /></system.web></configuration>' |
+            Set-Content -LiteralPath $cfg -Encoding UTF8
+        $findings = @(Get-NrMachineKeyFindingsFromFile -FilePath $cfg)
+        $findings[0].Type | Should -Be 'ExternalizedMachineKey'
+        $findings[0].Action | Should -Be 'skipped-externalized'
+    }
+
+    It 'Role guidance covers SharePoint, Exchange, and farms' {
+        $g = @(Get-NrAspKeyRoleGuidance -Reasons @('SharePoint service detected (SPTimerV4)'))
+        $g[0] | Should -Match 'Set-SPMachineKey'
+        $g = @(Get-NrAspKeyRoleGuidance -Reasons @('Exchange Server detected (v15)'))
+        $g[0] | Should -Match 'KB5086984'
+        $g = @(Get-NrAspKeyRoleGuidance -Reasons @('IIS Shared Configuration enabled'))
+        $g[0] | Should -Match 'shared key rotation'
+    }
+
+    It 'v1.3.0 preflights and interim mitigate are present' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'Test-NrEnterSingleInstance'
+        $c | Should -Match 'Test-NrFreeDiskSpaceForCu'
+        $c | Should -Match 'KB5134638'
+        $c | Should -Match 'Invoke-NrInterimMitigate'
+        $c | Should -Match 'EnableHttp2Tls'
+        $c | Should -Match 'Convert-NrMachineKeyFileToAutoGen'
+        $c | Should -Match 'Test-NrSystemWebDllFloors'
+        $c | Should -Match 'Invoke-NrCompromisePreflight'
+        $c | Should -Match 'Save-NrForensicArtifacts'
+        $c | Should -Match 'Get-NrExposureTriage'
     }
 }
 

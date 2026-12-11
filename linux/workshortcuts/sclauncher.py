@@ -278,6 +278,12 @@ def option_specs(tool: ScTool) -> list[tuple[str, str]]:
         rows.append(("SaveEvidence", "Save evidence first (before any change or restart)"))
     if "IgnoreExchange" in flags:
         rows.append(("IgnoreExchange", "Include Exchange servers in restart"))
+    if "InterimMitigate" in flags:
+        rows.append(("InterimMitigate", "Interim iis2bleed mitigate (disable HTTP/2+3)"))
+    if "ConvertExplicitKeys" in flags:
+        rows.append(
+            ("ConvertExplicitKeys", "Convert explicit machineKey to AutoGen (single-server)")
+        )
     return rows
 
 
@@ -1259,6 +1265,10 @@ def _switches(
         parts.append("-SaveEvidence")
     if "IgnoreExchange" in chosen and "IgnoreExchange" in flags:
         parts.append("-IgnoreExchange")
+    if "InterimMitigate" in chosen and "InterimMitigate" in flags:
+        parts.append("-InterimMitigate")
+    if "ConvertExplicitKeys" in chosen and "ConvertExplicitKeys" in flags:
+        parts.append("-ConvertExplicitKeysToAutoGen")
     if "Delete" in flags and not scan:
         parts.append("-Delete")
     if "BackupsOnlyDefault" in flags:

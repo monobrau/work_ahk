@@ -1,19 +1,21 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise.
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.0).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
-      CLEAN       Nothing found, and every data source the check needs was available.
-      REVIEW      Something was found that a person should look at. (Not proof of compromise.)
-      INCOMPLETE  Nothing found, but a data source was missing (log turned off, log rolled
-                  over before the cutoff, Defender not installed...), so the check cannot
-                  vouch for the server.
+      NO_EVIDENCE_FOUND  Nothing found, and every data source the check needs was available.
+      REVIEW             Something was found that a person should look at. (Not proof of compromise.)
+      INCOMPLETE         Nothing found, but a data source was missing (log turned off, log rolled
+                         over before the cutoff, Defender not installed...), so the check cannot
+                         vouch for the server.
 
     The script changes nothing on the server. It writes a CSV of every result to
-    -ReportFolder and exits with code 0 (all clean), 1 (something to review) or
-    2 (nothing found, but incomplete), so it can be run from an RMM tool.
+    -ReportFolder and exits with code 0 (no evidence + complete), 1 (something to review) or
+    2 (incomplete / not elevated), so it can be run from an RMM tool.
+    A NO_EVIDENCE_FOUND result does not prove the server was never compromised: machine-key
+    theft leaves no process to observe.
 
 .PARAMETER Since
     Start of the period to examine. Default: 8 December 2026, 00:00 local time.
@@ -21,7 +23,8 @@
 .PARAMETER DeploymentWindow
     Known deployment windows written as 'start/end' in yyyy-MM-dd HH:mm form, for example
     '2026-12-09 22:00/2026-12-09 23:30'. If w3wp.exe starts csc.exe or vbc.exe inside one
-    of these windows, it is listed as info rather than as a finding.
+    of these windows, it is listed as info rather than as a finding. Other child processes
+    (cmd, PowerShell, whoami, certutil, ...) are always findings.
 
 .PARAMETER AllowedDefenderExclusions
     Defender exclusions that you added on purpose (paths, processes, extensions or IPs,
@@ -231,7 +234,7 @@ function Invoke-Check {
     $findings = @($ctx.Findings | Select-Object -Unique)
     $gaps     = @($ctx.Gaps     | Select-Object -Unique)
     $info     = @($ctx.Info     | Select-Object -Unique)
-    $status = if ($findings.Count) { 'REVIEW' } elseif ($gaps.Count) { 'INCOMPLETE' } else { 'CLEAN' }
+    $status = if ($findings.Count) { 'REVIEW' } elseif ($gaps.Count) { 'INCOMPLETE' } else { 'NO_EVIDENCE_FOUND' }
 
     $Results.Add([pscustomobject]@{ Check = $Name; Status = $status; Findings = $findings; Gaps = $gaps; Info = $info })
 }
@@ -305,12 +308,19 @@ function Test-InDeploymentWindow {
 
 function Get-Short { param([string]$Text, [int]$Len = 200) if ($Text -and $Text.Length -gt $Len) { $Text.Substring(0, $Len) + '...' } else { $Text } }
 
+function Get-UrlDecoded {
+    param([string]$Text)
+    if (-not $Text -or $Text -eq '-') { return $Text }
+    try { return [System.Uri]::UnescapeDataString(($Text -replace '\+', ' ')) } catch { return $Text }
+}
+
 function Get-IisInfo {
-    $info = [pscustomobject]@{ Found = $false; Roots = @(); LogDirs = @() }
+    $info = [pscustomobject]@{ Found = $false; Roots = @(); LogDirs = @(); CfgPath = $null; GlobalModules = @() }
     $cfgPath = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
     if (-not (Test-Path -LiteralPath $cfgPath)) { return $info }
     [xml]$cfg = Get-Content -LiteralPath $cfgPath -Raw
     $info.Found = $true
+    $info.CfgPath = $cfgPath
 
     $roots = foreach ($vd in $cfg.SelectNodes('//sites/site/application/virtualDirectory')) {
         [Environment]::ExpandEnvironmentVariables($vd.GetAttribute('physicalPath'))
@@ -322,8 +332,13 @@ function Get-IisInfo {
     foreach ($lf in $cfg.SelectNodes('//sites/site/logFile')) {
         if ($lf.GetAttribute('directory')) { $logDirs += $lf.GetAttribute('directory') }
     }
-    $info.Roots   = @($roots | Where-Object { $_ } | Select-Object -Unique)
-    $info.LogDirs = @($logDirs | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique)
+    $mods = @(foreach ($m in @($cfg.SelectNodes('//globalModules/add'))) {
+        if (-not $m) { continue }
+        [pscustomobject]@{ Name = $m.GetAttribute('name'); Image = [Environment]::ExpandEnvironmentVariables($m.GetAttribute('image')) }
+    })
+    $info.Roots         = @($roots | Where-Object { $_ } | Select-Object -Unique)
+    $info.LogDirs       = @($logDirs | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique)
+    $info.GlobalModules = $mods
     $info
 }
 
@@ -429,8 +444,11 @@ Invoke-Check 'Microsoft Defender exclusions you did not add' {
             foreach ($v in @($mp.$p)) {
                 if (-not $v) { continue }
                 if ([string]$v -like 'N/A*') { $c.Gaps.Add("Defender will not show its exclusions to this session ($v)."); continue }
-                if ($AllowedDefenderExclusions -notcontains [string]$v) {
-                    $c.Findings.Add("Defender $p : $v (not in -AllowedDefenderExclusions).")
+                $vs = [string]$v
+                if ($vs -match '(?i)netsvc|comsvcs\.dll') {
+                    $c.Findings.Add("Defender $p mentions netsvc/comsvcs.dll (NemesIIS-linked): $vs")
+                } elseif ($AllowedDefenderExclusions -notcontains $vs) {
+                    $c.Findings.Add("Defender $p : $vs (not in -AllowedDefenderExclusions).")
                 }
             }
         }
@@ -441,7 +459,9 @@ Invoke-Check 'Microsoft Defender exclusions you did not add' {
     if (Test-Path $pol) {
         foreach ($key in Get-ChildItem $pol) {
             foreach ($v in (Get-Item $key.PSPath).Property) {
-                if ($AllowedDefenderExclusions -notcontains $v) {
+                if ($v -match '(?i)netsvc|comsvcs\.dll') {
+                    $c.Findings.Add("Defender policy exclusion ($($key.PSChildName)) mentions netsvc/comsvcs.dll: $v")
+                } elseif ($AllowedDefenderExclusions -notcontains $v) {
                     $c.Findings.Add("Defender policy exclusion ($($key.PSChildName)): $v (not in -AllowedDefenderExclusions).")
                 }
             }
@@ -608,18 +628,26 @@ Invoke-Check 'o_* files and new executables in Windows\Temp or hidden ProgramDat
 }
 
 # --------------------------------------------------------------------------------------
-# 7. Compiler started by the IIS worker process
+# 7. Suspicious children of w3wp.exe (compilers, shells, recon) and machine-key cmdline refs
 # --------------------------------------------------------------------------------------
-Invoke-Check 'csc.exe / vbc.exe started by w3wp.exe outside a deployment window' {
+Invoke-Check 'Suspicious processes under w3wp.exe (compilers, shells, recon) or machine-key command lines' {
     param($c)
     $sources = 0
     $pending = New-Object System.Collections.Generic.List[string]
+    $childNames = @(
+        'csc.exe','vbc.exe','cmd.exe','powershell.exe','pwsh.exe','whoami.exe',
+        'certutil.exe','curl.exe','schtasks.exe','wmic.exe','net.exe','net1.exe'
+    )
+    $childRe = '(?i)\\(?:' + (($childNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$'
+    $keyRe = '(?i)machineKey|validationKey|AutoGenKeys'
+    $compilerRe = '(?i)\\(?:csc|vbc)\.exe$'
 
     $addHit = {
-        param([datetime]$When, [string]$Image, [string]$Cmd, [string]$Src)
-        $msg = "$When  $Image  (source: $Src)  $(Get-Short $Cmd 250)"
-        if (Test-InDeploymentWindow $When) { $c.Info.Add("Inside a deployment window: $msg") }
-        else { $c.Findings.Add("w3wp.exe started a compiler: $msg") }
+        param([datetime]$When, [string]$Image, [string]$Cmd, [string]$Src, [string]$Why)
+        $msg = "$When  $Image  ($Why; source: $Src)  $(Get-Short $Cmd 250)"
+        $isCompiler = $Image -match $compilerRe
+        if ($isCompiler -and (Test-InDeploymentWindow $When)) { $c.Info.Add("Inside a deployment window: $msg") }
+        else { $c.Findings.Add("w3wp/suspicious process: $msg") }
     }
 
     # Windows process-creation auditing (Security 4688)
@@ -629,15 +657,26 @@ Invoke-Check 'csc.exe / vbc.exe started by w3wp.exe outside a deployment window'
         Test-LogCoverage 'Security' $c
         $r = Get-Events -LogName 'Security' -Id 4688 -Start $Since
         foreach ($e in $r.Events) {
-            if ($e.Properties.Count -gt 5 -and [string]$e.Properties[5].Value -notmatch '\\(csc|vbc)\.exe$') { continue }
             $d = Get-EvData $e
-            if ($d.NewProcessName -notmatch '\\(csc|vbc)\.exe$') { continue }
+            $image = if ($d.NewProcessName) { $d.NewProcessName } else { '' }
+            $cmd = if ($d.ContainsKey('CommandLine')) { [string]$d.CommandLine } else { '' }
+            $isChild = $image -match $childRe
+            $hasKey = $cmd -match $keyRe
+            if (-not $isChild -and -not $hasKey) { continue }
             if (-not $d.ContainsKey('ParentProcessName')) {
-                $c.Info.Add("$($e.TimeCreated): $($d.NewProcessName) ran, but this Windows version does not record the parent process.")
-                $c.Gaps.Add('This Windows version does not record parent processes in event 4688.')
+                if ($isChild -or $hasKey) {
+                    $c.Info.Add("$($e.TimeCreated): $image ran, but this Windows version does not record the parent process.")
+                    $c.Gaps.Add('This Windows version does not record parent processes in event 4688.')
+                }
                 continue
             }
-            if ($d.ParentProcessName -match '\\w3wp\.exe$') { & $addHit $e.TimeCreated $d.NewProcessName $d.CommandLine 'Security 4688' }
+            $parentOk = $d.ParentProcessName -match '\\w3wp\.exe$'
+            if ($parentOk -and $isChild) {
+                & $addHit $e.TimeCreated $image $cmd 'Security 4688' 'child of w3wp.exe'
+            } elseif ($hasKey) {
+                # Flag key-material references even when the parent is not w3wp (theft tooling).
+                & $addHit $e.TimeCreated $image $cmd 'Security 4688' 'command line references machineKey/validationKey/AutoGenKeys'
+            }
         }
     } else {
         $pending.Add('No process-creation events (Security 4688) since the cutoff. Process-creation auditing appears to be off.')
@@ -649,10 +688,17 @@ Invoke-Check 'csc.exe / vbc.exe started by w3wp.exe outside a deployment window'
         $sources++
         Test-LogCoverage 'Microsoft-Windows-Sysmon/Operational' $c
         foreach ($e in $r.Events) {
-            if ($e.Message -notmatch '(csc|vbc)\.exe') { continue }
             $d = Get-EvData $e
-            if ($d.Image -match '\\(csc|vbc)\.exe$' -and $d.ParentImage -match '\\w3wp\.exe$') {
-                & $addHit $e.TimeCreated $d.Image $d.CommandLine 'Sysmon 1'
+            $image = [string]$d.Image
+            $cmd = [string]$d.CommandLine
+            $parent = [string]$d.ParentImage
+            $isChild = $image -match $childRe
+            $hasKey = $cmd -match $keyRe
+            if (-not $isChild -and -not $hasKey) { continue }
+            if ($parent -match '\\w3wp\.exe$' -and $isChild) {
+                & $addHit $e.TimeCreated $image $cmd 'Sysmon 1' 'child of w3wp.exe'
+            } elseif ($hasKey) {
+                & $addHit $e.TimeCreated $image $cmd 'Sysmon 1' 'command line references machineKey/validationKey/AutoGenKeys'
             }
         }
     }
@@ -754,6 +800,499 @@ Invoke-Check 'IIS requests with long paths and no User-Agent' {
 }
 
 # --------------------------------------------------------------------------------------
+# 8b. IIS + HTTPERR logs: NemesIIS / iis2bleed URI patterns
+# --------------------------------------------------------------------------------------
+# Bare HTTP 200 or 404 alone is never treated as proof of compromise or of safety.
+Invoke-Check 'IIS/HTTPERR log patterns (WinSxS webadmin, cookieless ..?, U+2028/2029, o_*.txt, iis2bleed)' {
+    param($c)
+    $logDirs = @()
+    if ($Iis.Found) { $logDirs += @($Iis.LogDirs) }
+    else { $c.Gaps.Add('IIS configuration (applicationHost.config) not found; site log folders unknown.') }
+    $httperr = Join-Path $env:windir 'System32\LogFiles\HTTPERR'
+    $logDirs += $httperr
+    $logDirs = @($logDirs | Where-Object { $_ } | Select-Object -Unique)
+
+    $files = @()
+    foreach ($dir in $logDirs) {
+        if (Test-Path -LiteralPath $dir) {
+            $files += @(Get-TreeItems $dir | Where-Object { $_ -is [System.IO.FileInfo] -and $_.Extension -eq '.log' -and $_.LastWriteTime -ge $Since })
+        } else {
+            if ($dir -eq $httperr) { $c.Info.Add("HTTPERR log folder not present: $dir") }
+            else { $c.Gaps.Add("Log folder not reachable: $dir") }
+        }
+    }
+    if (-not $files.Count) {
+        $c.Gaps.Add("No IIS/HTTPERR log files written since the cutoff were found in: $($logDirs -join ', ')")
+        return
+    }
+
+    $sinceUtc = $Since.ToUniversalTime()
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    # Track WEB~1.CON 404 then 206/win32=998 (iis2bleed) per client.
+    $webCon404 = @{}   # key = client IP -> list of UTC datetimes
+    $lines = 0
+
+    $testHay = {
+        param([string]$Encoded, [string]$Decoded)
+        $hits = New-Object System.Collections.Generic.List[string]
+        $both = @($Encoded, $Decoded) | Where-Object { $_ }
+        foreach ($h in $both) {
+                if (($h -match '(?i)(/+\.\./+)+.*winsxs.*aspnet_webadmin.*default\.aspx') -or
+                (($h -match '(?i)winsxs.*aspnet_webadmin.*default\.aspx') -and ($h -match '\.\.'))) {
+                [void]$hits.Add('WinSxS aspnet_webadmin default.aspx traversal')
+            }
+            if (($h -match '(?i)/\([Xx]\([Aa]\)\)/') -and ($h -match '\.\.\?')) {
+                [void]$hits.Add('cookieless /(X(A))/ with ..?')
+            }
+            if ($h -match '"\s*,\s*1\)' -or $h -match '%22\s*,\s*1\)' -or $h -match ',%201\)' -or $h -match '"\s*,1\)') {
+                [void]$hits.Add('quote+,1) breakout')
+            }
+            if ($h -match '(?i)%E2%80%A[89]' -or $h.IndexOf([char]0x2028) -ge 0 -or $h.IndexOf([char]0x2029) -ge 0) {
+                [void]$hits.Add('U+2028/U+2029 (LS/PS) separator')
+            }
+            if ($h -match '(?i)(?:^|[\\/?=&])o_[A-Za-z0-9]+\.txt') {
+                [void]$hits.Add('o_*.txt read-back')
+            }
+            if ($h -match '(?i)WEB~1\.CON') {
+                [void]$hits.Add('WEB~1.CON')
+            }
+        }
+        @($hits | Select-Object -Unique)
+    }
+
+    foreach ($f in $files) {
+        $fs = $null; $sr = $null
+        $isHttpErr = ($f.FullName -like '*\HTTPERR\*')
+        try {
+            $fs = New-Object System.IO.FileStream($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            $sr = New-Object System.IO.StreamReader($fs)
+            $idx = $null
+            while ($null -ne ($line = $sr.ReadLine())) {
+                if ($line.Length -eq 0) { continue }
+                if ($line[0] -eq '#') {
+                    if ($line.StartsWith('#Fields:')) {
+                        $names = $line.Substring(8).Trim() -split '\s+'
+                        $idx = @{}
+                        for ($n = 0; $n -lt $names.Count; $n++) { $idx[$names[$n]] = $n }
+                    }
+                    continue
+                }
+                $lines++
+                if (-not $idx) { continue }
+
+                $p = $line.Split(' ')
+                $get = {
+                    param($name)
+                    if ($idx.ContainsKey($name) -and $p.Count -gt $idx[$name]) { [string]$p[$idx[$name]] } else { '' }
+                }
+
+                $stem  = & $get 'cs-uri-stem'
+                $query = & $get 'cs-uri-query'
+                # HTTPERR uses different field names (Url often combined)
+                if (-not $stem -and $idx.ContainsKey('Url')) {
+                    $url = & $get 'Url'
+                    if ($url -match '^([^?]*)(\?.*)?$') { $stem = $Matches[1]; $query = if ($Matches[2]) { $Matches[2].TrimStart('?') } else { '' } }
+                }
+                if (-not $stem -and $idx.ContainsKey('cs-uri')) { $stem = & $get 'cs-uri' }
+
+                $date = & $get 'date'
+                $time = & $get 'time'
+                $when = $null
+                if ($date -and $time) {
+                    try { $when = [datetime]::ParseExact("$date $time", 'yyyy-MM-dd HH:mm:ss', $inv) } catch { }
+                }
+                if ($when -and $when -lt $sinceUtc) { continue }
+
+                $ip = & $get 'c-ip'
+                if (-not $ip) { $ip = & $get 's-ip' }
+                if (-not $ip) { $ip = '?' }
+                $st = & $get 'sc-status'
+                if (-not $st) { $st = & $get 's-status' }
+                $w32 = & $get 'sc-win32-status'
+                if (-not $w32) { $w32 = & $get 'sc-win32status' }
+
+                $encParts = @($stem, $query) | Where-Object { $_ -and $_ -ne '-' }
+                $enc = ($encParts -join '?')
+                if (-not $enc) { continue }
+                $decStem = Get-UrlDecoded $stem
+                $decQuery = Get-UrlDecoded $query
+                $dec = (@($decStem, $decQuery) | Where-Object { $_ -and $_ -ne '-' }) -join '?'
+
+                $reasons = @(& $testHay $enc $dec)
+                foreach ($reason in $reasons) {
+                    if ($reason -eq 'WEB~1.CON') {
+                        if ($st -eq '404') {
+                            if (-not $webCon404.ContainsKey($ip)) { $webCon404[$ip] = New-Object System.Collections.Generic.List[datetime] }
+                            if ($when) { [void]$webCon404[$ip].Add($when) }
+                            $c.Findings.Add("$date $time UTC  client $ip  status $st  WEB~1.CON 404 (iis2bleed probe candidate)  $($f.Name)  $(Get-Short $enc 160)")
+                        } else {
+                            $c.Findings.Add("$date $time UTC  client $ip  status $st  WEB~1.CON reference  $($f.Name)  $(Get-Short $enc 160)")
+                        }
+                    } else {
+                        $c.Findings.Add("$date $time UTC  client $ip  status $st  pattern: $reason  $($f.Name)  $(Get-Short $enc 160)")
+                    }
+                }
+
+                # iis2bleed second half: HTTP 206 with Win32 998 (often after WEB~1.CON 404)
+                if ($st -eq '206' -and ($w32 -eq '998' -or $w32 -eq '0x3e6' -or $w32 -eq '3E6')) {
+                    $linked = $false
+                    if ($webCon404.ContainsKey($ip) -and $when) {
+                        foreach ($t0 in @($webCon404[$ip])) {
+                            if ($when -ge $t0 -and ($when - $t0).TotalMinutes -le 30) { $linked = $true; break }
+                        }
+                    }
+                    $tag = if ($linked) { 'iis2bleed sequence (206/998 after WEB~1.CON 404)' } else { 'HTTP 206 with Win32 998 (iis2bleed-like; no prior WEB~1.CON 404 correlated)' }
+                    $c.Findings.Add("$date $time UTC  client $ip  status $st win32 $w32  $tag  $($f.Name)  $(Get-Short $enc 160)")
+                }
+            }
+        } catch {
+            $c.Gaps.Add("Could not read $($f.FullName): $($_.Exception.Message)")
+        } finally {
+            if ($sr) { $sr.Dispose() } elseif ($fs) { $fs.Dispose() }
+        }
+    }
+    $c.Info.Add("Scanned $lines request line(s) in $($files.Count) IIS/HTTPERR log file(s) for NemesIIS URI patterns. Bare 200/404 alone is not treated as proof.")
+}
+
+# --------------------------------------------------------------------------------------
+# 8c. File IOCs (no recent-mtime filter; attackers timestomp)
+# --------------------------------------------------------------------------------------
+Invoke-Check 'NemesIIS file IOCs under site roots (o_??????.txt, nmx_/nem_*, zz_probe, settings_prod_*, _vti_*)' {
+    param($c)
+    if (-not $Iis.Found) { $c.Gaps.Add('IIS configuration (applicationHost.config) not found, so website folders are unknown.'); return }
+
+    $subDirs = 'aspnet_client', 'system_web', 'Config', 'App_Start'
+    $nameRe = '(?i)^(o_[A-Za-z0-9]{6}\.txt|nmx_.*|nem_.*|zz_probe\.txt|settings_prod_.*\.aspx|_vti_[0-9A-Fa-f]{6}\.aspx)$'
+    $seen = @{}
+    $roots = @($Iis.Roots)
+    # Related paths often used alongside site content
+    foreach ($extra in @(
+            (Join-Path $env:SystemDrive 'inetpub\wwwroot'),
+            (Join-Path $env:windir 'Temp'),
+            $env:ProgramData
+        )) {
+        if ($extra -and (Test-Path -LiteralPath $extra)) { $roots += $extra }
+    }
+    $roots = @($roots | Select-Object -Unique)
+
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { $c.Gaps.Add("Path not reachable: $root"); continue }
+
+        $scanDirs = New-Object System.Collections.Generic.List[string]
+        [void]$scanDirs.Add($root)
+        foreach ($sub in $subDirs) {
+            foreach ($hit in @(Get-ChildItem -LiteralPath $root -Directory -Filter $sub -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 20)) {
+                [void]$scanDirs.Add($hit.FullName)
+            }
+            $direct = Join-Path $root $sub
+            if (Test-Path -LiteralPath $direct) { [void]$scanDirs.Add($direct) }
+        }
+
+        foreach ($dir in @($scanDirs | Select-Object -Unique)) {
+            try {
+                $entries = ([System.IO.DirectoryInfo]$dir).GetFiles('*', [System.IO.SearchOption]::TopDirectoryOnly)
+            } catch {
+                $c.Gaps.Add("Could not list $dir : $($_.Exception.Message)")
+                continue
+            }
+            foreach ($i in $entries) {
+                if ($seen.ContainsKey($i.FullName)) { continue }
+                if ($i.Name -notmatch $nameRe) { continue }
+                $seen[$i.FullName] = 1
+                $c.Findings.Add("IOC file (mtime ignored): $($i.FullName)  created $($i.CreationTime), modified $($i.LastWriteTime), $($i.Length) bytes")
+            }
+        }
+
+        # Also walk site root shallow+deep for exact IOC names without relying on "recent RD Web" heuristics
+        if ($Iis.Roots -contains $root) {
+            foreach ($i in Get-TreeItems $root) {
+                if ($i -isnot [System.IO.FileInfo]) { continue }
+                if ($seen.ContainsKey($i.FullName)) { continue }
+                if ($i.Name -notmatch $nameRe) { continue }
+                $seen[$i.FullName] = 1
+                $c.Findings.Add("IOC file (mtime ignored): $($i.FullName)  created $($i.CreationTime), modified $($i.LastWriteTime), $($i.Length) bytes")
+            }
+        }
+    }
+    $c.Info.Add("Searched site roots and related paths for timestomp-resistant IOC names (not generic recent RD Web Access files). Roots: $($Iis.Roots -join ', ')")
+}
+
+# --------------------------------------------------------------------------------------
+# 8d. Persistence: tasks, Run keys, startup, staging folders
+# --------------------------------------------------------------------------------------
+Invoke-Check 'NemesIIS persistence (WinHost/WindowsTask/EdgeUpdate tasks, Run keys, folders)' {
+    param($c)
+    $taskNameRe = '(?i)^(WinHostUpdate|WinHostBoot|WindowsTask|MicrosoftEdgeUpdateTask[0-9A-Fa-f]{4})$'
+
+    # Scheduled tasks by name (age ignored)
+    try {
+        $tasks = @(Get-ScheduledTask -ErrorAction Stop)
+        foreach ($t in $tasks) {
+            if ($t.TaskName -match $taskNameRe) {
+                $info = $t | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue
+                $actions = @(($t.Actions | ForEach-Object { ("$($_.Execute) $($_.Arguments)").Trim() }) -join ' ; ')
+                $c.Findings.Add("Scheduled task '$($t.TaskPath)$($t.TaskName)' (state $($t.State), last run $($info.LastRunTime)) runs: $(Get-Short $actions 250)")
+            }
+        }
+    } catch {
+        # Fall back to Tasks folder XML names
+        $taskDir = Join-Path $env:windir 'System32\Tasks'
+        if (Test-Path -LiteralPath $taskDir) {
+            foreach ($i in Get-TreeItems $taskDir) {
+                if ($i -isnot [System.IO.FileInfo]) { continue }
+                $leaf = Split-Path $i.FullName -Leaf
+                if ($leaf -match $taskNameRe) {
+                    $c.Findings.Add("Task file matching persistence name: $($i.FullName)  modified $($i.LastWriteTime)")
+                }
+            }
+        } else {
+            $c.Gaps.Add("Could not enumerate scheduled tasks: $($_.Exception.Message)")
+        }
+    }
+
+    foreach ($runRoot in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
+            'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+        )) {
+        if (-not (Test-Path -LiteralPath $runRoot)) { continue }
+        try {
+            $props = Get-ItemProperty -LiteralPath $runRoot -ErrorAction Stop
+            foreach ($p in @($props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' })) {
+                if ($p.Name -eq 'WinHost' -or [string]$p.Value -match '(?i)WinHost|netsvc|EdgeComponentStaging') {
+                    $c.Findings.Add("Run key $runRoot\$($p.Name) = $(Get-Short ([string]$p.Value) 250)")
+                }
+            }
+        } catch {
+            $c.Gaps.Add("Could not read $runRoot : $($_.Exception.Message)")
+        }
+    }
+
+    # Also scan other users' HKU Run keys for WinHost
+    try {
+        $hku = Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue
+        foreach ($sid in $hku) {
+            if ($sid.PSChildName -notmatch '^S-1-5-21-') { continue }
+            $rk = "Registry::HKEY_USERS\$($sid.PSChildName)\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+            if (-not (Test-Path -LiteralPath $rk)) { continue }
+            try {
+                $props = Get-ItemProperty -LiteralPath $rk -ErrorAction Stop
+                if ($props.PSObject.Properties.Name -contains 'WinHost') {
+                    $c.Findings.Add("HKU Run WinHost ($($sid.PSChildName)) = $(Get-Short ([string]$props.WinHost) 250)")
+                }
+            } catch { }
+        }
+    } catch { }
+
+    $startupCandidates = @(
+        (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp\MicrosoftEdgeUpdate.cmd'),
+        (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\MicrosoftEdgeUpdate.cmd')
+    )
+    foreach ($u in @(Get-ChildItem (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue)) {
+        $startupCandidates += (Join-Path $u.FullName 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\MicrosoftEdgeUpdate.cmd')
+    }
+    foreach ($sf in @($startupCandidates | Select-Object -Unique)) {
+        if (Test-Path -LiteralPath $sf) {
+            $fi = Get-Item -LiteralPath $sf -Force
+            $c.Findings.Add("Startup file: $($fi.FullName)  modified $($fi.LastWriteTime), $($fi.Length) bytes")
+        }
+    }
+
+    foreach ($folder in @(
+            (Join-Path $env:ProgramData 'WinHost'),
+            (Join-Path $env:ProgramData 'netsvc'),
+            (Join-Path $env:TEMP 'EdgeComponentStaging')
+        )) {
+        if (Test-Path -LiteralPath $folder) {
+            $c.Findings.Add("Persistence/staging folder present: $folder")
+        }
+    }
+}
+
+# --------------------------------------------------------------------------------------
+# 8e. Unexpected IIS native modules
+# --------------------------------------------------------------------------------------
+Invoke-Check 'Unexpected IIS native modules (non-Microsoft / unusual globalModules)' {
+    param($c)
+    if (-not $Iis.Found) { $c.Gaps.Add('IIS configuration (applicationHost.config) not found.'); return }
+    if (-not $Iis.GlobalModules.Count) {
+        $c.Gaps.Add('No globalModules entries were read from applicationHost.config.')
+        return
+    }
+    $allowedNameRe = '(?i)^(AnonymousAuthenticationModule|BasicAuthenticationModule|CgiModule|ConfigurationValidationModule|CustomErrorModule|CustomLoggingModule|DefaultDocumentModule|DigestAuthenticationModule|DirectoryListingModule|DynamicCompressionModule|FailedRequestsTracingModule|FastCgiModule|FileAuthorizationModule|HttpCacheModule|HttpLoggingModule|HttpRedirectionModule|IISCertificateMappingAuthenticationModule|IpRestrictionModule|IsapiFilterModule|IsapiModule|ProtocolSupportModule|RequestFilteringModule|RoleManagerModule|ServerSideIncludeModule|SessionAuthorizationModule|StaticCompressionModule|StaticFileModule|TokenCacheModule|TracingModule|UrlAuthorizationModule|UrlRedirectionModule|WebDAVModule|WindowsAuthenticationModule|ApplicationRequestRouting|RewriteModule|ApplicationInitializationModule|WebSocketModule|HttpPlatformHandler|AspNetCoreModuleV2|AspNetCoreModule|ManagedEngine|ManagedEngine64|ManagedEngineV4\.0_32bit|ManagedEngineV4\.0_64bit|OutputCache|CachingModule|DynamicValidationModule)$'
+    foreach ($m in $Iis.GlobalModules) {
+        $img = [string]$m.Image
+        $name = [string]$m.Name
+        $c.Info.Add("globalModule: $name -> $img")
+        $msPath = $img -match '(?i)\\Windows\\System32\\inetsrv\\' -or $img -match '(?i)\\Windows\\SysWOW64\\inetsrv\\' -or $img -match '(?i)\\Windows\\Microsoft\.NET\\'
+        $known = $name -match $allowedNameRe
+        if (-not $msPath -or -not $known) {
+            # Soft flag: unusual location or unfamiliar name
+            if (-not $msPath) {
+                $c.Findings.Add("IIS native module outside typical Microsoft paths: $name -> $img")
+            } elseif (-not $known) {
+                $c.Findings.Add("IIS native module with uncommon name (verify legitimacy): $name -> $img")
+            }
+        }
+    }
+}
+
+# --------------------------------------------------------------------------------------
+# 8f. ASP.NET health events 1309 / 1316
+# --------------------------------------------------------------------------------------
+Invoke-Check 'ASP.NET Application events 1309 and 1316 since cutoff' {
+    param($c)
+    Test-LogCoverage 'Application' $c
+    $r = Get-Events -LogName 'Application' -Id 1309, 1316 -Start $Since
+    if (-not $r.Ok) { $c.Gaps.Add("Application log: $($r.Error)"); return }
+    foreach ($e in $r.Events) {
+        $src = [string]$e.ProviderName
+        if ($src -notmatch '(?i)ASP\.NET|ASPNET') {
+            # Still surface 1309/1316 from ASP.NET providers; skip unrelated sources with same IDs
+            if ($src -notmatch '(?i)ASP') { continue }
+        }
+        $c.Findings.Add("$($e.TimeCreated): ASP.NET event $($e.Id) from $src — $(Get-Short (($e.Message -split "`r?`n")[0]) 220)")
+    }
+    $c.Info.Add("Checked Application log for ASP.NET Event IDs 1309 and 1316 since $Since.")
+}
+
+# --------------------------------------------------------------------------------------
+# 8g. CVE-2026-145705 (iis2bleed) status
+# --------------------------------------------------------------------------------------
+Invoke-Check 'CVE-2026-145705 (iis2bleed) HTTP/2 knobs, patch posture, explicit machineKey' {
+    param($c)
+    $build = 0
+    try { $build = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber } catch { }
+    $ubr = 0
+    try { $ubr = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').UBR } catch { }
+    $c.Info.Add("CVE-2026-145705 (iis2bleed): memory disclosure via HTTP/2; covered by the December 8/10 2026 cumulative updates. Server 2016 (build 14393) is not affected.")
+    $c.Info.Add("Windows build $build.$ubr")
+
+    if ($build -eq 14393) {
+        $c.Info.Add('Server 2016 / build 14393: not affected by iis2bleed.')
+    } else {
+        # Report presence of Dec 2026 CUs as info; absence is a soft finding when IIS is present
+        $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        try { foreach ($h in @(Get-HotFix -ErrorAction Stop)) { [void]$kbs.Add((([string]$h.HotFixID) -replace '(?i)^KB', '')) } } catch { }
+        $decCuHints = @('5143578','5143579','5143580','5143581','5143582','5143583','5143584','5143587','5143588')
+        $haveCu = $false
+        foreach ($kb in $decCuHints) { if ($kbs.Contains($kb)) { $haveCu = $true; $c.Info.Add("Installed CU/OOB related to Dec 2026 IIS fixes: KB$kb") } }
+        if (-not $haveCu -and $Iis.Found) {
+            $c.Findings.Add('No December 2026 IIS cumulative/OOB KB from the known list was detected. Confirm the Dec 8/10 CU that covers CVE-2026-145705 is installed.')
+        } elseif (-not $Iis.Found) {
+            $c.Info.Add('IIS not detected; iis2bleed exposure is limited to HTTP.sys/IIS hosts.')
+        }
+    }
+
+    $httpParams = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+    foreach ($name in 'EnableHttp2Tls', 'EnableHttp2Cleartext', 'EnableHttp3') {
+        $val = $null
+        try {
+            if (Test-Path -LiteralPath $httpParams) {
+                $val = (Get-ItemProperty -LiteralPath $httpParams -Name $name -ErrorAction Stop).$name
+            }
+        } catch { $val = $null }
+        if ($null -eq $val) {
+            $c.Info.Add("HTTP\\Parameters\\$name : (not set; OS default applies)")
+        } else {
+            $c.Info.Add("HTTP\\Parameters\\$name = $val")
+            if ([int]$val -ne 0 -and $build -ne 14393) {
+                $c.Info.Add("$name is enabled; ensure the Dec 2026 CU covering iis2bleed is installed before relying on HTTP/2.")
+            }
+        }
+    }
+
+    # Explicit machineKey in site web.config is an iis2bleed leak target
+    if ($Iis.Found) {
+        $mkHits = 0
+        foreach ($root in $Iis.Roots) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($i in Get-TreeItems $root) {
+                if ($i -isnot [System.IO.FileInfo] -or $i.Name -ne 'web.config') { continue }
+                try {
+                    $raw = Get-Content -LiteralPath $i.FullName -Raw -ErrorAction Stop
+                } catch {
+                    $c.Gaps.Add("Could not read $($i.FullName): $($_.Exception.Message)")
+                    continue
+                }
+                if ($raw -match '(?is)<\s*machineKey\b[^>]*(validationKey|decryptionKey)\s*=\s*"(?!AutoGenerate)[^"]+"') {
+                    $mkHits++
+                    $c.Findings.Add("Explicit static machineKey in $($i.FullName) (iis2bleed leak target; rotate if compromise is suspected).")
+                } elseif ($raw -match '(?is)<\s*machineKey\b') {
+                    $c.Info.Add("machineKey element present (AutoGenerate or non-static) in $($i.FullName)")
+                }
+            }
+        }
+        if ($mkHits -eq 0) {
+            $c.Info.Add('No explicit static machineKey values found under site web.config files.')
+        }
+    }
+}
+
+# --------------------------------------------------------------------------------------
+# 8h. Compiled ASP.NET markers (Temporary ASP.NET Files)
+# --------------------------------------------------------------------------------------
+Invoke-Check 'Compiled ASP.NET markers (#ExternalSource breakout, U+2028/2029, Shared Sub New + Response)' {
+    param($c)
+    $tmpRoots = @(Get-ChildItem (Join-Path $env:windir 'Microsoft.NET') -Directory -Filter 'Framework*' -ErrorAction SilentlyContinue |
+                  ForEach-Object { Get-ChildItem $_.FullName -Directory -Filter 'v*' -ErrorAction SilentlyContinue } |
+                  ForEach-Object { Join-Path $_.FullName 'Temporary ASP.NET Files' } |
+                  Where-Object { Test-Path -LiteralPath $_ })
+    if (-not $tmpRoots.Count) {
+        $c.Info.Add('No Temporary ASP.NET Files folders found.')
+        return
+    }
+
+    $maxFiles = 400
+    $scanned = 0
+    foreach ($t in $tmpRoots) {
+        foreach ($i in Get-TreeItems $t) {
+            if ($i -isnot [System.IO.FileInfo]) { continue }
+            $isCompiled = $i.Extension -eq '.compiled' -or $i.Name -like 'App_Web_*.dll'
+            if (-not $isCompiled) { continue }
+            if ($scanned -ge $maxFiles) {
+                $c.Info.Add("Stopped after scanning $maxFiles compiled/App_Web files under Temporary ASP.NET Files (cap).")
+                break
+            }
+            $scanned++
+            $bytes = $null
+            try {
+                $fs = [System.IO.File]::Open($i.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try {
+                    $len = [Math]::Min($fs.Length, 512KB)
+                    $bytes = New-Object byte[] $len
+                    [void]$fs.Read($bytes, 0, $len)
+                } finally { $fs.Dispose() }
+            } catch {
+                $c.Gaps.Add("Could not read $($i.FullName): $($_.Exception.Message)")
+                continue
+            }
+            # ASCII/UTF-8-ish scan of binary/text
+            $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+            $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+            $blob = $text + "`n" + $ascii
+            $reasons = @()
+            if ($blob -match '#ExternalSource' -and $blob -match '(?i)(break|HttpContext|Response\.Write)') {
+                # Presence of #ExternalSource alone is normal in .compiled; look for suspicious pairing cues
+                if ($blob -match '(?i)#ExternalSource\s*\([^\)]*\)[\s\S]{0,80}(HttpContext\.Current\.Response|Response\.Write)') {
+                    $reasons += '#ExternalSource near Response write (possible breakout)'
+                }
+            }
+            if ($blob.IndexOf([char]0x2028) -ge 0 -or $blob.IndexOf([char]0x2029) -ge 0 -or $blob -match '\xE2\x80[\xA8\xA9]') {
+                $reasons += 'U+2028/U+2029 separator in compiled output'
+            }
+            if ($blob -match '(?i)Shared\s+Sub\s+New' -and $blob -match '(?i)HttpContext\.Current\.Response') {
+                $reasons += 'Shared Sub New + HttpContext.Current.Response'
+            }
+            foreach ($reason in $reasons) {
+                $c.Findings.Add("$reason in $($i.FullName)  modified $($i.LastWriteTime)")
+            }
+        }
+    }
+    $c.Info.Add("Scanned $scanned .compiled / App_Web_*.dll file(s) under Temporary ASP.NET Files.")
+}
+
+# --------------------------------------------------------------------------------------
 # 9. CVE-2026-142748 .NET Framework patch
 # --------------------------------------------------------------------------------------
 # Same fix table as DotNetUpdate\Update-DotNetRuntimes.ps1; keep the two in step.
@@ -830,7 +1369,7 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
 # --------------------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------------------
-$colors = @{ CLEAN = 'Green'; REVIEW = 'Red'; INCOMPLETE = 'Yellow' }
+$colors = @{ NO_EVIDENCE_FOUND = 'Green'; REVIEW = 'Red'; INCOMPLETE = 'Yellow' }
 
 Write-Host ''
 Write-Host '==================================== DETAILS ====================================' -ForegroundColor White
@@ -850,21 +1389,53 @@ foreach ($r in $Results) {
 Write-Host ''
 Write-Host '==================================== SUMMARY ====================================' -ForegroundColor White
 foreach ($r in $Results) {
-    Write-Host ("  {0,-11} {1}" -f $r.Status, $r.Check) -ForegroundColor $colors[$r.Status]
+    Write-Host ("  {0,-18} {1}" -f $r.Status, $r.Check) -ForegroundColor $colors[$r.Status]
 }
 
 $reviewCount = @($Results | Where-Object { $_.Status -eq 'REVIEW' }).Count
 $gapCount    = @($Results | Where-Object { $_.Status -eq 'INCOMPLETE' }).Count
+$allGaps     = @($Results | ForEach-Object { $_.Gaps } | Where-Object { $_ } | Select-Object -Unique)
 Write-Host ''
 if ($reviewCount) {
     $overall = 'REVIEW'; $exitCode = 1
     Write-Host "  RESULT: REVIEW - $reviewCount check(s) found items to look at. These are leads, not proof of compromise." -ForegroundColor Red
 } elseif ($gapCount) {
     $overall = 'INCOMPLETE'; $exitCode = 2
-    Write-Host "  RESULT: INCOMPLETE - nothing found, but $gapCount check(s) were missing data (see GAP lines)." -ForegroundColor Yellow
+    Write-Host "  RESULT: INCOMPLETE - nothing found, but $gapCount check(s) were missing data (see GAP lines). Machine-key theft spawns no process to observe." -ForegroundColor Yellow
 } else {
-    $overall = 'CLEAN'; $exitCode = 0
-    Write-Host "  RESULT: CLEAN - no NemesIIS indicators found since $Since." -ForegroundColor Green
+    $overall = 'NO_EVIDENCE_FOUND'; $exitCode = 0
+    Write-Host "  RESULT: NO_EVIDENCE_FOUND - no NemesIIS indicators found since $Since. Note: machine-key theft spawns no process; absence of process evidence is not proof the server was never compromised." -ForegroundColor Green
+}
+
+# Telemetry gaps for NO_EVIDENCE_FOUND / INCOMPLETE (IIS logging, unreadable paths, Event Log, ...)
+if ($overall -eq 'NO_EVIDENCE_FOUND' -or $overall -eq 'INCOMPLETE') {
+    Write-Host ''
+    Write-Host '  Telemetry gaps / coverage notes:' -ForegroundColor Yellow
+    if ($allGaps.Count) {
+        foreach ($g in $allGaps) { Write-Host "    - $g" -ForegroundColor Yellow }
+    } else {
+        Write-Host '    - No data-source gaps reported by individual checks (IIS logs, Event Logs, and paths that were probed were readable).' -ForegroundColor DarkGray
+    }
+    # Highlight common categories even when phrased inside longer gap strings
+    $gapBlob = ($allGaps -join ' | ')
+    if ($gapBlob -match '(?i)log' -and $gapBlob -match '(?i)IIS') {
+        Write-Host '    - Category: IIS logging disabled, rolled over, or unreadable.' -ForegroundColor Yellow
+    }
+    if ($gapBlob -match '(?i)not reachable|Could not read|Could not list') {
+        Write-Host '    - Category: unreadable paths or files.' -ForegroundColor Yellow
+    }
+    if ($gapBlob -match '(?i)Event|Security log|Application log|System log') {
+        Write-Host '    - Category: Event Log unavailable or incomplete.' -ForegroundColor Yellow
+    }
+}
+
+# Surface iis2bleed info on the SUMMARY for operators scanning the footer only
+$iis2 = @($Results | Where-Object { $_.Check -like '*145705*' -or $_.Check -like '*iis2bleed*' } | Select-Object -First 1)
+if ($iis2) {
+    $iis2info = @($iis2.Info | Select-Object -First 2)
+    foreach ($line in $iis2info) {
+        Write-Host "  iis2bleed: $line" -ForegroundColor DarkGray
+    }
 }
 
 try {
