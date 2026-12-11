@@ -1322,5 +1322,22 @@ $FrameworkFixTable = @(
         $script:RepairContent | Should -Match 'Write-NrServer2016LcuPrerequisiteHint'
         $script:RepairContent | Should -Match '0x800F0831L'
     }
+
+    It 'Unpinned 4.6.x floor does not count as AllRelevantPatched / does not clear missing KBs' {
+        $script:DotNetContent | Should -Match 'must never clear missing KBs'
+        $script:DotNetContent | Should -Match 'not \$fileCheck\.V4FloorUnpinned'
+        $floorBlock = [regex]::Match($script:DotNetContent, '(?ms)(function Test-SystemWebSecurityFloor\s*\{.*?^})').Groups[1].Value
+        $floorBlock | Should -Match 'Unpinned 4\.6\.x floor: do NOT treat'
+        # Extract and evaluate AllRelevantPatched for older Fw with no DLL inventory helpers stubbed.
+        $state = [pscustomobject]@{ Fw = 'older'; Build = 14393; Net35 = $false }
+        function Find-SystemWebDllPaths { @() }
+        function Get-SystemWebDllInventory { @() }
+        function Write-DnLog { param($Message, $Level) }
+        . ([scriptblock]::Create($floorBlock))
+        $r = Test-SystemWebSecurityFloor -State $state
+        $r.V4FloorUnpinned | Should -Be $true
+        $r.AllRelevantPatched | Should -Be $false
+        $r.HasRelevantDlls | Should -Be $false
+    }
 }
 

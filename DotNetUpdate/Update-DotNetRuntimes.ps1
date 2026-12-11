@@ -709,14 +709,24 @@ function Test-SystemWebSecurityFloor {
         Write-DnLog 'No Framework/Framework64/GAC v2 System.Web.dll found to verify (.NET 3.5 enabled).' 'WARN'
     }
 
-    # Unpinned 4.6.x floor: do not treat missing v4 file checks as "below floor".
-    $allPatched = if ($v4FloorUnpinned) { ($below.Count -eq 0) } else { ($hasRelevant -and $below.Count -eq 0) }
+    # Unpinned 4.6.x floor: do NOT treat "no below-floor hits" as proof the update is
+    # installed. That would clear missing KB5134786/Also=KB5143581 and skip catalog install.
+    # Only pinned floors can satisfy hotpatch/superseded-KB via file version.
+    if ($v4FloorUnpinned) {
+        $v2Checked = @($checked | Where-Object { $_.Line -eq 'v2' })
+        $allPatched = if ($needV2 -and $v2Checked.Count -gt 0) { ($below.Count -eq 0) } else { $false }
+        $hasRelevantOut = ($needV2 -and $v2Checked.Count -gt 0)
+    }
+    else {
+        $allPatched = ($hasRelevant -and $below.Count -eq 0)
+        $hasRelevantOut = $hasRelevant
+    }
 
     [pscustomobject]@{
         Inventory         = $inventory
         Checked           = $checked.ToArray()
         BelowFloor        = $below.ToArray()
-        HasRelevantDlls   = $(if ($v4FloorUnpinned) { $true } else { $hasRelevant })
+        HasRelevantDlls   = [bool]$hasRelevantOut
         AllRelevantPatched = [bool]$allPatched
         MinimumV4         = $minV4
         MinimumV2         = $minV2
@@ -1004,15 +1014,19 @@ function Invoke-DotNetFrameworkUpdate {
         Write-DnLog ("{0}: KB/WU reports installed, but System.Web.dll is below the security floor. Do not trust KB alone." -f $FrameworkFixCve) 'WARN'
     }
 
-    # Hotpatch / superseded-KB false-negatives: patched DLL counts as installed even when the original KB ID is gone.
+    # Hotpatch / superseded-KB false-negatives: a pinned floor that passes can count as installed
+    # when the original KB ID is gone. An unpinned 4.6.x floor must never clear missing KBs.
     $missing = @()
-    if ($filePatched -and $kbMissing.Count -gt 0) {
+    if ($filePatched -and -not $fileCheck.V4FloorUnpinned -and $kbMissing.Count -gt 0) {
         foreach ($r in $kbMissing) {
             Write-DnLog ("KB{0} not listed, but System.Web.dll meets the {1} file-version floor; treating as installed." -f $r.Kb, $FrameworkFixCve)
         }
         $missing = @()
     }
     else {
+        if ($fileCheck.V4FloorUnpinned -and $kbMissing.Count -gt 0) {
+            Write-DnLog ("Unpinned .NET 4.6.x System.Web.dll floor: KB/UBR remains authoritative; not treating missing KB(s) as installed via file version.")
+        }
         $missing = $kbMissing
     }
 
@@ -1076,8 +1090,9 @@ function Invoke-DotNetFrameworkUpdate {
     $filePatched = [bool]$fileCheck.AllRelevantPatched
     $installedNow = @{}
     foreach ($r in @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })) {
-        # Skip catalog when file versions already satisfy the floor (hotpatch / CU already applied).
-        if ($filePatched) {
+        # Skip catalog when a pinned floor already passes (hotpatch / CU already applied).
+        # Unpinned 4.6.x floors must not skip install.
+        if ($filePatched -and -not $fileCheck.V4FloorUnpinned) {
             Write-DnLog ("KB{0} not listed, but System.Web.dll is already at/above floor; skipping catalog install." -f $r.Kb)
             continue
         }
@@ -1104,7 +1119,7 @@ function Invoke-DotNetFrameworkUpdate {
     $fileChecked = [bool]$fileCheck.HasRelevantDlls
 
     $stillMissingKb = @($required | Where-Object { -not $installedNow.ContainsKey($_.Kb) -and -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
-    if ($filePatched) { $stillMissing = @() } else { $stillMissing = $stillMissingKb }
+    if ($filePatched -and -not $fileCheck.V4FloorUnpinned) { $stillMissing = @() } else { $stillMissing = $stillMissingKb }
 
     $kbSaysInstalledNow = (($required.Count -gt 0) -and ($stillMissingKb.Count -eq 0))
     $needsReview = ($kbSaysInstalledNow -and $fileChecked -and -not $filePatched)
