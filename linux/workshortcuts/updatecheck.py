@@ -501,6 +501,18 @@ def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path]:
         return UpdateStatus(1, 0, tip, (subject,) if subject else ()), mirror
     behind = int(str(_git_at(mirror, "rev-list", "--count", f"{record['sha']}..{tip}")) or "0")
     ahead = int(str(_git_at(mirror, "rev-list", "--count", f"{tip}..{record['sha']}")) or "0")
+    on_main = subprocess.run(
+        ["git", "-C", str(mirror), "merge-base", "--is-ancestor", record["sha"], tip],
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        creationflags=_NO_WINDOW,
+    )
+    # A recorded commit that is not on main is a branch switch or a rewritten tip,
+    # not local work. Offer main so the installed copy can move there.
+    if on_main.returncode:
+        ahead = 0
+        behind = max(behind, 1)
     subjects = tuple(
         line for line in str(_git_at(mirror, "log", "--format=%s", "-n", "5", f"{record['sha']}..{tip}")).splitlines() if line
     )
@@ -526,6 +538,10 @@ def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
         raise UpdateError("GitHub CLI did not return the comparison")
     behind = int(compared.get("ahead_by") or 0)
     ahead = int(compared.get("behind_by") or 0)
+    # Diverged history (branch switch or rewritten tip) is not local commits.
+    if str(compared.get("status") or "") == "diverged" or (ahead and behind):
+        ahead = 0
+        behind = max(behind, 1)
     commits = [item for item in compared.get("commits", []) if isinstance(item, dict)]
     subjects = tuple(
         str(item.get("commit", {}).get("message", "")).splitlines()[0]
@@ -686,7 +702,7 @@ def _release_apply() -> list[str]:
         status, mirror = _git_release_status(record)
     else:
         status = _gh_release_status(record)
-    if status.ahead:
+    if status.ahead and not status.behind:
         raise UpdateError("Could not update: this copy has commits the remote lacks.")
     if not status.behind:
         if record.get("branch") != branch:
