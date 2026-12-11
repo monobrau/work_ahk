@@ -207,7 +207,7 @@ tooltip_medium=3000
 tooltip_long=5000
 ```
 
-`config.ini.example` also documents the `[Keeper]` options: typing speed, the focus guard, the idle clear, and the sign-in email.
+`config.ini.example` also documents the `[Keeper]` options: typing speed, the focus guard, and the sign-in email.
 
 ## Files
 

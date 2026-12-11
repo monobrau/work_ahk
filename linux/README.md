@@ -117,13 +117,13 @@ These use `Ctrl+Alt+Shift` so they are not also a browser or terminal shortcut. 
 
 ### Using it
 
-A gold shield icon sits in the system tray. Click it to show the panel (or search if no record is open); right-click for search, the panel, setup, and settings. **Keeper Fill** in the application menu (the KDE menu and the Omarchy launcher) starts it and opens search. The Windows Start menu entry does the same. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) started by Keeper Fill itself (`keeper-fill.service` on Linux, `keeper.ahk` on Windows). Work Shortcuts does not start them. On KDE the panel is an X11 window, so KWin keeps it on top without taking focus from the app you are filling. On Hyprland it is a Wayland window, which is what lets the tray icon join the bar. If PySide6 is missing, the older Tk popup is used instead, as in the xrdp session; it has no History, Hide, or idle clear.
+A gold shield icon sits in the system tray. Click it to show the panel (or search if no record is open); right-click for search, the panel, setup, and settings. **Keeper Fill** in the application menu (the KDE menu and the Omarchy launcher) starts it and opens search. The Windows Start menu entry does the same. The tray, search window, and panel are a Qt window (`workshortcuts/keeperqt.py`) started by Keeper Fill itself (`keeper-fill.service` on Linux, `keeper.ahk` on Windows). Work Shortcuts does not start them. On KDE the panel is an X11 window, so KWin keeps it on top without taking focus from the app you are filling. On Hyprland it is a Wayland window, which is what lets the tray icon join the bar. If PySide6 is missing, the older Tk popup is used instead, as in the xrdp session; it has no History or Hide.
 
 - **Search:** results are grouped by client folder (the top-level shared folder), sub folder, then title, and show the folder path. Folder names are searchable, so `contoso firewall` finds records filed under that client.
 - **Saved search copy:** after each vault refresh, the titles, folders, usernames, and non-secret field text are saved to `~/.config/workshortcuts/keeper_index.json` (readable only by you), so search works right after a restart while the vault reloads. It never holds passwords, two-factor secrets, or macros. Delete the file to turn it off.
 - **History:** in the panel, **History** lists earlier login, password, and token sets with the date, who saved them, and what changed. Click one to type those values instead. The title, notes, and macros stay current, and the vault is never changed. Pick **Current** to switch back.
 - **Matching:** on a record, add a **Native App Filler** field with an application title (comma-separated, matched against the window title or program name) and an auto-type sequence. Matching by screen text or OCR is not implemented.
-- **Typing:** click the username or password field first, including inside ScreenConnect. Keystrokes go through as X11 key events with a short pause between characters and a longer one after Tab and Enter. Tune with `key_delay_ms`, `field_gap_ms`, `focus_guard`, and `panel_idle_minutes` under `[Keeper]` in `config.ini`.
+- **Typing:** click the username or password field first, including inside ScreenConnect. Keystrokes go through as X11 key events with a short pause between characters and a longer one after Tab and Enter. Tune with `key_delay_ms`, `field_gap_ms`, and `focus_guard` under `[Keeper]` in `config.ini`.
 
 ### Updates
 
@@ -133,7 +133,7 @@ Keeper Fill checks this repo for new versions every 6 hours, and the tray menu c
 
 - **Focus guard:** the focused window is checked every few characters. If another window takes focus, typing stops and a notification says so. A `{DELAY:x}` macro step counts as a place where focus may change. Turn it off with `focus_guard=0`.
 - **No partial passwords:** if a value has a character this keyboard path cannot type (for example `é` or `€`), nothing is typed and a notification gives the count, not the characters. Use the panel's Show button.
-- **Idle clear:** after `panel_idle_minutes` (default 5) with the fill panel left on screen and no opening, filling, or switching a record, the record is dropped and the panel hides. Hiding the panel keeps that record, so the show hotkey brings it back.
+- **Loaded record:** once you open a credential, it stays loaded until you open another one — whether the fill panel is visible, covered by another window, or hidden. Ctrl+Alt+Shift+M keeps that selection instead of matching the window or opening search.
 
 ### Keeper Fill on Windows
 
