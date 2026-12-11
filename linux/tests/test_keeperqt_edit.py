@@ -231,11 +231,47 @@ def test_cancelling_a_new_record_closes_the_panel_without_adding_anything():
     with _confirm(keeperqt.QMessageBox.Discard):
         panel._title_edit.setText("x")
         panel._cancel_edit()
+    assert bridge.ops("active")  # ask the daemon before deciding what the panel shows
+    bridge.answer("active", {"ok": True, "record": None})
     assert not panel.editing and not panel.has_record
     assert bridge.ops("new") == []
 
 
-def test_unsaved_edits_do_not_survive_the_idle_clear():
+def test_cancelling_a_new_record_restores_the_daemon_active_credential():
+    if keeperqt is None:
+        return
+    panel, bridge = _panel()
+    panel.begin_new()
+    with _confirm(keeperqt.QMessageBox.Discard):
+        panel._title_edit.setText("x")
+        panel._cancel_edit()
+    bridge.answer("active", {"ok": True, "record": {**RECORD, "title": "Kept"}})
+    assert not panel.editing and panel.has_record
+    assert panel._title.text() == "Kept" and panel._login.text() == "ada"
+    assert not panel.isVisible()
+
+
+def test_app_resyncs_active_record_from_the_daemon_without_showing_the_panel():
+    if keeperqt is None:
+        return
+    QApplication.instance() or QApplication([])
+    bridge = _Bridge()
+    restored = []
+    app = types.SimpleNamespace(
+        panel=types.SimpleNamespace(
+            set_record=lambda record: restored.append(record),
+            has_record=False,
+        ),
+        bridge=bridge,
+    )
+    keeperqt.KeeperApp._request_active_sync(app)
+    assert bridge.ops("active") == [("active", {})]
+    keeperqt.KeeperApp._on_active_sync(app, {"ok": True, "record": RECORD})
+    assert restored == [RECORD]
+    assert not getattr(app.panel, "presented", False)
+
+
+def test_unsaved_edits_do_not_survive_clearing_the_panel():
     if keeperqt is None:
         return
     panel, bridge = _panel()

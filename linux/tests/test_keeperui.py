@@ -13,6 +13,7 @@ class FakeService:
     def __init__(self) -> None:
         self.filled: list[str] = []
         self.syncing = False
+        self.active: VaultRecord | None = None
         self.hits = [SearchHit(uid="Abcdefghij%03d" % number, title="Record %d" % number) for number in range(250)]
 
     def ui_search(self, term: str):
@@ -22,6 +23,9 @@ class FakeService:
 
     def ui_syncing(self) -> bool:
         return self.syncing
+
+    def ui_active(self):
+        return self.active
 
     def ui_open(self, uid: str):
         return VaultRecord(uid, "Zoom", "ada", "hunter2-test", "https://z.example", "", {}, [], notes="note")
@@ -78,7 +82,7 @@ def test_open_returns_the_record_for_the_panel_and_repr_stays_hidden():
     assert "hunter2-test" not in repr(VaultRecord("u", "t", "ada", "hunter2-test", "", "", {}, []))
 
 
-def test_a_hidden_fill_panel_keeps_its_record_past_the_idle_limit():
+def _keeper_service(**config_ints: int):
     from workshortcuts.keeperservice import KeeperService
 
     class _Config:
@@ -86,17 +90,68 @@ def test_a_hidden_fill_panel_keeps_its_record_past_the_idle_limit():
             return default
 
         def get_int(self, section, key, default=0):
-            return 5
+            return config_ints.get(key, default)
 
-    service = KeeperService(_Config())
-    service._active = VaultRecord("Abcdefghijklmnopqr1234", "Zoom", "ada", "pw", "", "", {}, [])
-    service._touched = 1000.0
-    service.panel_is_open = lambda: False
-    assert service.expire_if_idle(now=1000.0 + 301) is False
-    assert service._active is not None
+    return KeeperService(_Config())
+
+
+def _active_record() -> VaultRecord:
+    return VaultRecord("Abcdefghijklmnopqr1234", "Zoom", "ada", "pw", "https://z.example", "", {}, [])
+
+
+def test_idle_clear_never_drops_a_loaded_record():
+    """A fill window may stay loaded forever, whether visible, covered, or hidden."""
+    service = _keeper_service(panel_idle_minutes=5)
+    cleared: list[bool] = []
+    service.on_forget = lambda: cleared.append(True)
+    service._active = _active_record()
+    service._touched = 0.0
     service.panel_is_open = lambda: True
-    assert service.expire_if_idle(now=1000.0 + 301) is True
-    assert service._active is None
+    assert service.expire_if_idle(now=10**6) is False
+    assert service._active is not None and cleared == []
+    service.panel_is_open = lambda: False
+    assert service.expire_if_idle(now=10**6) is False
+    assert service._active is not None and cleared == []
+
+
+def test_fill_macro_reuses_a_hidden_active_record_instead_of_searching():
+    service = _keeper_service()
+    service._active = _active_record()
+    searched: list[bool] = []
+    filler_calls: list[bool] = []
+    service._panel_open = lambda handler: False  # type: ignore[method-assign]
+    service._remember_target = lambda handler: None  # type: ignore[method-assign]
+    service._search_and_show = lambda handler: searched.append(True)  # type: ignore[method-assign]
+    service._fillers = lambda: filler_calls.append(True) or []  # type: ignore[method-assign]
+    service.fill_macro(object())
+    assert searched == [] and filler_calls == []
+    assert service._active is not None and service._active.title == "Zoom"
+
+
+def test_fill_macro_still_searches_when_no_record_is_active():
+    service = _keeper_service()
+    service._active = None
+    searched: list[bool] = []
+    service._panel_open = lambda handler: False  # type: ignore[method-assign]
+    service._remember_target = lambda handler: None  # type: ignore[method-assign]
+    service._window = lambda handler: object()  # type: ignore[method-assign]
+    service._fillers = lambda: []  # type: ignore[method-assign]
+    service._search_and_show = lambda handler: searched.append(True)  # type: ignore[method-assign]
+    with mock.patch("workshortcuts.keeperservice.match_fillers", return_value=[]):
+        service.fill_macro(object())
+    assert searched == [True]
+
+
+def test_active_op_returns_the_daemon_record_for_ui_resync():
+    service = FakeService()
+    service.active = _active_record()
+    ui = KeeperUI(service, object(), None, None)
+    reply = ui.handle({"op": "active"})
+    assert reply["ok"] is True
+    assert reply["record"]["uid"] == "Abcdefghijklmnopqr1234"
+    assert reply["record"]["login"] == "ada"
+    service.active = None
+    assert ui.handle({"op": "active"}) == {"ok": True, "record": None}
 
 
 def test_showing_the_panel_restarts_the_idle_clock():
