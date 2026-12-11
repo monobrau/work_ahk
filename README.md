@@ -226,7 +226,7 @@ main.ahk                 Work Shortcuts (hotstrings and ticket hotkeys)
 keeper.ahk               Keeper Fill (vault, panel, its own hotkeys)
 ScToolLauncher.cmd       start the ScreenConnect tool launcher (AutoHotkey v2)
 ScToolLauncher/          Windows launcher and the catalog Linux reads
-install-windows.cmd      one-step Windows install (runs install-windows.ps1)
+install-windows.cmd      one-step Windows install (runs install-windows.ps1; also `irm … | iex`)
 config.ini               your settings (gitignored)
 config.ini.example       settings template
 lib/
