@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.2'
+$ScriptVersion = '1.3.3'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -332,6 +332,13 @@ $OobFixTable = @(
     [pscustomobject]@{ Builds = @(17763); Server = $null; Kb = '5143582'; Ubr = 9625; HotpatchKb = $null; DirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu'; Product = 'Windows Server 2019 / Windows 10 1809' }
     [pscustomobject]@{ Builds = @(14393); Server = $null; Kb = '5143581'; Ubr = 9784; HotpatchKb = $null; DirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/12/windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu'; Product = 'Windows Server 2016 / Windows 10 1607' }
 )
+
+# Server 2016 Dec 2026 SSU (KB5134638) direct x64 Catalog URL (verified from Microsoft Update Catalog DownloadDialog).
+$Server2016SsuKb = '5134638'
+$Server2016SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu'
+# July 8, 2025 CU prerequisite for later Server 2016 standalone/WSUS LCU installs.
+$Server2016July2025CuKb = '5062560'
+$Server2016July2025CuUbr = 8246
 
 # --------------------------------------------------------------------------------------
 # Helpers
@@ -993,23 +1000,67 @@ function Get-NrCatalogUrls {
     $urls
 }
 
+function Wait-NrServicingSettle {
+    # Brief bounded wait for TiWorker / wusa before launching another wusa install.
+    param([int]$MaxSeconds = 120)
+    $deadline = (Get-Date).AddSeconds([Math]::Max(0, $MaxSeconds))
+    $waited = 0
+    while ($true) {
+        $busy = @(Get-Process -Name wusa, TiWorker -ErrorAction SilentlyContinue)
+        if ($busy.Count -eq 0) {
+            if ($waited -gt 0) { Write-NrLog ("Servicing settled after {0}s (no TiWorker/wusa)." -f $waited) }
+            return $true
+        }
+        if ((Get-Date) -ge $deadline) {
+            Write-NrLog ("TiWorker/wusa still running after {0}s wait." -f $MaxSeconds) 'WARN'
+            return $false
+        }
+        if ($waited -eq 0) {
+            Write-NrLog ("Waiting up to {0}s for TiWorker/wusa to settle before wusa..." -f $MaxSeconds) 'WARN'
+        }
+        Start-Sleep -Seconds 5
+        $waited += 5
+    }
+}
+
 function Start-NrProcessWithTimeout {
     # Install with timeout to prevent hangs (fix issue #9, requirement b)
     param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 3600)
     
     $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -NoNewWindow -WindowStyle Hidden
+    # PS 5.1: cache Handle immediately so ExitCode is populated after WaitForExit
+    # (otherwise ExitCode can stay $null and coerce to 0).
+    $null = $p.Handle
     $completed = $p.WaitForExit($TimeoutSeconds * 1000)
     
     if (-not $completed) {
         Write-NrLog ("Process timed out after {0} seconds. Terminating." -f $TimeoutSeconds) 'ERROR'
         try {
             $p.Kill()
-            $p.WaitForExit(5000)
+            $null = $p.WaitForExit(5000)
         } catch { }
         return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Completed = $false }
     }
+    if ($null -eq $p.ExitCode) {
+        Write-NrLog ("Process ExitCode was null after WaitForExit ({0})." -f $FilePath) 'ERROR'
+        return [pscustomobject]@{ ExitCode = -1; TimedOut = $false; Completed = $true; ExitCodeNull = $true }
+    }
     
     return [pscustomobject]@{ ExitCode = $p.ExitCode; TimedOut = $false; Completed = $true }
+}
+
+function Write-NrServer2016LcuPrerequisiteHint {
+    param($Os, [string]$Kb, [int64]$Code)
+    if (-not $Os -or [int]$Os.Build -ne 14393) { return }
+    if ($Code -notin @(0x80240017L, 0x80073701L, 0x800F0831L)) { return }
+    $ubr = 0
+    try { $ubr = [int]$Os.Ubr } catch { }
+    $msg = ("KB{0} failed (0x{1:X8}). Microsoft requires the July 8, 2025 cumulative update (KB{2}, build 14393.{3}+) and SSU KB{4} as prerequisites for standalone/WSUS installs of Dec 2026 Server 2016 LCUs." -f `
+            $Kb, $Code, $Server2016July2025CuKb, $Server2016July2025CuUbr, $Server2016SsuKb)
+    if ($ubr -gt 0 -and $ubr -lt $Server2016July2025CuUbr) {
+        $msg = ("{0} Current UBR is {1} (< {2})." -f $msg, $ubr, $Server2016July2025CuUbr)
+    }
+    Write-NrLog $msg 'WARN'
 }
 
 function Install-NrCatalogFix {
@@ -1059,8 +1110,13 @@ function Install-NrCatalogFix {
             return $fail
         }
         
+        # Bounded wait so TiWorker from a prior update does not collide with wusa.
+        $null = Wait-NrServicingSettle -MaxSeconds 120
+
         # Install with timeout (fix issue #9, requirement b)
+        $installer = 'wusa'
         if ($urls.Count -gt 1) {
+            $installer = 'dism'
             Write-NrLog ("Installing KB{0} with DISM ({1} packages, checkpoint update)..." -f $Kb, $urls.Count)
             $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\Dism.exe') `
                 -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $target.FullName), '/Quiet', '/NoRestart' `
@@ -1084,11 +1140,71 @@ function Install-NrCatalogFix {
         
         # Requirement c: verify KB landed
         $success = $false
+        $rebootReq = $false
         switch ($code) {
             0 { $success = $true; $rebootReq = $false }
             3010 { $success = $true; $rebootReq = $true }
+            0x80070BC2L {
+                # ERROR_SUCCESS_REBOOT_REQUIRED as HRESULT (-2147021886); same as 3010
+                Write-NrLog ("KB{0}: installer returned 0x80070BC2 (reboot required); treating as success." -f $Kb)
+                $success = $true; $rebootReq = $true
+            }
             0x00240006 { Write-NrLog ("KB{0} is already installed." -f $Kb); $success = $true; $rebootReq = $false }
-            0x80240017L { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'; return $fail }
+            0x80240016L {
+                Write-NrLog ("KB{0}: Windows Update busy (0x80240016 WU_E_INSTALL_NOT_ALLOWED). Waiting once for TiWorker/wusa, then retrying..." -f $Kb) 'WARN'
+                $null = Wait-NrServicingSettle -MaxSeconds 120
+                if ($installer -eq 'dism') {
+                    $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\Dism.exe') `
+                        -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $target.FullName), '/Quiet', '/NoRestart' `
+                        -TimeoutSeconds 3600
+                }
+                else {
+                    $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\wusa.exe') `
+                        -ArgumentList ('"{0}"' -f $target.FullName), '/quiet', '/norestart' `
+                        -TimeoutSeconds 3600
+                }
+                if ($result.TimedOut -or -not $result.Completed -or $null -eq $result.ExitCode) {
+                    Write-NrLog ("KB{0}: retry after busy wait failed or timed out." -f $Kb) 'ERROR'
+                    return $fail
+                }
+                $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
+                Write-NrLog ("Retry exit code: 0x{0:X8}" -f $code)
+                if ($code -eq 0) { $success = $true; $rebootReq = $false }
+                elseif ($code -eq 3010 -or $code -eq 0x80070BC2L) { $success = $true; $rebootReq = $true }
+                elseif ($code -eq 0x00240006) { $success = $true; $rebootReq = $false }
+                elseif ($code -eq 0x80240017L -and $Kb -eq $Server2016SsuKb) {
+                    Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE on retry (already installed or superseded)." -f $Kb) 'WARN'
+                    return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
+                }
+                else {
+                    Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
+                    Write-NrLog ("Install of KB{0} failed after busy retry. See CBS/DISM logs." -f $Kb) 'ERROR'
+                    return $fail
+                }
+            }
+            0x8024001EL {
+                Write-NrLog ("KB{0}: wuauserv stopped (0x8024001E WU_E_SERVICE_STOP). Start the Windows Update service and re-run." -f $Kb) 'ERROR'
+                return $fail
+            }
+            0x80240017L {
+                if ($Kb -eq $Server2016SsuKb) {
+                    Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE (0x80240017); treating as already installed or superseded by a newer SSU." -f $Kb) 'WARN'
+                    return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
+                }
+                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
+                Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'
+                return $fail
+            }
+            0x80073701L {
+                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
+                Write-NrLog ("Install of KB{0} failed (0x80073701 ERROR_SXS_ASSEMBLY_MISSING). See CBS.log." -f $Kb) 'ERROR'
+                return $fail
+            }
+            0x800F0831L {
+                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
+                Write-NrLog ("Install of KB{0} failed (0x800F0831). See CBS.log." -f $Kb) 'ERROR'
+                return $fail
+            }
             0x800F081EL { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'; return $fail }
             default { Write-NrLog ("Install of KB{0} failed. See %windir%\Logs\CBS\CBS.log and %windir%\Logs\DISM\dism.log." -f $Kb) 'ERROR'; return $fail }
         }
@@ -2176,20 +2292,58 @@ function Test-NrFreeDiskSpaceForCu {
 }
 
 function Test-NrServer2016Ssu {
-    # Server 2016 servicing stack KB5134638 before KB5134786 when missing.
+    # Server 2016 servicing stack KB5134638 before KB5143581 / Dec 2026 LCU when missing.
     param($Os, $Record)
     if ([int]$Os.Build -ne 14393) {
-        return [pscustomobject]@{ Needed = $false; Installed = $true; Kb = '5134638' }
+        return [pscustomobject]@{ Needed = $false; Installed = $true; Kb = $Server2016SsuKb; Source = 'n/a' }
     }
-    $installed = $Record.Kbs.Contains('5134638')
-    return [pscustomobject]@{ Needed = (-not $installed); Installed = $installed; Kb = '5134638' }
+    $kb = $Server2016SsuKb
+    $installed = $false
+    $source = 'missing'
+    if ($Record -and $Record.Kbs -and $Record.Kbs.Contains($kb)) {
+        $installed = $true
+        $source = 'Get-HotFix/WU-history'
+    }
+    if (-not $installed) {
+        # CBS package registry: SSUs often omit Get-HotFix but leave Package_for_KB* entries.
+        # Also accept Package_for_ServicingStack* with version >= KB5134638's stack revision when
+        # a newer SSU superseded the KB id out of Get-HotFix.
+        $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+        if (Test-Path -LiteralPath $cbs) {
+            try {
+                $pkgs = @(Get-ChildItem -LiteralPath $cbs -ErrorAction SilentlyContinue |
+                    Where-Object { $_.PSChildName -match ("KB{0}|Package_for_ServicingStack" -f $kb) })
+                foreach ($pkg in $pkgs) {
+                    if ($pkg.PSChildName -match ("KB{0}" -f $kb)) {
+                        $installed = $true
+                        $source = 'CBS-Packages'
+                        break
+                    }
+                    # Servicing stack package identity: ...~~10.0.14393.<rev>
+                    if ($pkg.PSChildName -match 'Package_for_ServicingStack.*?~~10\.0\.14393\.(\d+)') {
+                        $rev = [int]$Matches[1]
+                        # KB5134638 is the Dec 2026 SSU; revisions at/above the July 2025 CU floor
+                        # indicate a current-enough stack for Dec 2026 LCU prerequisites.
+                        if ($rev -ge $Server2016July2025CuUbr) {
+                            $installed = $true
+                            $source = ('CBS-ServicingStack-rev{0}' -f $rev)
+                            break
+                        }
+                    }
+                }
+            } catch { }
+        }
+    }
+    return [pscustomobject]@{ Needed = (-not $installed); Installed = $installed; Kb = $kb; Source = $source }
 }
 
 function Install-NrCatalogKbSimple {
     param([string]$Kb, $Os)
     Write-NrLog ("Installing prerequisite KB{0} from Microsoft Update Catalog..." -f $Kb)
     try {
-        $res = Install-NrCatalogFix -Kb $Kb -Os $Os -FallbackUrl $null
+        $fallback = $null
+        if ($Kb -eq $Server2016SsuKb -and $Os.Arch -eq 'x64') { $fallback = $Server2016SsuDirectX64Url }
+        $res = Install-NrCatalogFix -Kb $Kb -Os $Os -FallbackUrl $fallback
         return $res
     }
     catch {
@@ -2563,7 +2717,13 @@ function Test-NrSystemWebDllFloors {
         $minV4 = if ([int]$Os.Build -eq 26300) { [version]'4.8.10011.0' } else { [version]'4.8.9366.0' }
     }
     elseif ($fw -eq '48') { $minV4 = [version]'4.8.4813.0' }
-    elseif ($fw -in @('472', 'older')) { $minV4 = [version]'4.7.4152.0' }
+    elseif ($fw -eq '472') { $minV4 = [version]'4.7.4152.0' }
+    elseif ($fw -eq 'older') {
+        # .NET 4.6.x / 4.7.0 / 4.7.1 (release < 461808). Server 2016 ships 4.6.2 with
+        # System.Web.dll 4.6.x and can never reach 4.7.4152.0; do not NEEDS_REVIEW against that floor.
+        $minV4 = $null
+        Write-NrLog 'System.Web.dll is on .NET 4.6.x/4.7.0/4.7.1 (release < 461808); no pinned 4.7.4152.0 floor applies. KB/UBR verification is authoritative.'
+    }
     $minV2 = $null
     if ($net35) {
         if ([int]$Os.Build -eq 14393) { $minV2 = [version]'2.0.50727.8990' }
@@ -2819,16 +2979,21 @@ if (-not $CheckOnly) {
         Write-NrLog ("Disk-space preflight OK: ~{0} GB free (need ~{1} GB)." -f $disk.FreeGb, $disk.NeedGb)
     }
     $ssu = Test-NrServer2016Ssu -Os $os -Record $record
-    if ($ssu.Needed) {
-        Write-NrLog ("Server 2016 servicing stack KB{0} is missing; installing before .NET/CU work." -f $ssu.Kb) 'WARN'
+    if ($ssu.Installed) {
+        Write-NrLog ("Server 2016 SSU KB{0} already present ({1})." -f $ssu.Kb, $ssu.Source)
+    }
+    elseif ($ssu.Needed) {
+        Write-NrLog ("Server 2016 servicing stack KB{0} is missing; installing before KB5143581 / Dec 2026 LCU work." -f $ssu.Kb) 'WARN'
         $ssuRes = Install-NrCatalogKbSimple -Kb $ssu.Kb -Os $os
-        if ($ssuRes.Installed -or $ssuRes.RebootRequired) {
-            $restartNeeded = $true
-            $thisRunInstalledWithReboot = $true
+        if ($ssuRes.Installed -or $ssuRes.RebootRequired -or $ssuRes.NotApplicable) {
+            if ($ssuRes.RebootRequired) {
+                $restartNeeded = $true
+                $thisRunInstalledWithReboot = $true
+            }
             $record = Get-NrUpdateRecord
         }
         elseif (-not $ssuRes.Completed -or $ssuRes.Failed) {
-            Write-NrLog ("SSU KB{0} install failed; KB5134786 may not apply cleanly." -f $ssu.Kb) 'ERROR'
+            Write-NrLog ("SSU KB{0} install failed; KB5143581 / Dec 2026 LCU may not apply cleanly." -f $ssu.Kb) 'ERROR'
             $failed = $true
         }
     }
@@ -2895,10 +3060,18 @@ else {
                     $failed = $true
                 }
                 elseif ($res.Installed) {
+                    # Catalog fallback succeeded after Windows Update failure: clear false failure.
+                    $failed = $false
                     if ($res.RebootRequired) {
                         $restartNeeded = $true
                         $thisRunInstalledWithReboot = $true
                         $oobKbInstalled = $true
+                    }
+                    else {
+                        # Even without explicit reboot bit, OOB LCU typically needs restart to activate.
+                        $oobKbInstalled = $true
+                        $restartNeeded = $true
+                        $thisRunInstalledWithReboot = $true
                     }
                     $oobStatus = 'PendingRestart'
                 }
@@ -2930,24 +3103,49 @@ if ($diskSkip) {
 else {
     try {
         $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
-        $null = & ([scriptblock]::Create($text)) -FrameworkOnly -NoExit -CheckOnly:$CheckOnly
+        # Pass Step 2 staged OOB LCU so Step 3 does not re-run wusa for KB5134786 over KB5143581.
+        $stagedWindowsKbs = @()
+        if ($oobRow -and ($oobKbInstalled -or $oobStatus -eq 'PendingRestart' -or $oobStatus -eq 'Active')) {
+            $stagedWindowsKbs += ('KB{0}' -f $oobRow.Kb)
+        }
+        $dnParams = @{
+            FrameworkOnly = $true
+            NoExit = $true
+            CheckOnly = [bool]$CheckOnly
+        }
+        if ($stagedWindowsKbs.Count -gt 0) {
+            $dnParams['InstalledWindowsKbs'] = $stagedWindowsKbs
+            Write-NrLog ("Passing InstalledWindowsKbs={0} to DotNetUpdate (PendingWindowsReboot={1})." -f ($stagedWindowsKbs -join ','), [bool]$restartNeeded)
+        }
+        if ($restartNeeded) { $dnParams['PendingWindowsReboot'] = $true }
+        $null = & ([scriptblock]::Create($text)) @dnParams
     }
     catch { Write-NrLog ("DotNetUpdate failed: {0}" -f $_.Exception.Message) 'ERROR'; $failed = $true }
     $dotnetCode = $global:DotNetUpdateResultCode
     if ($null -eq $dotnetCode) { $dotnetCode = 1 }
     if ($dotnetCode -eq 1) { $failed = $true }
+    if ($dotnetCode -eq 3) {
+        $restartNeeded = $true
+        Write-NrLog '.NET Framework update reports reboot required (result code 3).'
+    }
     if ($global:DotNetUpdateNeedsReview) { $dotnetNeedsReview = $true }
 }
 
 # Requirement c: Check if .NET actually installed something this run (bug fix #3)
 # Capture state immediately after to avoid OOB false positives
-if ($dotnetCode -eq 0 -and -not $CheckOnly) {
+if (($dotnetCode -eq 0 -or $dotnetCode -eq 3) -and -not $CheckOnly) {
     $dotnetPostRestartPending = Test-NrRestartPending
     # If restart is now pending but wasn't before .NET ran, .NET installed something
     if ($dotnetPostRestartPending -and -not $dotnetPreRestartPending) {
         $dotnetKbInstalled = $true
         $thisRunInstalledWithReboot = $true
+        $restartNeeded = $true
         Write-NrLog '.NET Framework update installed and requires restart.'
+    }
+    elseif ($dotnetCode -eq 3) {
+        $restartNeeded = $true
+        if (-not $oobKbInstalled) { $dotnetKbInstalled = $true; $thisRunInstalledWithReboot = $true }
+        Write-NrLog '.NET Framework reports reboot needed (caller-staged Also KB and/or PENDING_REBOOT).'
     }
     elseif ($dotnetPostRestartPending) {
         Write-NrLog '.NET Framework reports success; restart was already pending before .NET ran.'
@@ -2971,7 +3169,12 @@ if ($swCheck.StaleW3wp.Count -gt 0) {
     $restartNeeded = $true
     $systemWebSummary = "$systemWebSummary; stale w3wp needs recycle/reboot"
 }
-$dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix for this Windows version (see above)' } default { 'error (see above)' } }
+$dotnetText = switch ($dotnetCode) {
+    0 { 'installed' }
+    3 { 'installed (restart needed)' }
+    2 { 'missing, or no fix for this Windows version (see above)' }
+    default { 'error (see above)' }
+}
 
 # ---- ASP.NET keys (audit always with CheckOnly+IIS; rotation only after patches confirmed) ----
 if ($AuditAspKeys -or $RotateAspKeys) {
@@ -3123,7 +3326,7 @@ Write-Host ("{0}: {1}" -f $OobFixCve, $oobLine)
 
 # .NET update status
 $dotnetLine = if ($dotnetNeedsReview) { 'NEEDS_REVIEW (KB/WU vs System.Web.dll disagree or below floor)' }
-elseif ($dotnetCode -eq 0) { 'Installed' }
+elseif ($dotnetCode -eq 0 -or $dotnetCode -eq 3) { 'Installed' }
 elseif ($dotnetCode -eq 2) { 'No fix for this Windows' }
 else { 'Failed' }
 Write-Host ("CVE-2026-142748: {0}" -f $dotnetLine)
