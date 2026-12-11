@@ -856,7 +856,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.0'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.1'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -969,7 +969,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $g[0] | Should -Match 'shared key rotation'
     }
 
-    It 'v1.3.0 preflights and interim mitigate are present' {
+    It 'v1.3.1 preflights and interim mitigate are present' {
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'Test-NrEnterSingleInstance'
         $c | Should -Match 'Test-NrFreeDiskSpaceForCu'
@@ -981,6 +981,36 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Invoke-NrCompromisePreflight'
         $c | Should -Match 'Save-NrForensicArtifacts'
         $c | Should -Match 'Get-NrExposureTriage'
+    }
+}
+
+Describe 'PowerShell 5.1 WebClient ANSI safety' {
+    It 'Every .ps1 under NemesIIS is strictly 7-bit ASCII (no byte > 0x7F)' {
+        $root = $PSScriptRoot
+        $files = @(Get-ChildItem -LiteralPath $root -Filter '*.ps1' -File)
+        $files.Count | Should -BeGreaterThan 0
+        foreach ($f in $files) {
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            $bad = @()
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+                if ($bytes[$i] -gt 0x7F) { $bad += $i }
+            }
+            $bad.Count | Should -Be 0 -Because "$($f.Name) must contain only 7-bit ASCII so Windows-1252 WebClient.DownloadString cannot inject curly quotes"
+        }
+    }
+
+    It 'Repair-NemesIIS.ps1 and Check-NemesIIS.ps1 parse cleanly as UTF-8 and as Windows-1252' {
+        foreach ($name in @('Repair-NemesIIS.ps1', 'Check-NemesIIS.ps1')) {
+            $path = Join-Path $PSScriptRoot $name
+            $bytes = [IO.File]::ReadAllBytes($path)
+            foreach ($encName in @('utf-8', 'windows-1252')) {
+                $text = [Text.Encoding]::GetEncoding($encName).GetString($bytes)
+                $tokens = $null
+                $errs = $null
+                [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errs)
+                $errs.Count | Should -Be 0 -Because "$name must ParseInput with zero errors when decoded as $encName (ScreenConnect WebClient defaults to ANSI)"
+            }
+        }
     }
 }
 

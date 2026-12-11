@@ -1244,6 +1244,7 @@ def _download_body(tool: ScTool) -> str:
     ua = f"{ua_prefix}/{tool.ua_ver}"
     return (
         f"{_PS5}$ProgressPreference='SilentlyContinue'; {_TLS}; $wc=New-Object Net.WebClient; "
+        f"$wc.Encoding=[Text.Encoding]::UTF8; "
         f"$wc.Headers.Add('User-Agent','{ua}'); $wc.Headers.Add('Accept','application/vnd.github.raw'); "
         f"$script=$wc.DownloadString('{url}'); "
         "if ($script -match '(?i)<html|github.com/login|&redirect') { throw 'Download returned HTML, not a script.' }; "
