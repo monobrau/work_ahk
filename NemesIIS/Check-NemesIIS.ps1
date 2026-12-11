@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.1).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.2).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -308,6 +308,54 @@ function Test-InDeploymentWindow {
 
 function Get-Short { param([string]$Text, [int]$Len = 200) if ($Text -and $Text.Length -gt $Len) { $Text.Substring(0, $Len) + '...' } else { $Text } }
 
+function Test-IsMachineAccountName {
+    # AD computer accounts end with $ (routine DC machine-password rotations).
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    return ($Name -match '\$$')
+}
+
+function Test-IsBenignScheduledTask {
+    # Known-good Microsoft tasks when their executable matches the legitimate binary.
+    # Spoofed EdgeUpdate tasks that point elsewhere must remain findings.
+    param(
+        [string]$TaskName,
+        [string]$Run = ''
+    )
+    if (-not $TaskName) { return $false }
+    $name = [string]$TaskName
+    $run = [string]$Run
+
+    if ($name -match '(?i)(^|\\)CreateExplorerShellUnelevatedTask$') {
+        if ($run -match '(?i)(^|[\\/])Explorer\.EXE(\s|/|$)') { return $true }
+        return $false
+    }
+
+    if ($name -match '(?i)(^|\\)MicrosoftEdgeUpdateTaskMachine(Core|UA)') {
+        if ($run -match '(?i)\\Program Files( \(x86\))?\\Microsoft\\EdgeUpdate\\MicrosoftEdgeUpdate\.exe(\s|$)') {
+            return $true
+        }
+        return $false
+    }
+
+    # Exact Defender scheduled-scan task (also suppress Security 4698 noise by path alone).
+    if ($name -match '(?i)\\Microsoft\\Windows\\Windows Defender\\Windows Defender Scheduled Scan$') {
+        return $true
+    }
+    if ($name -match '(?i)^\\?Microsoft\\Windows\\Windows Defender\\Windows Defender Scheduled Scan$') {
+        return $true
+    }
+
+    return $false
+}
+
+function Test-IsBenignHiddenProgramDataPath {
+    # Standard Windows Group Policy History folder is hidden and recreates often.
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    return ($Path -match '(?i)\\Microsoft\\Group Policy\\History(\\+|$)')
+}
+
 function Get-UrlDecoded {
     param([string]$Text)
     if (-not $Text -or $Text -eq '-') { return $Text }
@@ -388,6 +436,10 @@ Invoke-Check 'New local accounts (svc_iis*) and new Administrators / Remote Desk
         if ($u.Name -like 'svc_iis*') {
             $c.Findings.Add("Account '$($u.Name)' exists (enabled: $($u.Enabled), password set: $($u.PasswordLastSet)).")
         } elseif ($u.PasswordLastSet -and $u.PasswordLastSet -ge $Since) {
+            if (Test-IsMachineAccountName -Name $u.Name) {
+                $c.Info.Add("Machine account '$($u.Name)' password set on $($u.PasswordLastSet) (routine AD computer password rotation; ignored).")
+                continue
+            }
             $c.Findings.Add("Account '$($u.Name)' had its password set on $($u.PasswordLastSet): a new account, or a password reset.")
         }
     }
@@ -398,6 +450,10 @@ Invoke-Check 'New local accounts (svc_iis*) and new Administrators / Remote Desk
     if (-not $r.Ok) { $c.Gaps.Add("Security log (account creation, 4720): $($r.Error)") }
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
+        if (Test-IsMachineAccountName -Name $d.TargetUserName) {
+            $c.Info.Add("$($e.TimeCreated): machine account '$($d.TargetUserName)' created/registered (ignored).")
+            continue
+        }
         $c.Findings.Add("$($e.TimeCreated): account '$($d.TargetUserName)' was created by $($d.SubjectDomainName)\$($d.SubjectUserName).")
     }
 
@@ -530,6 +586,11 @@ Invoke-Check 'Scheduled tasks and services created since the cutoff' {
             if ($execs.Count) { $run = $execs -join ' ; ' }
         } catch { }
         $msg = "Task $name  created $($i.CreationTime), modified $($i.LastWriteTime)  runs: $(Get-Short $run 250)"
+        if (Test-IsBenignScheduledTask -TaskName $name -Run $run) {
+            $c.Info.Add("Known-good Microsoft task (ignored): $msg")
+            $reported[$name] = 1
+            continue
+        }
         if ($i.CreationTime -ge $Since -or $name -notlike '\Microsoft\*') {
             $c.Findings.Add($msg); $reported[$name] = 1
         } else {
@@ -544,18 +605,26 @@ Invoke-Check 'Scheduled tasks and services created since the cutoff' {
     if (-not $r.Ok) { $c.Gaps.Add("Security log (task creation, 4698): $($r.Error)") }
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
-        if (-not $reported.ContainsKey($d.TaskName)) {
-            $c.Findings.Add("$($e.TimeCreated): task $($d.TaskName) was created by $($d.SubjectDomainName)\$($d.SubjectUserName) (task may since have been deleted).")
+        if ($reported.ContainsKey($d.TaskName)) { continue }
+        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run '') {
+            $c.Info.Add("$($e.TimeCreated): known-good task $($d.TaskName) registered (ignored).")
             $reported[$d.TaskName] = 1
+            continue
         }
+        $c.Findings.Add("$($e.TimeCreated): task $($d.TaskName) was created by $($d.SubjectDomainName)\$($d.SubjectUserName) (task may since have been deleted).")
+        $reported[$d.TaskName] = 1
     }
     $r = Get-Events -LogName 'Microsoft-Windows-TaskScheduler/Operational' -Id 106 -Start $Since
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
-        if (-not $reported.ContainsKey($d.TaskName)) {
-            $c.Findings.Add("$($e.TimeCreated): task $($d.TaskName) was registered by $($d.UserContext) (task may since have been deleted).")
+        if ($reported.ContainsKey($d.TaskName)) { continue }
+        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run '') {
+            $c.Info.Add("$($e.TimeCreated): known-good task $($d.TaskName) registered (ignored).")
             $reported[$d.TaskName] = 1
+            continue
         }
+        $c.Findings.Add("$($e.TimeCreated): task $($d.TaskName) was registered by $($d.UserContext) (task may since have been deleted).")
+        $reported[$d.TaskName] = 1
     }
 
     $r = Get-Events -LogName 'System' -Id 7045 -Start $Since
@@ -617,10 +686,15 @@ Invoke-Check 'o_* files and new executables in Windows\Temp or hidden ProgramDat
             if ($i -is [System.IO.DirectoryInfo]) {
                 if (($i.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                 if ($isHidden -and $i.CreationTime -ge $Since) {
-                    $c.Findings.Add("Hidden folder created: $($i.FullName)  on $($i.CreationTime)")
+                    if (Test-IsBenignHiddenProgramDataPath -Path $i.FullName) {
+                        $c.Info.Add("Hidden Group Policy folder (ignored): $($i.FullName)  on $($i.CreationTime)")
+                    } else {
+                        $c.Findings.Add("Hidden folder created: $($i.FullName)  on $($i.CreationTime)")
+                    }
                 }
                 $stack.Push([pscustomobject]@{ Path = $i.FullName; Hidden = ($cur.Hidden -or $isHidden) })
             } elseif (($cur.Hidden -or $isHidden) -and $ExecExt -contains $i.Extension -and (Test-IsNew $i)) {
+                if (Test-IsBenignHiddenProgramDataPath -Path $i.FullName) { continue }
                 $c.Findings.Add("New executable or script in a hidden ProgramData location: $($i.FullName)  created $($i.CreationTime)")
             }
         }
