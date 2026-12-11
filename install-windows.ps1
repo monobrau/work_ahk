@@ -37,12 +37,23 @@ function Find-PyLauncher {
     Find-First @("$env:LOCALAPPDATA\Programs\Python\Launcher\py.exe", "$env:windir\py.exe")
 }
 
+function Get-TrackingBranch {
+    # Installed copies always track main so a clone that still defaults to an old
+    # agent branch name does not keep updating from that branch after install.
+    $preferred = "main"
+    & git -C $Repo rev-parse --verify --quiet "origin/$preferred" | Out-Null
+    if ($LASTEXITCODE -eq 0) { return $preferred }
+    $current = (& git -C $Repo rev-parse --abbrev-ref HEAD).Trim()
+    if ($current -and $current -ne "HEAD") { return $current }
+    return $preferred
+}
+
 function Install-Runtime {
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { throw "Git is required so the update check knows which commit this is." }
     $sha = (& git -C $Repo rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "Install from a git checkout so the update check knows which commit this is." }
-    $branch = (& git -C $Repo rev-parse --abbrev-ref HEAD).Trim()
+    $branch = Get-TrackingBranch
     $origin = (& git -C $Repo remote get-url origin).Trim()
     $data = Join-Path $env:LOCALAPPDATA "WorkShortcuts"
     $dest = Join-Path $data "app"
@@ -67,13 +78,17 @@ function Install-Runtime {
     if ($LASTEXITCODE -ne 0) { throw "Could not unpack the app." }
     Remove-Item -Force $archive
     if (Test-Path $previous) { Remove-Item -Recurse -Force $previous }
-    # The folder cannot be replaced while Work Shortcuts or Keeper Fill is running from it,
-    # and a leftover checkout would keep the hotkeys. Stop both before the swap.
+    # The folder cannot be replaced while Work Shortcuts, Keeper Fill, or SC Tool
+    # Launcher is running from it, and a leftover checkout would keep the hotkeys.
+    $repoSc = Join-Path $Repo "ScToolLauncher\ScToolLauncher.ahk"
+    $destSc = Join-Path $dest "ScToolLauncher\ScToolLauncher.ahk"
     Stop-ShortcutHosts @(
         (Join-Path $Repo "main.ahk"),
         (Join-Path $Repo "keeper.ahk"),
+        $repoSc,
         (Join-Path $dest "main.ahk"),
         (Join-Path $dest "keeper.ahk"),
+        $destSc,
         "workshortcuts.keeper_win",
         "workshortcuts.keeper_setup",
         "gui\launch.py",
@@ -189,9 +204,17 @@ $shell = New-Object -ComObject WScript.Shell
 $App = Install-Runtime
 $repoMain = $MainAhk
 $repoKeeper = Join-Path $Repo "keeper.ahk"
+$repoSc = Join-Path $Repo "ScToolLauncher\ScToolLauncher.ahk"
 $MainAhk = Join-Path $App "main.ahk"
 $KeeperAhk = Join-Path $App "keeper.ahk"
+$ScAhk = Join-Path $App "ScToolLauncher\ScToolLauncher.ahk"
 $keeperIcon = Join-Path $App "linux\data\icons\keeper-fill.ico"
+
+function Shortcut-Mentions($link, $needle) {
+    if (-not $needle) { return $false }
+    $hay = ("{0}`n{1}" -f $link.TargetPath, $link.Arguments)
+    return $hay.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0
+}
 
 Step "Python packages (Keeper Fill and the hotstring editor)"
 & $py -3 -m pip install --user --upgrade -r (Join-Path $App "linux\requirements-windows.txt")
@@ -201,17 +224,24 @@ Step "Start at login"
 $startup = [Environment]::GetFolderPath("Startup")
 Save-AppShortcut (Join-Path $startup "Work Shortcuts.lnk") $MainAhk "" "Start Work Shortcuts" ""
 Save-AppShortcut (Join-Path $startup "Keeper Fill.lnk") $KeeperAhk "" "Start Keeper Fill" $keeperIcon
+$hadScStartup = $false
 Get-ChildItem $startup -Filter *.lnk | ForEach-Object {
     $link = $shell.CreateShortcut($_.FullName)
-    if ($link.Arguments -like "*$repoMain*") {
+    if (Shortcut-Mentions $link $repoMain) {
         Save-AppShortcut $_.FullName $MainAhk "" $link.Description ""
-    } elseif ($link.Arguments -like "*$repoKeeper*") {
+    } elseif (Shortcut-Mentions $link $repoKeeper) {
         $extra = ""
         if ($link.Arguments -like "*show*") { $extra = "show" }
         Save-AppShortcut $_.FullName $KeeperAhk $extra $link.Description $keeperIcon
+    } elseif ((Shortcut-Mentions $link $repoSc) -or ($_.BaseName -match 'SC Tool|ScToolLauncher')) {
+        $hadScStartup = $true
+        Save-AppShortcut $_.FullName $ScAhk "" $link.Description ""
     }
 }
-Write-Host "Startup shortcuts point at $App"
+if ($hadScStartup -or (Test-Path (Join-Path $startup "SC Tool Launcher.lnk"))) {
+    Save-AppShortcut (Join-Path $startup "SC Tool Launcher.lnk") $ScAhk "" "Start SC Tool Launcher" ""
+}
+Write-Host "Startup shortcuts point at $App (not the git checkout)"
 
 Step "Start menu"
 $programs = [Environment]::GetFolderPath("Programs")
@@ -221,8 +251,13 @@ Write-Host "Added Keeper Fill.lnk to the Start menu"
 Step "Starting Work Shortcuts and Keeper Fill"
 Start-Process $ahk -ArgumentList "/restart", "`"$MainAhk`"" -WorkingDirectory $App
 Start-Process $ahk -ArgumentList "/restart", "`"$KeeperAhk`"", "show" -WorkingDirectory $App
+if ($hadScStartup -or (Test-Path (Join-Path $startup "SC Tool Launcher.lnk"))) {
+    Start-Process $ahk -ArgumentList "/restart", "`"$ScAhk`"" -WorkingDirectory (Split-Path $ScAhk)
+}
 
 Step "Done"
+Write-Host "Apps now run from $App. Keep the git checkout for editing; do not start main.ahk or keeper.ahk from it."
 Write-Host "Keeper Fill Setup opens in a few seconds if Keeper is not signed in yet; follow its steps."
 Write-Host "Keeper Fill: Ctrl+Alt+Shift+K searches the vault."
 Write-Host "Hotstrings: tray icon > Edit Hotstrings..."
+Write-Host "To migrate another machine that still starts from the checkout: run install-windows.cmd again."

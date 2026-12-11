@@ -26,15 +26,16 @@ Every installer is safe to run again.
 1. If Git is missing, install it: `winget install -e --id Git.Git`. Then clone the repo, for example into `Documents\GitHub`.
 2. Double-click **`install-windows.cmd`** in the repo. It:
    - installs AutoHotkey v2 and Python 3 with winget if they are missing,
+   - copies the app to `%LOCALAPPDATA%\WorkShortcuts\app` (outside the git checkout) and keeps `config.ini` beside that folder,
    - installs the Python packages (Keeper Fill and the hotstring editor),
-   - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`,
-   - adds **Work Shortcuts** and **Keeper Fill** to your Startup folder so each starts at login,
+   - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini` if needed,
+   - adds **Work Shortcuts** and **Keeper Fill** to your Startup folder so each starts at login from the installed copy (and remaps any old Startup shortcuts that still pointed at the checkout, including SC Tool Launcher),
    - adds **Keeper Fill** to the Start menu, and
    - starts both. They are separate apps and share `config.ini`.
 3. A few seconds later the **Keeper Fill Setup** window opens. Follow [Sign in to Keeper](#sign-in-to-keeper-all-systems) below.
 4. [Check that it works](#check-that-it-works).
 
-To install by hand instead: copy `config.ini.example` to `config.ini` and fill it in (it is gitignored; never commit it), run `main.ahk` and `keeper.ahk`, put a shortcut to each in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, and run `pip install -r linux\requirements-windows.txt`.
+**If this PC still starts from the git checkout** (for example `C:\Git\work_ahk`) and Keeper Fill update fails with "Local changes are in the way", run `install-windows.cmd` again. That migrates Startup shortcuts to the installed copy without wiping `%LOCALAPPDATA%\WorkShortcuts\config.ini`. Do not put checkout paths in Startup by hand.
 
 ### Fedora (KDE Plasma, Wayland)
 
@@ -171,7 +172,7 @@ When this copy can see GitHub, Keeper Fill checks for new commits a minute after
 
 - **Check for updates:** ticked by default and remembered. Untick it to stop the periodic checks.
 - **Check for updates now:** checks immediately and always answers.
-- **Update now (N new):** shown only when an update is waiting. After you confirm, it downloads that commit as a tarball and replaces the installed copy. Settings stay in `~/.config/workshortcuts` or `%LOCALAPPDATA%\WorkShortcuts`. On Omarchy, if `git` is not installed and `gh` is, the tarball is downloaded with the GitHub CLI. Windows waits until Keeper Fill and Work Shortcuts have exited, then swaps the folder; Windows locks a folder that a program still has open. An update is refused when this copy has commits the remote lacks. A checkout you are editing, rather than the installed copy, still fast-forwards with `git pull --ff-only` and is refused while tracked files have local changes.
+- **Update now (N new):** shown only when an update is waiting. After you confirm, it downloads that commit as a tarball and replaces the installed copy (tracking `main`). Settings stay in `~/.config/workshortcuts` or `%LOCALAPPDATA%\WorkShortcuts`. The private git cache force-fetches so a rewritten remote history does not break "Check for updates". On Omarchy, if `git` is not installed and `gh` is, the tarball is downloaded with the GitHub CLI. Windows waits until Keeper Fill and Work Shortcuts have exited, then swaps the folder; Windows locks a folder that a program still has open. An update is refused when this copy has commits the remote lacks. A checkout you are editing, rather than the installed copy, still fast-forwards with `git pull --ff-only` and is refused while tracked files have local changes — run the installer so the apps use the installed copy instead.
 
 After the update, Linux restarts Keeper Fill and Work Shortcuts when those services are installed; without them, restart each app yourself. Windows restarts both. A folder that is neither an install nor a git checkout gets none of these menu items.
 
@@ -234,6 +235,8 @@ linux/                   Python daemon, Keeper Fill, settings page, Linux instal
 ## Troubleshooting
 
 - **"Configuration file not found":** the installed app reads `~/.config/workshortcuts/config.ini` on Linux and `%LOCALAPPDATA%\WorkShortcuts\config.ini` on Windows. A checkout reads `config.ini` next to `main.ahk`. Copy `config.ini.example` there and fill it in. An update does not replace that file.
+- **"Local changes are in the way" on Keeper Fill update:** the running app is still the git checkout. On Windows, run `install-windows.cmd` from the repo so Startup points at `%LOCALAPPDATA%\WorkShortcuts\app`. On Linux, re-run `./linux/bin/install-fedora.sh` or `./linux/bin/install-omarchy.sh`. Edits in the checkout no longer block updates once the apps run from the installed copy.
+- **Linux update check stuck after a force-push / rewritten history:** delete `~/.cache/workshortcuts/source.git` if an older build left it wedged, then use **Check for updates** again. Current builds force-fetch that cache automatically.
 - **Folder paths do not open:** check the paths in `config.ini`. The script falls back to OneDrive, Documents, and profile folders.
 - **Shortcuts do not expand:** confirm Work Shortcuts is running (Windows: the tray icon; Linux: `systemctl --user status workshortcuts.service`), and try Notepad first, since some apps block hotstrings. Saved hotstring edits load on their own; after editing `.ahk` files, reload from the tray menu.
 - **Linux: nothing happens at all:** you probably have not logged out and back in since the install, so the `input` group is not active. Run `./linux/bin/smoke-test-env.sh` to check keyboard and `/dev/uinput` access.

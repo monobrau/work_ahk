@@ -21,7 +21,11 @@ try:
 except ImportError:  # PySide6 is optional
     keeperqt = None
 
-_IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+_IDENTITY = [
+    "-c", "user.name=Test",
+    "-c", "user.email=test@example.com",
+    "-c", "commit.gpgsign=false",
+]
 
 
 def _git(folder, *args):
@@ -658,3 +662,171 @@ def test_a_folder_with_no_checkout_and_no_config_uses_the_saved_settings(tmp_pat
     (checkout / ".git").mkdir()
     monkeypatch.setattr(app_paths, "REPO_ROOT", checkout)
     assert app_paths.config_path() == checkout / "config.ini"
+
+
+def test_installed_mirror_survives_rewritten_remote_history():
+    """A force-pushed upstream must not wedge the private bare cache on non-fast-forward."""
+    origin, mine, other = _repos()
+    installed = Path(tempfile.mkdtemp()) / "workshortcuts"
+    installed.mkdir()
+    (installed / "linux" / "workshortcuts").mkdir(parents=True)
+    (installed / "linux" / "workshortcuts" / "marker.py").write_text("old\n", encoding="utf-8")
+    record = Path(tempfile.mkdtemp()) / "install.json"
+    sha = subprocess.run(
+        ["git", "-C", str(mine), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    record.write_text(
+        json.dumps({"sha": sha, "branch": "main", "origin": str(origin)}),
+        encoding="utf-8",
+    )
+    cache = Path(tempfile.mkdtemp())
+    patches = (
+        mock.patch.object(updatecheck, "REPO_ROOT", installed),
+        mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+        mock.patch.object(app_paths, "cache_dir", lambda: cache),
+    )
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert updatecheck.check().behind == 0
+        assert (cache / "source.git").exists()
+
+    # Advance the cache to a tip we will later rewrite away.
+    _commit(other, "side.txt", message="Side tip that will be rewritten away")
+    _git(other, "push")
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert updatecheck.check().behind == 1
+        # Leave the install on the old sha; only the mirror should move.
+        assert json.loads(record.read_text(encoding="utf-8"))["sha"] == sha
+
+    # Reset off that tip and force-push a divergent commit so a plain
+    # `fetch branch:refs/heads/branch` against the cached mirror rejects.
+    _git(other, "reset", "--hard", "HEAD~1")
+    package = other / "linux" / "workshortcuts"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "marker.py").write_text("new\n", encoding="utf-8")
+    _git(other, "add", "linux")
+    _git(other, "commit", "-m", "Ship after rewrite")
+    _git(other, "push", "--force", "origin", "main")
+    after_tip = subprocess.run(
+        ["git", "-C", str(other), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert after_tip != sha
+    plain = subprocess.run(
+        ["git", "-C", str(cache / "source.git"), "fetch", "origin", "main:refs/heads/main"],
+        capture_output=True,
+        text=True,
+    )
+    assert plain.returncode != 0
+    assert "non-fast-forward" in (plain.stderr + plain.stdout)
+
+    with patches[0], patches[1], patches[2], patches[3]:
+        status = updatecheck.check()
+        assert status.behind >= 1
+        assert status.head == after_tip
+        changed = updatecheck.apply()
+        assert any(name.endswith("marker.py") for name in changed)
+    assert (installed / "linux" / "workshortcuts" / "marker.py").read_text(encoding="utf-8") == "new\n"
+    assert json.loads(record.read_text(encoding="utf-8"))["sha"] == after_tip
+
+
+def test_installed_copy_ignores_dirty_files_in_a_separate_git_checkout():
+    origin, mine, other = _repos()
+    installed = Path(tempfile.mkdtemp()) / "workshortcuts"
+    installed.mkdir()
+    (installed / "linux" / "workshortcuts").mkdir(parents=True)
+    (installed / "linux" / "workshortcuts" / "ok.py").write_text("ok\n", encoding="utf-8")
+    record = Path(tempfile.mkdtemp()) / "install.json"
+    sha = subprocess.run(
+        ["git", "-C", str(mine), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    record.write_text(
+        json.dumps({"sha": sha, "branch": "main", "origin": str(origin)}),
+        encoding="utf-8",
+    )
+    (mine / "ScToolLauncher").mkdir(exist_ok=True)
+    (mine / "ScToolLauncher" / "README.md").write_text("local edit\n", encoding="utf-8")
+    (mine / "ScToolLauncher" / "ScToolLauncher.ahk").write_text("; dirty\n", encoding="utf-8")
+    package = other / "linux" / "workshortcuts"
+    package.mkdir(parents=True)
+    (package / "ok.py").write_text("newer\n", encoding="utf-8")
+    _git(other, "add", "linux")
+    _git(other, "commit", "-m", "Update installed tree")
+    _git(other, "push")
+    cache = Path(tempfile.mkdtemp())
+    with (
+        mock.patch.object(updatecheck, "REPO_ROOT", installed),
+        mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+        mock.patch.object(app_paths, "cache_dir", lambda: cache),
+    ):
+        changed = updatecheck.apply()
+        assert any(name.endswith("ok.py") for name in changed)
+    assert (installed / "linux" / "workshortcuts" / "ok.py").read_text(encoding="utf-8") == "newer\n"
+    assert (mine / "ScToolLauncher" / "README.md").read_text(encoding="utf-8") == "local edit\n"
+
+
+def test_checkout_update_error_points_at_the_installer_when_an_install_exists(tmp_path, monkeypatch):
+    origin, mine, other = _repos()
+    _commit(other, "second.txt")
+    _git(other, "push")
+    (mine / "first.txt").write_text("edited", encoding="utf-8")
+    install_root = tmp_path / "app"
+    install_root.mkdir()
+    record = tmp_path / "install.json"
+    record.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(app_paths, "install_root", lambda: install_root)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    with mock.patch.object(updatecheck, "REPO_ROOT", mine):
+        updatecheck.check()
+        with pytest.raises(updatecheck.UpdateError, match=r"install-windows|install-fedora|installed copy"):
+            updatecheck.apply()
+
+
+def test_preferred_branch_is_main_when_recording_an_install():
+    assert updatecheck.preferred_tracking_branch("main") == "main"
+    assert updatecheck.preferred_tracking_branch("claude/add-to-repo-01HjYoWhkF66cZks28kfxP3g") == "main"
+    assert updatecheck.preferred_tracking_branch("feature/experiment") == "main"
+
+
+def test_installed_copy_follows_main_when_record_still_names_an_old_default_branch():
+    origin, mine, other = _repos()
+    installed = Path(tempfile.mkdtemp()) / "workshortcuts"
+    installed.mkdir()
+    (installed / "linux" / "workshortcuts").mkdir(parents=True)
+    (installed / "linux" / "workshortcuts" / "marker.py").write_text("old\n", encoding="utf-8")
+    record = Path(tempfile.mkdtemp()) / "install.json"
+    sha = subprocess.run(
+        ["git", "-C", str(mine), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    # Simulate an install that recorded GitHub's stale default agent branch name.
+    record.write_text(
+        json.dumps({
+            "sha": sha,
+            "branch": "claude/add-to-repo-01HjYoWhkF66cZks28kfxP3g",
+            "origin": str(origin),
+        }),
+        encoding="utf-8",
+    )
+    package = other / "linux" / "workshortcuts"
+    package.mkdir(parents=True)
+    (package / "marker.py").write_text("from-main\n", encoding="utf-8")
+    _git(other, "add", "linux")
+    _git(other, "commit", "-m", "Landed on main")
+    _git(other, "push")
+    tip = subprocess.run(
+        ["git", "-C", str(other), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    cache = Path(tempfile.mkdtemp())
+    with (
+        mock.patch.object(updatecheck, "REPO_ROOT", installed),
+        mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+        mock.patch.object(app_paths, "cache_dir", lambda: cache),
+    ):
+        status = updatecheck.check()
+        assert status.behind == 1 and status.head == tip
+        updatecheck.apply()
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    assert saved["branch"] == "main"
+    assert saved["sha"] == tip
+    assert (installed / "linux" / "workshortcuts" / "marker.py").read_text(encoding="utf-8") == "from-main\n"

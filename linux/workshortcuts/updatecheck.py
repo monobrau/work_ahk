@@ -39,6 +39,9 @@ PINNED_ORIGINS = (
     "git@github.com:monobrau/work_ahk.git",
     "ssh://git@github.com/monobrau/work_ahk.git",
 )
+# Installed copies track this branch. GitHub's default may still name an old agent
+# branch; installers and the updater prefer main so machines stay on active work.
+PREFERRED_BRANCH = "main"
 
 
 class UpdateError(Exception):
@@ -423,8 +426,43 @@ def _write_install_record(record: dict[str, str]) -> None:
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
+def preferred_tracking_branch(current: str | None = None) -> str:
+    """Branch installed copies track. Always main so agent default-branch names do not stick."""
+    _ = current  # callers may pass the checkout branch; installed copies ignore it
+    return PREFERRED_BRANCH
+
+
+def _tracking_branch(record: dict[str, str]) -> str:
+    """Branch to fetch for this install. Installed copies always follow main."""
+    _ = record
+    return PREFERRED_BRANCH
+
+
+def _clone_bare(origin: str, mirror: Path) -> None:
+    try:
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GCM_INTERACTIVE"] = "never"
+        subprocess.run(
+            ["git", "clone", "--bare", origin, str(mirror)],
+            capture_output=True,
+            text=True,
+            timeout=_FETCH_TIMEOUT_S,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            check=True,
+            creationflags=_NO_WINDOW,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise UpdateError("Could not download the repository.") from exc
+
+
 def _mirror(origin: str, branch: str) -> Path:
-    """A bare clone used only to fetch and archive. The installed copy has no .git of its own."""
+    """A bare clone used only to fetch and archive. The installed copy has no .git of its own.
+
+    Fetches with a forced refspec so a rewritten upstream history does not wedge the cache
+    on ``! [rejected] ... (non-fast-forward)``. If that still fails, the mirror is recreated.
+    """
     cache = app_paths.cache_dir()
     cache.mkdir(parents=True, exist_ok=True)
     mirror = cache / "source.git"
@@ -432,30 +470,23 @@ def _mirror(origin: str, branch: str) -> Path:
     if mirror.exists() and url_file.is_file() and url_file.read_text(encoding="utf-8").strip() != origin:
         shutil.rmtree(mirror)
     if not mirror.exists():
-        try:
-            env = os.environ.copy()
-            env["GIT_TERMINAL_PROMPT"] = "0"
-            env["GCM_INTERACTIVE"] = "never"
-            subprocess.run(
-                ["git", "clone", "--bare", origin, str(mirror)],
-                capture_output=True,
-                text=True,
-                timeout=_FETCH_TIMEOUT_S,
-                stdin=subprocess.DEVNULL,
-                env=env,
-                check=True,
-                creationflags=_NO_WINDOW,
-            )
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            raise UpdateError("Could not download the repository.") from exc
+        _clone_bare(origin, mirror)
         url_file.write_text(origin + "\n", encoding="utf-8")
-    _git_at(mirror, "fetch", "origin", f"{branch}:refs/heads/{branch}", timeout=_FETCH_TIMEOUT_S)
+    refspec = f"+{branch}:refs/heads/{branch}"
+    try:
+        _git_at(mirror, "fetch", "origin", refspec, timeout=_FETCH_TIMEOUT_S)
+    except UpdateError:
+        shutil.rmtree(mirror, ignore_errors=True)
+        _clone_bare(origin, mirror)
+        url_file.write_text(origin + "\n", encoding="utf-8")
+        _git_at(mirror, "fetch", "origin", refspec, timeout=_FETCH_TIMEOUT_S)
     return mirror
 
 
 def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path]:
-    mirror = _mirror(record["origin"], record["branch"])
-    tip = str(_git_at(mirror, "rev-parse", f"refs/heads/{record['branch']}"))
+    branch = _tracking_branch(record)
+    mirror = _mirror(record["origin"], branch)
+    tip = str(_git_at(mirror, "rev-parse", f"refs/heads/{branch}"))
     if tip == record["sha"]:
         return UpdateStatus(0, 0, tip, ()), mirror
     known = subprocess.run(
@@ -481,14 +512,15 @@ def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
     if names is None:
         raise UpdateError("This install's origin is not a GitHub repository.")
     owner, repo = names
-    commit = _gh_json(_api(owner, repo, "commits", record["branch"]))
+    branch = _tracking_branch(record)
+    commit = _gh_json(_api(owner, repo, "commits", branch))
     if not isinstance(commit, dict) or not commit.get("sha"):
         raise UpdateError("GitHub CLI did not return the upstream commit")
     tip = str(commit["sha"])
     if tip == record["sha"]:
         return UpdateStatus(0, 0, tip, ())
     compared = _gh_json(
-        f"{_api(owner, repo, 'compare')}/{record['sha']}...{urllib.parse.quote(record['branch'], safe='')}"
+        f"{_api(owner, repo, 'compare')}/{record['sha']}...{urllib.parse.quote(branch, safe='')}"
     )
     if not isinstance(compared, dict):
         raise UpdateError("GitHub CLI did not return the comparison")
@@ -586,10 +618,14 @@ def _require_install_origin(record: dict[str, str]) -> None:
 def _release_check() -> UpdateStatus:
     record = _read_install_record()
     _require_install_origin(record)
+    branch = _tracking_branch(record)
     if shutil.which("git"):
         status, _mirror_path = _git_release_status(record)
-        return status
-    return _gh_release_status(record)
+    else:
+        status = _gh_release_status(record)
+    if record.get("branch") != branch:
+        _write_install_record({**record, "branch": branch})
+    return status
 
 
 def _pending_path() -> Path:
@@ -618,7 +654,12 @@ def _complete_pending_swap() -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     swap_release(Path(data["current"]), Path(data["staging"]))
     record = _read_install_record()
-    _write_install_record({**record, "sha": str(data["sha"]), "previous": record["sha"]})
+    _write_install_record({
+        **record,
+        "sha": str(data["sha"]),
+        "previous": record["sha"],
+        "branch": _tracking_branch(record),
+    })
     path.unlink(missing_ok=True)
 
 
@@ -639,6 +680,7 @@ def _discard_pending() -> None:
 def _release_apply() -> list[str]:
     record = _read_install_record()
     _require_install_origin(record)
+    branch = _tracking_branch(record)
     mirror: Path | None = None
     if shutil.which("git"):
         status, mirror = _git_release_status(record)
@@ -647,6 +689,8 @@ def _release_apply() -> list[str]:
     if status.ahead:
         raise UpdateError("Could not update: this copy has commits the remote lacks.")
     if not status.behind:
+        if record.get("branch") != branch:
+            _write_install_record({**record, "branch": branch})
         return []
     _discard_pending()
     staging = REPO_ROOT.with_name(REPO_ROOT.name + ".next")
@@ -659,13 +703,16 @@ def _release_apply() -> list[str]:
         if _defer_swap():
             changed = _changed_names(_file_map(REPO_ROOT), _file_map(staging))
             _write_pending(staging, status.head)
+            # Branch is corrected when the pending swap finishes.
+            if record.get("branch") != branch:
+                _write_install_record({**record, "branch": branch})
             return changed
         changed = swap_release(REPO_ROOT, staging)
     except Exception:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         raise
-    _write_install_record({**record, "sha": status.head, "previous": record["sha"]})
+    _write_install_record({**record, "sha": status.head, "previous": record["sha"], "branch": branch})
     return changed
 
 
@@ -771,6 +818,26 @@ def rollback() -> None:
     _git("reset", "--hard", ref)
 
 
+def _checkout_blocked_by_local_changes(dirty: list[str]) -> UpdateError:
+    shown = ", ".join(dirty[:3]) + (f" and {len(dirty) - 3} more" if len(dirty) > 3 else "")
+    base = f"Local changes are in the way ({shown}). Commit or stash them, then update."
+    try:
+        has_install = app_paths.install_record_path().is_file() and app_paths.install_root().is_dir()
+    except OSError:
+        has_install = False
+    if has_install and not _running_as_install():
+        if sys.platform == "win32":
+            how = "Run install-windows.cmd from the repo so Startup shortcuts use the installed copy, then update from there."
+        else:
+            how = "Run the Linux installer (install-fedora.sh or install-omarchy.sh) so the app uses the installed copy, then update from there."
+        return UpdateError(f"{base} You are running from a git checkout; the installed copy is outside it. {how}")
+    if sys.platform == "win32":
+        how = "Or run install-windows.cmd so Keeper Fill runs from an installed copy outside this checkout."
+    else:
+        how = "Or run install-fedora.sh / install-omarchy.sh so the app runs from an installed copy outside this checkout."
+    return UpdateError(f"{base} {how}")
+
+
 def apply() -> list[str]:
     """Install the newest version. Returns the files that changed. Raises UpdateError."""
     if _running_as_install():
@@ -784,8 +851,7 @@ def apply() -> list[str]:
         raise UpdateError(f"Git hooks are installed ({shown}). Remove them, then update.")
     dirty = [line[3:] for line in _git("status", "--porcelain", "--untracked-files=no").splitlines()]
     if dirty:
-        shown = ", ".join(dirty[:3]) + (f" and {len(dirty) - 3} more" if len(dirty) > 3 else "")
-        raise UpdateError(f"Local changes are in the way ({shown}). Commit or stash them, then update.")
+        raise _checkout_blocked_by_local_changes(dirty)
     before = _git("rev-parse", "HEAD")
     try:
         _rollback_path().write_text(before + "\n", encoding="utf-8")

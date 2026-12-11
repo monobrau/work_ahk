@@ -12,7 +12,16 @@ if ! git -C "$SOURCE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 
 sha="$(git -C "$SOURCE" rev-parse HEAD)"
-branch="$(git -C "$SOURCE" rev-parse --abbrev-ref HEAD)"
+# Installed copies track main so a clone whose default is still an old agent branch
+# does not keep updating from that branch after install.
+if git -C "$SOURCE" rev-parse --verify --quiet origin/main >/dev/null; then
+  branch=main
+else
+  branch="$(git -C "$SOURCE" rev-parse --abbrev-ref HEAD)"
+  if [[ "$branch" == "HEAD" || -z "$branch" ]]; then
+    branch=main
+  fi
+fi
 origin="$(git -C "$SOURCE" remote get-url origin)"
 mkdir -p "$CONFIG_DIR"
 
