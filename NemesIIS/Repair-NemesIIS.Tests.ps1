@@ -589,3 +589,66 @@ Describe 'Non-interactive execution' {
         $checkContent | Should -Not -Match 'WScript\..*Popup'
     }
 }
+
+Describe 'Logging functionality' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
+    }
+    
+    It 'Repair log path follows the naming convention' {
+        $script:RepairContent | Should -Match 'NemesIIS-Repair-\{0\}-\{1:yyyyMMdd-HHmmss\}\.log'
+    }
+    
+    It 'Check log path follows the naming convention' {
+        $script:CheckContent | Should -Match 'NemesIIS-Check-\{0\}-\{1:yyyyMMdd-HHmmss\}\.log'
+    }
+    
+    It 'Repair log folder is C:\ProgramData\NemesIIS-Repair\Logs' {
+        $script:RepairContent | Should -Match "Join-Path\s+\`$env:ProgramData\s+'NemesIIS-Repair\\Logs'"
+    }
+    
+    It 'Check log folder matches Repair location' {
+        $script:CheckContent | Should -Match "Join-Path\s+\`$env:ProgramData\s+'NemesIIS-Repair\\Logs'"
+    }
+    
+    It 'Repair prints log path early (after initialization)' {
+        $script:RepairContent | Should -Match 'Full log:'
+    }
+    
+    It 'Repair prints log path in final SUMMARY' {
+        # The summary section prints the log path
+        $script:RepairContent | Should -Match 'if.*\$logPath.*\{[^}]*Write-Host.*"Full log:'
+    }
+    
+    It 'Logs are retained (last 30 kept)' {
+        $script:RepairContent | Should -Match 'Select-Object -Skip 30'
+        $script:CheckContent | Should -Match 'Select-Object -Skip 30'
+    }
+    
+    It 'Log writes use StreamWriter with AutoFlush' {
+        $script:RepairContent | Should -Match 'System\.IO\.StreamWriter'
+        $script:RepairContent | Should -Match 'AutoFlush\s*=\s*\$true'
+    }
+    
+    It 'Log ACLs are locked to Administrators and SYSTEM' {
+        $script:RepairContent | Should -Match "BUILTIN\\Administrators.*FullControl"
+        $script:RepairContent | Should -Match "NT AUTHORITY\\SYSTEM.*FullControl"
+        $script:RepairContent | Should -Match 'SetAccessRuleProtection'
+    }
+    
+    It 'Verbose messages exist and are marked' {
+        # Check for -Verbose flag usage in Write-NrLog calls
+        $script:RepairContent | Should -Match 'Write-NrLog.*-Verbose'
+    }
+    
+    It 'Log writes wrapped in try-catch (never break the run)' {
+        # Verify log writes are protected from exceptions
+        $script:RepairContent | Should -Match 'try\s*\{[^}]*\$script:NrLogWriter'
+        $script:RepairContent | Should -Match 'catch\s*\{\s*\}\s*#.*Never break'
+    }
+    
+    It 'Check-NemesIIS skips logging when CalledFromRepair' {
+        $script:CheckContent | Should -Match 'if.*\$CalledFromRepair.*return \$null'
+    }
+}

@@ -82,12 +82,85 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.1.4'
+$ScriptVersion = '1.1.5'
+$script:NrLogFile = $null
+$script:NrLogWriter = $null
 
 function Write-NrLog {
-    param([string]$Message, [string]$Level = 'INFO')
+    param(
+        [string]$Message, 
+        [string]$Level = 'INFO',
+        [switch]$Console,
+        [switch]$Verbose
+    )
     $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    Write-Host "[$ts][$Level] $Message"
+    $line = "[$ts][$Level] $Message"
+    
+    # Write to log file if available
+    if ($script:NrLogWriter) {
+        try {
+            $script:NrLogWriter.WriteLine($line)
+            $script:NrLogWriter.Flush()
+        }
+        catch { }  # Never break the run on log write failure
+    }
+    
+    # Write to console: always for errors/warnings and non-verbose messages, optionally for verbose
+    $shouldWriteConsole = $Level -in 'ERROR', 'WARN' -or -not $Verbose -or $Console
+    if ($shouldWriteConsole) {
+        Write-Host $line
+    }
+}
+
+function Initialize-NrLog {
+    param([string]$LogFolder)
+    try {
+        if (-not (Test-Path -LiteralPath $LogFolder)) {
+            New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null
+            # Lock to Administrators and SYSTEM only
+            $acl = Get-Acl -LiteralPath $LogFolder
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+            $adminRule = New-Object Security.AccessControl.FileSystemAccessRule('BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $systemRule = New-Object Security.AccessControl.FileSystemAccessRule('NT AUTHORITY\SYSTEM', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $acl.AddAccessRule($adminRule)
+            $acl.AddAccessRule($systemRule)
+            Set-Acl -LiteralPath $LogFolder -AclObject $acl
+        }
+        
+        # Create log file
+        $logName = "NemesIIS-Repair-{0}-{1:yyyyMMdd-HHmmss}.log" -f $env:COMPUTERNAME, (Get-Date)
+        $script:NrLogFile = Join-Path $LogFolder $logName
+        $script:NrLogWriter = New-Object System.IO.StreamWriter($script:NrLogFile, $true, [System.Text.Encoding]::UTF8)
+        $script:NrLogWriter.AutoFlush = $true
+        
+        # Clean old logs (keep last 30)
+        $old = @(Get-ChildItem -LiteralPath $LogFolder -Filter 'NemesIIS-Repair-*.log' -File -ErrorAction SilentlyContinue | 
+            Sort-Object LastWriteTime -Descending | 
+            Select-Object -Skip 30)
+        foreach ($f in $old) {
+            try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        
+        return $script:NrLogFile
+    }
+    catch {
+        $script:NrLogFile = $null
+        $script:NrLogWriter = $null
+        return $null
+    }
+}
+
+function Close-NrLog {
+    if ($script:NrLogWriter) {
+        try {
+            $script:NrLogWriter.Flush()
+            $script:NrLogWriter.Close()
+            $script:NrLogWriter.Dispose()
+        }
+        catch { }
+        $script:NrLogWriter = $null
+    }
 }
 
 function Test-NrShouldExitProcess {
@@ -688,11 +761,11 @@ function Install-NrWuUpdates {
         try { if (-not $u.EulaAccepted) { $u.AcceptEula() } } catch { }
         [void]$coll.Add($u)
     }
-    Write-NrLog ("Windows Update: downloading {0} update(s)..." -f $coll.Count)
+    Write-NrLog ("Windows Update: downloading {0} update(s)..." -f $coll.Count) -Verbose
     $downloader = $Session.CreateUpdateDownloader()
     $downloader.Updates = $coll
     $dl = $downloader.Download()
-    Write-NrLog ("Windows Update: download ResultCode={0} (2=Succeeded 3=SucceededWithErrors 4=Failed)" -f $dl.ResultCode)
+    Write-NrLog ("Windows Update: download ResultCode={0} (2=Succeeded 3=SucceededWithErrors 4=Failed)" -f $dl.ResultCode) -Verbose
     $ready = New-Object -ComObject Microsoft.Update.UpdateColl
     foreach ($u in $coll) {
         if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-NrLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
@@ -783,7 +856,7 @@ function Get-NrCatalogUrls {
 
     $urls = @{}
     foreach ($it in $items) {
-        Write-NrLog ("Catalog: {0}" -f $it.Title)
+        Write-NrLog ("Catalog: {0}" -f $it.Title) -Verbose
         $body = @{ updateIDs = ('[{{"size":0,"languages":"","uidInfo":"{0}","updateID":"{0}"}}]' -f $it.Id) }
         $dialog = $null
         for ($try = 1; $try -le 3 -and -not $dialog; $try++) {
@@ -823,7 +896,7 @@ function Install-NrCatalogFix {
     $urls = Get-NrCatalogUrls -Kb $Kb -Os $Os
     if ($urls.Count -eq 0) {
         Write-NrLog ("Catalog: no {0} .msu found for KB{1} on {2} (build {3})." -f $Os.Arch, $Kb, $Os.Caption, $Os.Build) 'ERROR'
-        foreach ($n in @($script:NrCatalogNotes)) { Write-NrLog ("Catalog: {0}" -f $n) 'WARN' }
+        foreach ($n in @($script:NrCatalogNotes)) { Write-NrLog ("Catalog: {0}" -f $n) 'WARN' -Verbose }
         if ($FallbackUrl -and $Os.Arch -eq 'x64') {
             Write-NrLog 'Trying Microsoft''s direct download link for this update instead.' 'WARN'
             $urls = @{ (($FallbackUrl -split '/')[-1]) = $FallbackUrl }
@@ -843,7 +916,7 @@ function Install-NrCatalogFix {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         foreach ($name in $urls.Keys) {
-            Write-NrLog ("Catalog: downloading {0}" -f $urls[$name])
+            Write-NrLog ("Catalog: downloading {0}" -f $urls[$name]) -Verbose
             $wc = New-Object Net.WebClient
             $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
             $wc.DownloadFile($urls[$name], (Join-Path $dir $name))
@@ -937,7 +1010,7 @@ function Save-NrEvidence {
     }
     foreach ($name in $items.Keys) {
         try { & $items[$name] (Join-Path $folder $name) }
-        catch { Write-NrLog ("Evidence: could not save {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
+        catch { Write-NrLog ("Evidence: could not save {0}: {1}" -f $name, $_.Exception.Message) 'WARN' -Verbose }
     }
     Write-NrLog 'Evidence: running compromise check...'
     try {
@@ -952,6 +1025,15 @@ function Save-NrEvidence {
 # --------------------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------------------
+# Initialize logging
+$logFolder = Join-Path $env:ProgramData 'NemesIIS-Repair\Logs'
+$logPath = Initialize-NrLog -LogFolder $logFolder
+if ($logPath) {
+    Write-Host "Full log: $logPath"
+} else {
+    Write-Host "Warning: Could not create log file. Continuing without file logging."
+}
+
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
 Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
@@ -1232,7 +1314,12 @@ $statusText = switch ($finalCode) {
     3 { 'patched, restart needed' }
 }
 Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
+if ($logPath) {
+    Write-Host "Full log: $logPath"
+}
 Write-Host '================================================================================'
 Write-Host ''
+
+Close-NrLog
 Complete-NemesIISRepair $finalCode
 return

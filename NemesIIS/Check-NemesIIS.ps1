@@ -76,8 +76,76 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
+$script:CheckLogFile = $null
+$script:CheckLogWriter = $null
+
+function Write-CheckLog {
+    param([string]$Message)
+    if ($script:CheckLogWriter) {
+        try {
+            $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+            $script:CheckLogWriter.WriteLine("[$ts][INFO] $Message")
+            $script:CheckLogWriter.Flush()
+        }
+        catch { }
+    }
+}
+
+function Initialize-CheckLog {
+    param([string]$LogFolder)
+    if ($CalledFromRepair) { return $null }  # Repair script handles logging
+    
+    try {
+        if (-not (Test-Path -LiteralPath $LogFolder)) {
+            New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null
+            # Lock to Administrators and SYSTEM only
+            $acl = Get-Acl -LiteralPath $LogFolder
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+            $adminRule = New-Object Security.AccessControl.FileSystemAccessRule('BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $systemRule = New-Object Security.AccessControl.FileSystemAccessRule('NT AUTHORITY\SYSTEM', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $acl.AddAccessRule($adminRule)
+            $acl.AddAccessRule($systemRule)
+            Set-Acl -LiteralPath $LogFolder -AclObject $acl
+        }
+        
+        $logName = "NemesIIS-Check-{0}-{1:yyyyMMdd-HHmmss}.log" -f $env:COMPUTERNAME, (Get-Date)
+        $script:CheckLogFile = Join-Path $LogFolder $logName
+        $script:CheckLogWriter = New-Object System.IO.StreamWriter($script:CheckLogFile, $true, [System.Text.Encoding]::UTF8)
+        $script:CheckLogWriter.AutoFlush = $true
+        
+        # Clean old logs (keep last 30)
+        $old = @(Get-ChildItem -LiteralPath $LogFolder -Filter 'NemesIIS-Check-*.log' -File -ErrorAction SilentlyContinue | 
+            Sort-Object LastWriteTime -Descending | 
+            Select-Object -Skip 30)
+        foreach ($f in $old) {
+            try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        
+        return $script:CheckLogFile
+    }
+    catch {
+        $script:CheckLogFile = $null
+        $script:CheckLogWriter = $null
+        return $null
+    }
+}
+
+function Close-CheckLog {
+    if ($script:CheckLogWriter) {
+        try {
+            $script:CheckLogWriter.Flush()
+            $script:CheckLogWriter.Close()
+            $script:CheckLogWriter.Dispose()
+        }
+        catch { }
+        $script:CheckLogWriter = $null
+    }
+}
+
 function Complete-NemesIISRun {
     param([int]$Code)
+    Close-CheckLog
     $global:LASTEXITCODE = $Code
     if ($NoExit) { return }
     if ($Exit -or $PSCommandPath) { exit $Code }
@@ -260,6 +328,14 @@ function Get-IisInfo {
 }
 
 $Iis = Get-IisInfo
+
+# Initialize logging
+$logFolder = Join-Path $env:ProgramData 'NemesIIS-Repair\Logs'
+$logPath = Initialize-CheckLog -LogFolder $logFolder
+if ($logPath) {
+    Write-Host "Full log: $logPath"
+    Write-CheckLog "NemesIIS check starting on $env:COMPUTERNAME, since $Since"
+}
 
 Write-Host ''
 Write-Host "NemesIIS check on $env:COMPUTERNAME, looking at activity since $Since" -ForegroundColor White
@@ -803,8 +879,12 @@ try {
     }
     $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
     Write-Host "  Report saved to $csv" -ForegroundColor White
+    Write-CheckLog "Report saved to $csv"
 } catch {
     Write-Host "  Could not save the report: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+if ($logPath) {
+    Write-Host "  Full log: $logPath" -ForegroundColor White
 }
 Write-Host ''
 

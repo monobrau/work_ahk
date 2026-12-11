@@ -64,6 +64,8 @@ Both fixes take effect only after a restart. Without `-Reboot` the script never 
 
 Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is still needed, `2` a fix is missing or not published for this Windows version, `1` error or not elevated.
 
+**Logs:** Each run writes a full log to `C:\ProgramData\NemesIIS-Repair\Logs\NemesIIS-Repair-<COMPUTERNAME>-<yyyyMMdd-HHmmss>.log` (or `NemesIIS-Check-<COMPUTERNAME>-<yyyyMMdd-HHmmss>.log` for the check). The last 30 logs are kept. ScreenConnect cuts command output at ~5000 characters, so the log path is printed early and again in the final summary.
+
 If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft also advises rotating the ASP.NET machine keys.
 
 Elevated PowerShell on the server. The window stays open (CheckOnly, no install):
