@@ -68,6 +68,16 @@
 .PARAMETER RotateAspKeysOnly
     Convenience for -AspKeysOnly -RotateAspKeys (implies a post-rotation app-pool recycle).
 
+.PARAMETER InterimMitigate
+    Opt-in interim mitigation for CVE-2026-145705 (iis2bleed): sets EnableHttp2Tls,
+    EnableHttp2Cleartext, and EnableHttp3 to 0 under HTTP\Parameters. Machine-wide; breaks
+    gRPC; requires reboot or http.sys restart. Verify with curl --http2 negotiating HTTP/1.1.
+
+.PARAMETER ConvertExplicitKeysToAutoGen
+    Opt-in (single-server IIS only): convert explicit web.config machineKey entries to
+    AutoGenerate,IsolateApps so secrets are not on disk. Refused on farms / Exchange /
+    SharePoint. Signs users out and may make encrypted data unreadable.
+
 .PARAMETER IgnoreSharePoint
     Allow automatic restart / key rotation even when SharePoint is detected.
 
@@ -88,6 +98,9 @@
 
 .EXAMPLE
     .\Repair-NemesIIS.ps1 -RotateAspKeys
+
+.EXAMPLE
+    .\Repair-NemesIIS.ps1 -InterimMitigate -CheckOnly
 #>
 [CmdletBinding()]
 param(
@@ -109,6 +122,8 @@ param(
     [switch]$AspKeysOnly,
     [switch]$AuditAspKeysOnly,
     [switch]$RotateAspKeysOnly,
+    [switch]$InterimMitigate,
+    [switch]$ConvertExplicitKeysToAutoGen,
     [switch]$NoExit,
     [switch]$Exit
 )
@@ -118,7 +133,11 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.2.0'
+$ScriptVersion = '1.3.0'
+$script:NrStrongCompromise = $false
+$script:NrCompromiseSummary = 'not run'
+$script:NrMutex = $null
+$script:NrSingleInstanceName = 'Global\NemesIIS-Repair-1.3'
 
 # Convenience aliases for keys-only modes
 if ($AuditAspKeysOnly) { $AspKeysOnly = $true; $AuditAspKeys = $true }
@@ -1220,60 +1239,260 @@ function Get-NrIisSiteWebConfigPaths {
     return @($set)
 }
 
+function Get-NrAppPoolIdentityMap {
+    # Map IIS app pools from applicationHost.config to virtual account SIDs (S-1-5-82-*) or custom identities.
+    $map = @()
+    $appHost = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+    if (-not (Test-Path -LiteralPath $appHost)) { return $map }
+    try {
+        [xml]$xml = Get-Content -LiteralPath $appHost -Raw -ErrorAction Stop
+        foreach ($pool in @($xml.SelectNodes('//applicationPools/add'))) {
+            $name = [string]$pool.GetAttribute('name')
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            $identityType = 'ApplicationPoolIdentity'
+            $userName = ''
+            $proc = $pool.SelectSingleNode('processModel')
+            if ($proc) {
+                if ($proc.GetAttribute('identityType')) { $identityType = [string]$proc.GetAttribute('identityType') }
+                if ($proc.GetAttribute('userName')) { $userName = [string]$proc.GetAttribute('userName') }
+            }
+            $sid = $null
+            if ($identityType -eq 'ApplicationPoolIdentity' -or [string]::IsNullOrWhiteSpace($identityType)) {
+                try {
+                    $nt = New-Object System.Security.Principal.NTAccount("IIS APPPOOL\$name")
+                    $sid = $nt.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                } catch { }
+            }
+            elseif ($identityType -eq 'SpecificUser' -and $userName) {
+                try {
+                    $nt = New-Object System.Security.Principal.NTAccount($userName)
+                    $sid = $nt.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                } catch { }
+            }
+            elseif ($identityType -eq 'LocalSystem') { $sid = 'S-1-5-18' }
+            elseif ($identityType -eq 'LocalService') { $sid = 'S-1-5-19' }
+            elseif ($identityType -eq 'NetworkService') { $sid = 'S-1-5-20' }
+            $map += [pscustomobject]@{
+                PoolName = $name
+                IdentityType = $identityType
+                UserName = $userName
+                Sid = $sid
+            }
+        }
+    } catch { }
+    return $map
+}
+
+function Get-NrProfileNtuserPath {
+    param([string]$Sid)
+    if ([string]::IsNullOrWhiteSpace($Sid)) { return $null }
+    try {
+        $prof = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" -ErrorAction Stop
+        $path = [Environment]::ExpandEnvironmentVariables([string]$prof.ProfileImagePath)
+        if ($path) {
+            $ntuser = Join-Path $path 'NTUSER.DAT'
+            if (Test-Path -LiteralPath $ntuser) { return $ntuser }
+        }
+    } catch { }
+    return $null
+}
+
+function Invoke-NrWithLoadedUserHive {
+    param(
+        [string]$Sid,
+        [string]$NtuserPath,
+        [scriptblock]$Script
+    )
+    $loadedHere = $false
+    $hiveName = "NrAsp_$($Sid -replace '[^A-Za-z0-9]', '_')"
+    try {
+        if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid")) {
+            $null = & reg.exe load "HKU\$hiveName" $NtuserPath 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-NrLog ("Could not load NTUSER.DAT for {0}: reg exit {1}" -f $Sid, $LASTEXITCODE) 'WARN'
+                return @()
+            }
+            $loadedHere = $true
+            # Alias under real SID path via temporary junction is not available; use hiveName key.
+            $result = & $Script $hiveName
+            return $result
+        }
+        else {
+            return (& $Script $Sid)
+        }
+    }
+    finally {
+        if ($loadedHere) {
+            try {
+                [GC]::Collect()
+                [GC]::WaitForPendingFinalizers()
+                Start-Sleep -Milliseconds 200
+                $null = & reg.exe unload "HKU\$hiveName" 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    [GC]::Collect()
+                    [GC]::WaitForPendingFinalizers()
+                    Start-Sleep -Milliseconds 500
+                    $null = & reg.exe unload "HKU\$hiveName" 2>&1
+                }
+                if ($LASTEXITCODE -ne 0) {
+                    Write-NrLog ("WARNING: failed to unload temporary hive HKU\{0}; hive may stay locked until reboot." -f $hiveName) 'ERROR'
+                }
+            } catch {
+                Write-NrLog ("WARNING: unload error for HKU\{0}: {1}" -f $hiveName, $_.Exception.Message) 'ERROR'
+            }
+        }
+    }
+}
+
 function Get-NrAutoGenKeyPaths {
-    $paths = @()
+    # Full AutoGen coverage: loaded HKU SIDs (interactive, SYSTEM, LocalService, NetworkService,
+    # IIS APPPOOL S-1-5-82-*, .DEFAULT), HKLM AutoGenKeys\<SID> (native + WOW6432Node), and
+    # unloaded profile NTUSER.DAT hives for app-pool identities (load/unload with try/finally).
+    $paths = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $suffixes = @(
         'Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys',
         'Software\Microsoft\ASP.NET\2.0.50727.0\AutoGenKeys'
     )
+    $fwOf = { param($s) if ($s -match '4\.0') { '4.0.30319.0' } else { '2.0.50727.0' } }
+
+    $addPath = {
+        param($RegPath, $PsPath, $Sid, $Framework, [bool]$TemporaryHive = $false)
+        if (-not $PsPath -or -not (Test-Path -LiteralPath $PsPath)) { return }
+        if (-not $seen.Add($RegPath)) { return }
+        $paths.Add([pscustomobject]@{
+                Path = $PsPath
+                RegPath = $RegPath
+                Sid = $Sid
+                Framework = $Framework
+                TemporaryHive = $TemporaryHive
+            })
+    }
+
+    $sidAllowed = {
+        param([string]$Sid)
+        if ($Sid -eq '.DEFAULT') { return $true }
+        if ($Sid -match '^S-1-5-21-') { return $true }
+        if ($Sid -in @('S-1-5-18', 'S-1-5-19', 'S-1-5-20')) { return $true }
+        if ($Sid -match '^S-1-5-82-') { return $true }
+        return $false
+    }
+
+    # Loaded HKU hives
     try {
-        $hku = Get-ChildItem -Path 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue
-        foreach ($sidKey in $hku) {
+        foreach ($sidKey in @(Get-ChildItem -Path 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
             $sid = Split-Path $sidKey.Name -Leaf
-            if ($sid -notmatch '^S-1-5-21-' -and $sid -ne 'S-1-5-18' -and $sid -ne '.DEFAULT') { continue }
+            if ($sid -match '_Classes$') { continue }
+            if (-not (& $sidAllowed $sid)) { continue }
             foreach ($suffix in $suffixes) {
                 $full = "Registry::HKEY_USERS\$sid\$suffix"
-                if (Test-Path -LiteralPath $full) {
-                    $paths += [pscustomobject]@{
-                        Path = $full
-                        RegPath = "HKEY_USERS\$sid\$suffix"
-                        Sid = $sid
-                        Framework = $(if ($suffix -match '4\.0') { '4.0.30319.0' } else { '2.0.50727.0' })
-                    }
-                }
+                & $addPath "HKEY_USERS\$sid\$suffix" $full $sid (& $fwOf $suffix) $false
             }
         }
     } catch { }
-    return $paths
+
+    # HKLM AutoGenKeys\<SID> (used when no profile is loaded) — native and WOW6432Node
+    foreach ($root in @(
+            'HKLM:\SOFTWARE\Microsoft\ASP.NET',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\ASP.NET'
+        )) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        try {
+            foreach ($verKey in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+                $auto = Join-Path $verKey.PSPath 'AutoGenKeys'
+                if (-not (Test-Path -LiteralPath $auto)) { continue }
+                $fw = $verKey.PSChildName
+                foreach ($sidKey in @(Get-ChildItem -LiteralPath $auto -ErrorAction SilentlyContinue)) {
+                    $sid = $sidKey.PSChildName
+                    $regPath = (($sidKey.Name -replace '^HKEY_LOCAL_MACHINE', 'HKEY_LOCAL_MACHINE'))
+                    & $addPath $regPath $sidKey.PSPath $sid $fw $false
+                }
+            }
+        } catch { }
+    }
+
+    return @($paths)
+}
+
+function Get-NrUnloadedAutoGenCandidates {
+    # App-pool / custom identities whose NTUSER.DAT is not currently loaded under HKU.
+    $cands = @()
+    $loaded = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        foreach ($sidKey in @(Get-ChildItem -Path 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+            [void]$loaded.Add((Split-Path $sidKey.Name -Leaf))
+        }
+    } catch { }
+    foreach ($pool in @(Get-NrAppPoolIdentityMap)) {
+        if (-not $pool.Sid) { continue }
+        if ($loaded.Contains($pool.Sid)) { continue }
+        $ntuser = Get-NrProfileNtuserPath -Sid $pool.Sid
+        if (-not $ntuser) { continue }
+        $cands += [pscustomobject]@{
+            Sid = $pool.Sid
+            PoolName = $pool.PoolName
+            NtuserPath = $ntuser
+        }
+    }
+    return $cands
+}
+
+function Get-NrAutoGenFindingFromItem {
+    param($Item)
+    $materialParts = New-Object System.Collections.Generic.List[string]
+    try {
+        $props = Get-ItemProperty -LiteralPath $Item.Path -ErrorAction SilentlyContinue
+        if ($props) {
+            foreach ($p in $props.PSObject.Properties) {
+                if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
+                $val = $p.Value
+                # Fingerprint only — never log or return raw key bytes/secrets.
+                if ($val -is [byte[]]) { $materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
+                elseif ($null -ne $val) { $materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
+            }
+        }
+    } catch { }
+    $fpSeed = if ($materialParts.Count) { ($materialParts -join '|') } else { $Item.RegPath }
+    return [pscustomobject]@{
+        Type = 'AutoGenKeys'
+        Path = $Item.RegPath
+        RegistryPath = $Item.Path
+        Validation = 'AutoGen'
+        Decryption = 'AutoGen'
+        Fingerprint = (Get-NrSha256Fingerprint -Material $fpSeed)
+        Action = 'audited'
+        Framework = $Item.Framework
+        Sid = $Item.Sid
+    }
 }
 
 function Get-NrAutoGenKeyFindings {
     $findings = @()
     foreach ($item in @(Get-NrAutoGenKeyPaths)) {
-        $materialParts = New-Object System.Collections.Generic.List[string]
-        try {
-            $props = Get-ItemProperty -LiteralPath $item.Path -ErrorAction SilentlyContinue
-            if ($props) {
-                foreach ($p in $props.PSObject.Properties) {
-                    if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
-                    $val = $p.Value
-                    if ($val -is [byte[]]) { $materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
-                    elseif ($null -ne $val) { $materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
+        $findings += (Get-NrAutoGenFindingFromItem -Item $item)
+    }
+    $suffixes = @(
+        'Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys',
+        'Software\Microsoft\ASP.NET\2.0.50727.0\AutoGenKeys'
+    )
+    foreach ($cand in @(Get-NrUnloadedAutoGenCandidates)) {
+        $captured = Invoke-NrWithLoadedUserHive -Sid $cand.Sid -NtuserPath $cand.NtuserPath -Script {
+            param($HiveKey)
+            $local = @()
+            foreach ($suffix in $suffixes) {
+                $full = "Registry::HKEY_USERS\$HiveKey\$suffix"
+                if (-not (Test-Path -LiteralPath $full)) { continue }
+                $item = [pscustomobject]@{
+                    Path = $full
+                    RegPath = "HKEY_USERS\$($cand.Sid)\$suffix (via NTUSER.DAT)"
+                    Sid = $cand.Sid
+                    Framework = $(if ($suffix -match '4\.0') { '4.0.30319.0' } else { '2.0.50727.0' })
                 }
+                $local += (Get-NrAutoGenFindingFromItem -Item $item)
             }
-        } catch { }
-        $fpSeed = if ($materialParts.Count) { ($materialParts -join '|') } else { $item.RegPath }
-        $findings += [pscustomobject]@{
-            Type = 'AutoGenKeys'
-            Path = $item.RegPath
-            RegistryPath = $item.Path
-            Validation = 'AutoGen'
-            Decryption = 'AutoGen'
-            Fingerprint = (Get-NrSha256Fingerprint -Material $fpSeed)
-            Action = 'audited'
-            Framework = $item.Framework
-            Sid = $item.Sid
+            return $local
         }
+        foreach ($f in @($captured)) { if ($f) { $findings += $f } }
     }
     return $findings
 }
@@ -1282,6 +1501,26 @@ function Get-NrMachineKeyFindingsFromFile {
     param([string]$FilePath)
     $findings = @()
     if (-not (Test-Path -LiteralPath $FilePath)) { return $findings }
+    $mkExternal = {
+        param([string]$Attrs, [string]$PathHint)
+        $reasons = @()
+        if ($Attrs -match '(?i)\bconfigSource\s*=') { $reasons += 'configSource' }
+        if ($Attrs -match '(?i)\bfile\s*=') { $reasons += 'file=' }
+        if ($Attrs -match '(?i)\bconfigProtectionProvider\s*=') { $reasons += 'configProtectionProvider' }
+        if (-not $reasons.Count) { return $null }
+        return [pscustomobject]@{
+            Type = 'ExternalizedMachineKey'
+            Path = $PathHint
+            Validation = '-'
+            Decryption = '-'
+            Fingerprint = (Get-NrSha256Fingerprint -Material ($PathHint + '|' + ($reasons -join ',')))
+            Action = 'skipped-externalized'
+            HasStaticKeys = $false
+            ValidationKeyHex = $null
+            DecryptionKeyHex = $null
+            ExternalReason = ($reasons -join ', ')
+        }
+    }
     try {
         $raw = Get-Content -LiteralPath $FilePath -Raw -ErrorAction Stop
         if ($raw -notmatch '(?i)<\s*machineKey\b') { return $findings }
@@ -1292,6 +1531,8 @@ function Get-NrMachineKeyFindingsFromFile {
         if (-not $raw) { return $findings }
         foreach ($m in [regex]::Matches($raw, '(?is)<\s*machineKey\b([^>]*)/?>')) {
             $attrs = $m.Groups[1].Value
+            $ext = & $mkExternal $attrs $FilePath
+            if ($ext) { $findings += $ext; continue }
             $vk = $null; $dk = $null; $val = $null; $dec = $null
             if ($attrs -match '(?i)validationKey\s*=\s*"([^"]*)"') { $vk = $Matches[1] }
             if ($attrs -match '(?i)decryptionKey\s*=\s*"([^"]*)"') { $dk = $Matches[1] }
@@ -1318,6 +1559,31 @@ function Get-NrMachineKeyFindingsFromFile {
 
     $nodes = @($xml.SelectNodes('//machineKey'))
     foreach ($node in $nodes) {
+        $attrBag = ''
+        try { $attrBag = $node.OuterXml } catch { $attrBag = [string]$node.GetAttribute('configSource') + [string]$node.GetAttribute('file') + [string]$node.GetAttribute('configProtectionProvider') }
+        $ext = & $mkExternal $attrBag $FilePath
+        if ($ext) {
+            # Also detect encrypted section via parent
+            $findings += $ext
+            continue
+        }
+        # Section encryption often lives on the parent <system.web> / location
+        try {
+            $parent = $node.ParentNode
+            if ($parent -and $parent.HasAttribute('configProtectionProvider')) {
+                $findings += [pscustomobject]@{
+                    Type = 'ExternalizedMachineKey'
+                    Path = $FilePath
+                    Validation = '-'; Decryption = '-'
+                    Fingerprint = (Get-NrSha256Fingerprint -Material ($FilePath + '|parent-configProtectionProvider'))
+                    Action = 'skipped-externalized'
+                    HasStaticKeys = $false
+                    ValidationKeyHex = $null; DecryptionKeyHex = $null
+                    ExternalReason = 'parent configProtectionProvider'
+                }
+                continue
+            }
+        } catch { }
         $vk = [string]$node.GetAttribute('validationKey')
         $dk = [string]$node.GetAttribute('decryptionKey')
         $val = [string]$node.GetAttribute('validation')
@@ -1364,19 +1630,66 @@ function Test-NrAspKeyRotationAllowed {
     }
 }
 
+function Get-NrStaleW3wpBeforeSystemWeb {
+    # Any w3wp.exe started before System.Web.dll LastWriteTime still has vulnerable code loaded.
+    $stale = @()
+    $dllTimes = @()
+    foreach ($leaf in @('Microsoft.NET\Framework', 'Microsoft.NET\Framework64')) {
+        $root = Join-Path $env:windir $leaf
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'v*' } |
+            ForEach-Object {
+                $dll = Join-Path $_.FullName 'System.Web.dll'
+                if (Test-Path -LiteralPath $dll) {
+                    try { $dllTimes += (Get-Item -LiteralPath $dll).LastWriteTime } catch { }
+                }
+            }
+    }
+    if (-not $dllTimes.Count) { return @() }
+    $newestDll = ($dllTimes | Measure-Object -Maximum).Maximum
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'w3wp.exe'" -ErrorAction SilentlyContinue)) {
+            $start = $null
+            try { $start = [Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate) } catch { }
+            if ($start -and $start -lt $newestDll) {
+                $stale += [pscustomobject]@{ ProcessId = $p.ProcessId; StartTime = $start; DllWrite = $newestDll }
+            }
+        }
+    } catch { }
+    return $stale
+}
+
 function Test-NrPatchesReadyForAspKeyRotation {
     param(
         [string]$OobStatus,
         [object]$DotnetCode,
         [bool]$AspKeysOnlyMode
     )
-    if ($AspKeysOnlyMode) {
-        return [pscustomobject]@{ Ready = $true; Reason = 'AspKeysOnly mode (patch gate skipped)' }
+    # Refuse when either patch is PendingRestart — rotating while vulnerable code is still
+    # loaded in memory leaves the server exploitable. Reboot first, then -RotateAspKeysOnly.
+    if ($OobStatus -eq 'PendingRestart') {
+        return [pscustomobject]@{
+            Ready = $false
+            Reason = 'OOB patch is PendingRestart — reboot first so System.Web / http.sys code is replaced, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable.'
+        }
     }
-    $oobOk = $OobStatus -in @('Active', 'PendingRestart')
+    $stale = @(Get-NrStaleW3wpBeforeSystemWeb)
+    if ($stale.Count -gt 0) {
+        $ids = ($stale | ForEach-Object { $_.ProcessId }) -join ', '
+        return [pscustomobject]@{
+            Ready = $false
+            Reason = ("stale w3wp.exe still running (PID {0}) started before System.Web.dll LastWriteTime — recycle/reboot first so patched ASP.NET is loaded, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable." -f $ids)
+        }
+    }
+    if ($AspKeysOnlyMode) {
+        # AspKeysOnly still honors PendingRestart / stale-w3wp gates above; skip only the KB confirm.
+        return [pscustomobject]@{ Ready = $true; Reason = 'AspKeysOnly mode (KB patch confirm skipped; PendingRestart/stale-w3wp gates applied)' }
+    }
+    $oobOk = ($OobStatus -eq 'Active')
     $dotnetOk = ([string]$DotnetCode -eq '0')
     if ($oobOk -and $dotnetOk) {
-        return [pscustomobject]@{ Ready = $true; Reason = 'both NemesIIS patches confirmed installed' }
+        return [pscustomobject]@{ Ready = $true; Reason = 'both NemesIIS patches confirmed installed and active' }
     }
     $parts = @()
     if (-not $oobOk) { $parts += "OOB status=$OobStatus" }
@@ -1391,53 +1704,100 @@ function Save-NrRegistryKeyBackup {
     return (Test-Path -LiteralPath $out)
 }
 
+function Invoke-NrRotateOneAutoGenItem {
+    param($Item, [string]$BackupFolder)
+    $safeSid = if ($Item.Sid) { ($Item.Sid -replace '[^A-Za-z0-9\-]', '_') } else { 'unknown' }
+    $safeName = ('AutoGenKeys-{0}-{1}.reg' -f $safeSid, ($Item.Framework -replace '\.', '_'))
+    $exportPath = $Item.RegPath -replace ' \(via NTUSER\.DAT\)$', ''
+    if ($exportPath -notmatch '^HKEY_') { $exportPath = $Item.RegPath }
+    # Prefer the live PS path's registry location for reg export
+    $regExport = $Item.RegPath
+    if ($Item.Path -match 'Registry::(HKEY_USERS\\.+)$') { $regExport = $Matches[1] }
+    $backed = Save-NrRegistryKeyBackup -RegPath $regExport -BackupFolder $BackupFolder -FileName $safeName
+    if (-not $backed) {
+        Write-NrLog ("ASP.NET key skip: could not backup {0}" -f $Item.RegPath) 'WARN'
+        return [pscustomobject]@{
+            Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'skip-backup-failed'
+            Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
+        }
+    }
+    try {
+        Remove-Item -LiteralPath $Item.Path -Recurse -Force -ErrorAction Stop
+        $finding = [pscustomobject]@{
+            Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'rotated'
+            Validation = 'AutoGen'; Decryption = 'AutoGen'
+            Fingerprint = (Get-NrSha256Fingerprint -Material ($Item.RegPath + '|removed'))
+        }
+        Write-NrLog (Format-NrAspKeyFinding $finding)
+        return $finding
+    }
+    catch {
+        Write-NrLog ("ASP.NET key error removing {0}: {1}" -f $Item.RegPath, $_.Exception.Message) 'ERROR'
+        return [pscustomobject]@{
+            Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'error'
+            Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
+        }
+    }
+}
+
 function Invoke-NrAutoGenKeyRotation {
     param([string]$BackupFolder)
     $results = @()
     foreach ($item in @(Get-NrAutoGenKeyPaths)) {
-        $safeName = ('AutoGenKeys-{0}-{1}.reg' -f $item.Sid, ($item.Framework -replace '\.', '_'))
-        $backed = Save-NrRegistryKeyBackup -RegPath $item.RegPath -BackupFolder $BackupFolder -FileName $safeName
-        if (-not $backed) {
-            $results += [pscustomobject]@{
-                Type = 'AutoGenKeys'; Path = $item.RegPath; Action = 'skip-backup-failed'
-                Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
+        $results += (Invoke-NrRotateOneAutoGenItem -Item $item -BackupFolder $BackupFolder)
+    }
+    $suffixes = @(
+        'Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys',
+        'Software\Microsoft\ASP.NET\2.0.50727.0\AutoGenKeys'
+    )
+    foreach ($cand in @(Get-NrUnloadedAutoGenCandidates)) {
+        $captured = Invoke-NrWithLoadedUserHive -Sid $cand.Sid -NtuserPath $cand.NtuserPath -Script {
+            param($HiveKey)
+            $local = @()
+            foreach ($suffix in $suffixes) {
+                $full = "Registry::HKEY_USERS\$HiveKey\$suffix"
+                if (-not (Test-Path -LiteralPath $full)) { continue }
+                $item = [pscustomobject]@{
+                    Path = $full
+                    RegPath = "HKEY_USERS\$HiveKey\$suffix"
+                    Sid = $cand.Sid
+                    Framework = $(if ($suffix -match '4\.0') { '4.0.30319.0' } else { '2.0.50727.0' })
+                }
+                $local += (Invoke-NrRotateOneAutoGenItem -Item $item -BackupFolder $BackupFolder)
             }
-            Write-NrLog ("ASP.NET key skip: could not backup {0}" -f $item.RegPath) 'WARN'
-            continue
+            return $local
         }
-        try {
-            Remove-Item -LiteralPath $item.Path -Recurse -Force -ErrorAction Stop
-            $finding = [pscustomobject]@{
-                Type = 'AutoGenKeys'; Path = $item.RegPath; Action = 'rotated'
-                Validation = 'AutoGen'; Decryption = 'AutoGen'
-                Fingerprint = (Get-NrSha256Fingerprint -Material ($item.RegPath + '|removed'))
-            }
-            $results += $finding
-            Write-NrLog (Format-NrAspKeyFinding $finding)
-        }
-        catch {
-            $results += [pscustomobject]@{
-                Type = 'AutoGenKeys'; Path = $item.RegPath; Action = 'error'
-                Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
-            }
-            Write-NrLog ("ASP.NET key error removing {0}: {1}" -f $item.RegPath, $_.Exception.Message) 'ERROR'
-        }
+        foreach ($r in @($captured)) { if ($r) { $results += $r } }
     }
     return $results
 }
 
 function Update-NrMachineKeyXmlFile {
-    param([string]$FilePath, [string]$BackupFolder)
+    param(
+        [string]$FilePath,
+        [string]$BackupFolder,
+        [switch]$ConvertToAutoGen
+    )
     $results = @()
     $findings = @(Get-NrMachineKeyFindingsFromFile -FilePath $FilePath)
+    foreach ($f in @($findings | Where-Object { $_.Type -eq 'ExternalizedMachineKey' -or $_.Action -eq 'skipped-externalized' })) {
+        $skip = $f | Select-Object *
+        if (-not $skip.Action) { $skip.Action = 'skipped-externalized' }
+        $results += $skip
+        Write-NrLog (Format-NrAspKeyFinding $skip)
+        Write-NrLog ("ASP.NET key skip: externalized/encrypted machineKey ({0}) in {1} — will not modify." -f $(if ($f.ExternalReason) { $f.ExternalReason } else { 'external' }), $FilePath) 'WARN'
+    }
     $static = @($findings | Where-Object { $_.HasStaticKeys })
     if ($static.Count -eq 0) {
-        foreach ($f in $findings) {
+        foreach ($f in @($findings | Where-Object { $_.Type -ne 'ExternalizedMachineKey' })) {
             $skip = $f | Select-Object *; $skip.Action = 'skipped-autogenerate'
             $results += $skip
             Write-NrLog (Format-NrAspKeyFinding $skip)
         }
         return $results
+    }
+    if ($ConvertToAutoGen) {
+        return @(Convert-NrMachineKeyFileToAutoGen -FilePath $FilePath -BackupFolder $BackupFolder -Findings $static)
     }
 
     $leaf = [IO.Path]::GetFileName($FilePath)
@@ -1527,14 +1887,114 @@ function Update-NrMachineKeyXmlFile {
     return $results
 }
 
+function Convert-NrMachineKeyFileToAutoGen {
+    param([string]$FilePath, [string]$BackupFolder, $Findings)
+    $results = @()
+    $leaf = [IO.Path]::GetFileName($FilePath)
+    $stamp = Get-NrSha256Fingerprint -Material $FilePath -HexChars 8
+    $backupPath = Join-Path $BackupFolder ("{0}.{1}.autogen.bak" -f $leaf, $stamp)
+    try { Copy-Item -LiteralPath $FilePath -Destination $backupPath -Force }
+    catch {
+        Write-NrLog ("ASP.NET key skip: backup failed for {0}: {1}" -f $FilePath, $_.Exception.Message) 'WARN'
+        foreach ($f in $Findings) {
+            $skip = $f | Select-Object *; $skip.Action = 'skip-backup-failed'
+            $results += $skip
+        }
+        return $results
+    }
+    $original = [IO.File]::ReadAllText($FilePath)
+    try {
+        $updated = [regex]::Replace($original, '(?is)<\s*machineKey\b[^>]*/?>', {
+                param($m)
+                if ($m.Value -match '(?i)configSource=|\bfile\s*=|configProtectionProvider=') { return $m.Value }
+                return '<machineKey validationKey="AutoGenerate,IsolateApps" decryptionKey="AutoGenerate,IsolateApps" validation="HMACSHA256" decryption="AES" />'
+            })
+        [xml]$null = $updated
+        [IO.File]::WriteAllText($FilePath, $updated)
+        foreach ($f in $Findings) {
+            $finding = [pscustomobject]@{
+                Type = 'StaticMachineKey'; Path = $FilePath; Action = 'converted-to-autogen'
+                Validation = 'HMACSHA256'; Decryption = 'AES'
+                Fingerprint = (Get-NrSha256Fingerprint -Material ($FilePath + '|AutoGenerate,IsolateApps'))
+                HasStaticKeys = $false
+            }
+            $results += $finding
+            Write-NrLog (Format-NrAspKeyFinding $finding)
+        }
+    }
+    catch {
+        Write-NrLog ("ASP.NET ConvertToAutoGen failed for {0}: {1}. Rolling back." -f $FilePath, $_.Exception.Message) 'ERROR'
+        try { [IO.File]::WriteAllText($FilePath, $original) } catch {
+            try { Copy-Item -LiteralPath $backupPath -Destination $FilePath -Force } catch { }
+        }
+        $results += [pscustomobject]@{
+            Type = 'StaticMachineKey'; Path = $FilePath; Action = 'error-rolled-back'
+            Validation = '-'; Decryption = '-'; Fingerprint = '-'
+        }
+    }
+    return $results
+}
+
 function Invoke-NrStaticMachineKeyRotation {
-    param([string]$BackupFolder)
+    param([string]$BackupFolder, [switch]$ConvertToAutoGen)
     $results = @()
     $files = @($(Get-NrDotNetConfigPaths) + $(Get-NrIisSiteWebConfigPaths) | Select-Object -Unique)
     foreach ($file in $files) {
-        $results += @(Update-NrMachineKeyXmlFile -FilePath $file -BackupFolder $BackupFolder)
+        $results += @(Update-NrMachineKeyXmlFile -FilePath $file -BackupFolder $BackupFolder -ConvertToAutoGen:$ConvertToAutoGen)
     }
     return $results
+}
+
+function Get-NrAspKeyRoleGuidance {
+    param([string[]]$Reasons)
+    $lines = @()
+    foreach ($r in @($Reasons)) {
+        if ($r -match 'SharePoint') {
+            $lines += 'SharePoint: do not use this script to rotate farm keys. On each farm node run Set-SPMachineKey then Update-SPMachineKey -WebApplication <site>, then iisreset on all farm nodes. Compare short SHA-256 fingerprints across nodes.'
+        }
+        elseif ($r -match 'Exchange') {
+            $lines += 'Exchange SE CU15: key rotation via this script only covers the ECP pool at best. Install CU1 (KB5086984) for full coverage, then coordinate machineKey/AutoGen rotation with Exchange guidance.'
+        }
+        elseif ($r -match 'Cluster|NLB|ARR|Shared Configuration|failover') {
+            $lines += 'Multi-node farm (NLB / ARR / IIS Shared Configuration / cluster): do not rotate per node. Coordinate a shared key rotation across all nodes and compare short SHA-256 fingerprints before recycling.'
+        }
+        elseif ($r -match 'RDS|RD Web|RDMS|TSGateway') {
+            $lines += 'RD Web Access: single-server RD Web rotation is safe with -IgnoreRds (signs active users out only). Multi-node RDS farms must coordinate shared keys like any other farm — do not rotate one node alone.'
+        }
+        else {
+            $lines += ("Next step required before automatic rotation: {0}" -f $r)
+        }
+    }
+    if (-not $lines.Count) {
+        $lines += 'Standalone single-server IIS: rotation is supported. Single-server RD Web Access is safe with -IgnoreRds (signs users out).'
+    }
+    return $lines
+}
+
+function Test-NrIisFarmTopology {
+    # Detect multi-node farms: NLB, ARR, IIS Shared Configuration.
+    $hits = @()
+    try {
+        if (Get-Service -Name 'WLBS' -ErrorAction SilentlyContinue) { $hits += 'NLB (WLBS) service detected' }
+    } catch { }
+    try {
+        $arr = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\IIS Extensions\Application Request Routing' -ErrorAction SilentlyContinue
+        if ($arr) { $hits += 'IIS Application Request Routing (ARR) detected' }
+    } catch { }
+    $appHost = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+    if (Test-Path -LiteralPath $appHost) {
+        try {
+            $raw = Get-Content -LiteralPath $appHost -Raw -ErrorAction Stop
+            if ($raw -match '(?i)sharedConfig|enableSharedConfig\s*=\s*"true"') {
+                $hits += 'IIS Shared Configuration enabled'
+            }
+        } catch { }
+    }
+    try {
+        $sc = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\InetStp\ConfigurationRedirect' -ErrorAction SilentlyContinue
+        if ($sc) { $hits += 'IIS configuration redirect / shared config registry present' }
+    } catch { }
+    return $hits
 }
 
 function Invoke-NrIisAppPoolRecycle {
@@ -1590,30 +2050,57 @@ function Invoke-NrAspKeyRotation {
         [switch]$IgnoreRds,
         [switch]$IgnoreCluster,
         [switch]$IgnoreSharePoint,
-        [switch]$RecycleAppPools
+        [switch]$RecycleAppPools,
+        [switch]$ConvertToAutoGen
     )
-    $gate = Test-NrAspKeyRotationAllowed -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint
-    if (-not $gate.Allowed) {
-        foreach ($r in $gate.Reasons) {
+    if ($script:NrStrongCompromise) {
+        Write-NrLog 'ASP.NET key rotation BLOCKED: strong compromise indicators were found. Patching does not invalidate stolen keys; key rotation does not remove webshells or persistence. ISOLATE AND REBUILD.' 'ERROR'
+        return [pscustomobject]@{
+            Rotated = 0; Skipped = $true; Reasons = @('strong compromise indicators')
+            Summary = 'blocked (ISOLATE AND REBUILD — strong IOCs)'
+            Results = @(); BackupFolder = $null; RecycledPools = 0
+        }
+    }
+    $reasons = @(Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint)
+    $farmHits = @(Test-NrIisFarmTopology)
+    if ($farmHits.Count -and -not $IgnoreCluster) {
+        foreach ($h in $farmHits) { $reasons += $h }
+    }
+    $reasons = @($reasons | Select-Object -Unique)
+    if ($reasons.Count -gt 0) {
+        foreach ($r in $reasons) {
             Write-NrLog ("ASP.NET key rotation skipped: {0}" -f $r) 'WARN'
         }
+        foreach ($g in @(Get-NrAspKeyRoleGuidance -Reasons $reasons)) {
+            Write-NrLog ("ASP.NET key next steps: {0}" -f $g) 'WARN'
+        }
         return [pscustomobject]@{
-            Rotated = 0; Skipped = $true; Reasons = $gate.Reasons
-            Summary = ('skipped ({0})' -f ($gate.Reasons -join '; '))
+            Rotated = 0; Skipped = $true; Reasons = $reasons
+            Summary = ('skipped ({0})' -f ($reasons -join '; '))
             Results = @()
             BackupFolder = $null
             RecycledPools = 0
+            Guidance = @(Get-NrAspKeyRoleGuidance -Reasons $reasons)
         }
+    }
+
+    if ($ConvertToAutoGen) {
+        Write-NrLog 'WARNING: -ConvertExplicitKeysToAutoGen replaces explicit machineKey secrets with AutoGenerate,IsolateApps (takes secrets off disk against iis2bleed). Users will be signed out; forms-auth tickets / ViewState / encrypted data using the old keys become unreadable.' 'WARN'
     }
 
     $backup = New-NrAspKeyBackupFolder
     Write-NrLog ("ASP.NET key backups: {0}" -f $backup)
     $results = @()
     $results += @(Invoke-NrAutoGenKeyRotation -BackupFolder $backup)
-    $results += @(Invoke-NrStaticMachineKeyRotation -BackupFolder $backup)
-    $rotated = @($results | Where-Object { $_.Action -eq 'rotated' }).Count
+    $results += @(Invoke-NrStaticMachineKeyRotation -BackupFolder $backup -ConvertToAutoGen:$ConvertToAutoGen)
+    $rotated = @($results | Where-Object { $_.Action -in @('rotated', 'converted-to-autogen') }).Count
+    # Always recycle app pools after rotation in both AspKeysOnly and combined modes so old keys
+    # do not stay live in w3wp.exe.
     $recycled = 0
-    if ($RecycleAppPools -and $rotated -gt 0) {
+    if ($rotated -gt 0) {
+        $recycled = Invoke-NrIisAppPoolRecycle
+    }
+    elseif ($RecycleAppPools) {
         $recycled = Invoke-NrIisAppPoolRecycle
     }
     return [pscustomobject]@{
@@ -1624,13 +2111,275 @@ function Invoke-NrAspKeyRotation {
         Results = $results
         BackupFolder = $backup
         RecycledPools = $recycled
+        Guidance = @()
     }
+}
+
+function Test-NrEnterSingleInstance {
+    # Mutex so ScreenConnect timeouts/re-runs do not spawn concurrent installs.
+    try {
+        $created = $false
+        $m = New-Object System.Threading.Mutex($true, $script:NrSingleInstanceName, [ref]$created)
+        if (-not $created) {
+            try { $m.Dispose() } catch { }
+            return [pscustomobject]@{ Acquired = $false; Status = 'ALREADY_RUNNING' }
+        }
+        $script:NrMutex = $m
+        return [pscustomobject]@{ Acquired = $true; Status = 'OK' }
+    }
+    catch {
+        Write-NrLog ("Single-instance mutex warning: {0}" -f $_.Exception.Message) 'WARN'
+        return [pscustomobject]@{ Acquired = $true; Status = 'MUTEX_ERROR_CONTINUE' }
+    }
+}
+
+function Release-NrSingleInstance {
+    if ($script:NrMutex) {
+        try { $script:NrMutex.ReleaseMutex() } catch { }
+        try { $script:NrMutex.Dispose() } catch { }
+        $script:NrMutex = $null
+    }
+}
+
+function Test-NrFreeDiskSpaceForCu {
+    # ~6 GB Server 2016/2019, 5 GB 2022, 10 GB 2025 before downloading/installing CUs.
+    param($Os)
+    $needGb = 6.0
+    if ($Os.Build -ge 26100 -and $Os.IsServer) { $needGb = 10.0 }
+    elseif ($Os.Build -eq 20348) { $needGb = 5.0 }
+    elseif ($Os.Build -in 17763, 14393) { $needGb = 6.0 }
+    else { $needGb = 6.0 }
+    $needBytes = [int64]($needGb * 1GB)
+    try {
+        $drive = (Get-Item -LiteralPath $env:SystemDrive).PSDrive
+        if (-not $drive) {
+            $letter = $env:SystemDrive.TrimEnd('\', ':')
+            $drive = Get-PSDrive -Name $letter -ErrorAction Stop
+        }
+        $free = [int64]$drive.Free
+        if ($free -lt $needBytes) {
+            $freeGb = [math]::Round($free / 1GB, 2)
+            return [pscustomobject]@{
+                Ok = $false
+                NeedGb = $needGb
+                FreeGb = $freeGb
+                Message = ("Insufficient free space on {0}: {1} GB free, need ~{2} GB for cumulative updates." -f $env:SystemDrive, $freeGb, $needGb)
+            }
+        }
+        return [pscustomobject]@{ Ok = $true; NeedGb = $needGb; FreeGb = [math]::Round($free / 1GB, 2); Message = 'ok' }
+    }
+    catch {
+        Write-NrLog ("Disk-space preflight warning: {0}" -f $_.Exception.Message) 'WARN'
+        return [pscustomobject]@{ Ok = $true; NeedGb = $needGb; FreeGb = -1; Message = 'could not measure; continuing' }
+    }
+}
+
+function Test-NrServer2016Ssu {
+    # Server 2016 servicing stack KB5134638 before KB5134786 when missing.
+    param($Os, $Record)
+    if ([int]$Os.Build -ne 14393) {
+        return [pscustomobject]@{ Needed = $false; Installed = $true; Kb = '5134638' }
+    }
+    $installed = $Record.Kbs.Contains('5134638')
+    return [pscustomobject]@{ Needed = (-not $installed); Installed = $installed; Kb = '5134638' }
+}
+
+function Install-NrCatalogKbSimple {
+    param([string]$Kb, $Os)
+    Write-NrLog ("Installing prerequisite KB{0} from Microsoft Update Catalog..." -f $Kb)
+    try {
+        $res = Install-NrCatalogFix -Kb $Kb -Os $Os -FallbackUrl $null
+        return $res
+    }
+    catch {
+        Write-NrLog ("SSU/catalog install of KB{0} failed: {1}" -f $Kb, $_.Exception.Message) 'ERROR'
+        return [pscustomobject]@{ Completed = $false; Failed = $true; Installed = $false; RebootRequired = $false }
+    }
+}
+
+function Get-NrTempAspNetRoots {
+    $roots = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($leaf in @('Microsoft.NET\Framework', 'Microsoft.NET\Framework64')) {
+        $fx = Join-Path $env:windir $leaf
+        if (-not (Test-Path -LiteralPath $fx)) { continue }
+        Get-ChildItem -LiteralPath $fx -Directory -Filter 'v*' -ErrorAction SilentlyContinue | ForEach-Object {
+            $t = Join-Path $_.FullName 'Temporary ASP.NET Files'
+            if (Test-Path -LiteralPath $t) { [void]$roots.Add($t) }
+        }
+    }
+    # Honor custom compilation/@tempDirectory from site/app web.config and root configs
+    foreach ($cfg in @($(Get-NrDotNetConfigPaths) + $(Get-NrIisSiteWebConfigPaths) | Select-Object -Unique)) {
+        try {
+            $raw = Get-Content -LiteralPath $cfg -Raw -ErrorAction Stop
+            foreach ($m in [regex]::Matches($raw, '(?i)tempDirectory\s*=\s*"([^"]+)"')) {
+                $expanded = [Environment]::ExpandEnvironmentVariables($m.Groups[1].Value)
+                if ($expanded -and (Test-Path -LiteralPath $expanded)) { [void]$roots.Add($expanded) }
+            }
+        } catch { }
+    }
+    return @($roots)
+}
+
+function Test-NrCompiledAspNetMarkers {
+    param([string]$Path)
+    try {
+        # Binary-ish files: read as bytes and scan ASCII/UTF8 string windows
+        $bytes = [IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -gt 8MB) { $bytes = $bytes[0..([Math]::Min($bytes.Length, 8MB) - 1)] }
+        $text = [Text.Encoding]::UTF8.GetString($bytes)
+    } catch { return @() }
+    $hits = @()
+    if ($text -match '#ExternalSource') { $hits += '#ExternalSource' }
+    if ($text.Contains([char]0x2028) -or $text.Contains([char]0x2029)) { $hits += 'U+2028/U+2029' }
+    if ($text -match '(?i)Shared\s+Sub\s+New' -and $text -match '(?i)HttpContext\.Current\.Response') {
+        $hits += 'Shared Sub New + HttpContext.Current.Response'
+    }
+    return $hits
+}
+
+function Save-NrForensicArtifacts {
+    param([string]$Folder)
+    $copied = 0
+    $markerHits = 0
+    $aspDir = Join-Path $Folder 'TemporaryAspNet'
+    $logDir = Join-Path $Folder 'IisLogs'
+    $httpErrDir = Join-Path $Folder 'HttpErr'
+    New-Item -ItemType Directory -Path $aspDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $httpErrDir -Force | Out-Null
+
+    foreach ($root in @(Get-NrTempAspNetRoots)) {
+        try {
+            $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Extension -eq '.compiled' -or $_.Name -like 'App_Web_*.dll' })
+            foreach ($f in $files) {
+                $markers = @(Test-NrCompiledAspNetMarkers -Path $f.FullName)
+                if ($markers.Count -eq 0 -and $f.Extension -ne '.compiled') { continue }
+                $rel = $f.FullName.Substring($root.Length).TrimStart('\')
+                $dest = Join-Path $aspDir $rel
+                $destParent = Split-Path $dest -Parent
+                if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+                try {
+                    Copy-Item -LiteralPath $f.FullName -Destination $dest -Force -ErrorAction Stop
+                    $copied++
+                    if ($markers.Count) {
+                        $markerHits++
+                        Write-NrLog ("Evidence marker in {0}: {1}" -f $f.FullName, ($markers -join ', ')) 'WARN'
+                    }
+                } catch { }
+            }
+        } catch { }
+    }
+
+    $iis = Get-NrIisState
+    foreach ($dir in @($iis.LogDirs)) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $recent = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*.log' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) } | Select-Object -First 30)
+        foreach ($f in $recent) {
+            try {
+                $dest = Join-Path $logDir ($f.Directory.Name + '_' + $f.Name)
+                Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+                $copied++
+            } catch { }
+        }
+    }
+    $httpErr = Join-Path $env:windir 'System32\LogFiles\HTTPERR'
+    if (Test-Path -LiteralPath $httpErr) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $httpErr -Filter '*.log' -File -ErrorAction SilentlyContinue | Select-Object -First 20)) {
+            try {
+                Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $httpErrDir $f.Name) -Force
+                $copied++
+            } catch { }
+        }
+    }
+    return [pscustomobject]@{ Copied = $copied; MarkerHits = $markerHits }
+}
+
+function Invoke-NrCompromisePreflight {
+    # On IIS hosts: run compromise check before patching/rebooting. Preserve forensic artifacts
+    # when indicators hit (and always when -SaveEvidence). Strong IOCs block reboot + key rotation.
+    param([switch]$ForceEvidence, [string]$ExistingFolder)
+    $result = [pscustomobject]@{
+        Ran = $false
+        ExitCode = $null
+        StrongIndicators = $false
+        EvidenceFolder = $null
+        Summary = 'not run'
+    }
+    $folder = $ExistingFolder
+    if (-not $folder) {
+        $folder = Join-Path $WorkDir ("Evidence-{0}-{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-NrAclLockedFolder -Folder $folder | Out-Null
+    }
+    $result.EvidenceFolder = $folder
+    Write-NrLog ("Compromise preflight: running Check-NemesIIS into {0}" -f $folder)
+    $code = 0
+    try {
+        $text = Get-NrRepoScript 'NemesIIS/Check-NemesIIS.ps1'
+        $null = & ([scriptblock]::Create($text)) -ReportFolder $folder -NoPause -NoExit -CalledFromRepair
+        $code = [int]$LASTEXITCODE
+    }
+    catch {
+        Write-NrLog ("Compromise preflight failed: {0}" -f $_.Exception.Message) 'WARN'
+        $result.Summary = 'check failed'
+        return $result
+    }
+    $result.Ran = $true
+    $result.ExitCode = $code
+    $strong = ($code -eq 1)
+    # Elevate to strong when compiled markers / persistence-like findings exist in report
+    try {
+        $csv = Get-ChildItem -LiteralPath $folder -Filter 'NemesIIS-*.csv' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($csv) {
+            $rows = @(Import-Csv -LiteralPath $csv.FullName -ErrorAction SilentlyContinue)
+            $strongNames = @(
+                'persistence', 'file IOC', 'file IOCs', 'compiled ASP.NET', 'WEB~1.CON',
+                'WinHost', 'netsvc', 'o_', 'webshell', 'aspnet_webadmin', 'iis2bleed pattern'
+            )
+            foreach ($row in $rows) {
+                if ($row.Status -ne 'REVIEW') { continue }
+                $blob = ('{0} {1} {2}' -f $row.Check, $row.Type, $row.Detail)
+                foreach ($n in $strongNames) {
+                    if ($blob -match [regex]::Escape($n) -or $blob -match $n) { $strong = $true; break }
+                }
+            }
+        }
+    } catch { }
+
+    if ($ForceEvidence -or $strong -or $code -eq 1) {
+        Write-NrLog 'Preserving high-signal forensic artifacts (Temporary ASP.NET Files, IIS/HTTPERR logs)...'
+        $art = Save-NrForensicArtifacts -Folder $folder
+        Write-NrLog ("Forensic artifacts copied={0} markerHits={1}" -f $art.Copied, $art.MarkerHits)
+        if ($art.MarkerHits -gt 0) { $strong = $true }
+    }
+
+    $result.StrongIndicators = [bool]$strong
+    if ($strong) {
+        $script:NrStrongCompromise = $true
+        Write-Host ''
+        Write-Host '********************************************************************************' -ForegroundColor Red
+        Write-Host ' ISOLATE AND REBUILD' -ForegroundColor Red
+        Write-Host ' Strong NemesIIS compromise indicators were found.' -ForegroundColor Red
+        Write-Host ' Patching does NOT invalidate stolen machine keys.' -ForegroundColor Red
+        Write-Host ' Key rotation does NOT remove webshells or persistence.' -ForegroundColor Red
+        Write-Host ' Automatic reboot and key rotation are BLOCKED for this run.' -ForegroundColor Red
+        Write-Host '********************************************************************************' -ForegroundColor Red
+        Write-Host ''
+        Write-NrLog 'ISOLATE AND REBUILD — strong compromise indicators; auto-reboot and key rotation skipped.' 'ERROR'
+        $result.Summary = 'STRONG_IOC (ISOLATE AND REBUILD)'
+    }
+    elseif ($code -eq 2) { $result.Summary = 'INCOMPLETE' }
+    elseif ($code -eq 0) { $result.Summary = 'NO_EVIDENCE_FOUND' }
+    else { $result.Summary = "REVIEW (exit $code)" }
+    $script:NrCompromiseSummary = $result.Summary
+    return $result
 }
 
 function Save-NrEvidence {
     $folder = Join-Path $WorkDir ("Evidence-{0}-{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmmss'))
-    New-Item -ItemType Directory -Path $folder -Force | Out-Null
-    & icacls.exe $folder /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+    New-NrAclLockedFolder -Folder $folder | Out-Null
     Write-NrLog "Saving evidence to $folder"
     $items = [ordered]@{
         'processes.csv'          = { param($f) Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CreationDate, ExecutablePath, CommandLine | Export-Csv -LiteralPath $f -NoTypeInformation }
@@ -1650,14 +2399,186 @@ function Save-NrEvidence {
         try { & $items[$name] (Join-Path $folder $name) }
         catch { Write-NrLog ("Evidence: could not save {0}: {1}" -f $name, $_.Exception.Message) 'WARN' -Verbose }
     }
-    Write-NrLog 'Evidence: running compromise check...'
-    try {
-        $text = Get-NrRepoScript 'NemesIIS/Check-NemesIIS.ps1'
-        $null = & ([scriptblock]::Create($text)) -ReportFolder $folder -NoPause -NoExit -CalledFromRepair
-        Write-NrLog ("Evidence: check exit code {0} (0 clean, 1 review, 2 incomplete)." -f $LASTEXITCODE)
-    }
-    catch { Write-NrLog ("Evidence: check failed: {0}" -f $_.Exception.Message) 'WARN' }
+    $null = Invoke-NrCompromisePreflight -ForceEvidence -ExistingFolder $folder
     Write-NrLog "Evidence saved to $folder"
+    return $folder
+}
+
+function Get-NrHttp2MitigateState {
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+    $state = [ordered]@{ EnableHttp2Tls = $null; EnableHttp2Cleartext = $null; EnableHttp3 = $null }
+    try {
+        $p = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
+        foreach ($k in @($state.Keys)) {
+            try { $state[$k] = $p.$k } catch { }
+        }
+    } catch { }
+    return [pscustomobject]$state
+}
+
+function Invoke-NrInterimMitigate {
+    # Opt-in CVE-2026-145705 (iis2bleed) interim mitigation.
+    if ($CheckOnly) {
+        $cur = Get-NrHttp2MitigateState
+        Write-NrLog ("InterimMitigate CheckOnly: EnableHttp2Tls={0} EnableHttp2Cleartext={1} EnableHttp3={2}" -f $cur.EnableHttp2Tls, $cur.EnableHttp2Cleartext, $cur.EnableHttp3)
+        Write-NrLog 'Would set EnableHttp2Tls=0, EnableHttp2Cleartext=0, EnableHttp3=0 (not applied in CheckOnly).'
+        return [pscustomobject]@{ Applied = $false; Summary = 'CheckOnly (not applied)' }
+    }
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+    try {
+        if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+        New-ItemProperty -LiteralPath $path -Name 'EnableHttp2Tls' -PropertyType DWord -Value 0 -Force | Out-Null
+        New-ItemProperty -LiteralPath $path -Name 'EnableHttp2Cleartext' -PropertyType DWord -Value 0 -Force | Out-Null
+        New-ItemProperty -LiteralPath $path -Name 'EnableHttp3' -PropertyType DWord -Value 0 -Force | Out-Null
+    }
+    catch {
+        Write-NrLog ("InterimMitigate failed: {0}" -f $_.Exception.Message) 'ERROR'
+        return [pscustomobject]@{ Applied = $false; Summary = 'failed' }
+    }
+    Write-NrLog 'InterimMitigate applied: EnableHttp2Tls=0, EnableHttp2Cleartext=0, EnableHttp3=0' 'WARN'
+    Write-NrLog 'CAVEATS: machine-wide; breaks gRPC over HTTP/2; requires reboot or http.sys restart to take effect. Verify with: curl --http2 -I https://<host>/  (should negotiate HTTP/1.1).' 'WARN'
+    return [pscustomobject]@{ Applied = $true; Summary = 'HTTP/2+3 disabled (reboot/http.sys restart needed)' }
+}
+
+function Get-NrExposureTriage {
+    # Read-only exposure triage — never auto-modify.
+    $notes = @()
+    $appHost = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+    if (-not (Test-Path -LiteralPath $appHost)) {
+        return [pscustomobject]@{ Notes = @('IIS not present'); HasIis = $false }
+    }
+    try {
+        [xml]$xml = Get-Content -LiteralPath $appHost -Raw
+        $apps = @($xml.SelectNodes('//sites/site/application'))
+        if ($apps.Count -eq 0) {
+            $notes += 'IIS installed with no site applications — W3SVC can be stopped if unused.'
+        }
+        foreach ($pool in @($xml.SelectNodes('//applicationPools/add'))) {
+            $pm = $pool.SelectSingleNode('processModel')
+            if ($pm -and [string]$pm.GetAttribute('identityType') -eq 'LocalSystem') {
+                $notes += ("App pool '{0}' runs as LocalSystem (review)." -f $pool.GetAttribute('name'))
+            }
+        }
+    } catch { }
+
+    foreach ($wc in @(Get-NrIisSiteWebConfigPaths)) {
+        try {
+            $raw = Get-Content -LiteralPath $wc -Raw -ErrorAction Stop
+            if ($raw -match '(?i)targetFramework\s*=\s*"([0-9.]+)"') {
+                $tf = $Matches[1]
+                try {
+                    if ([version]$tf -lt [version]'4.6.2') {
+                        $notes += ("httpRuntime/@targetFramework={0} below 4.6.2 in {1}" -f $tf, $wc)
+                    }
+                } catch { }
+            }
+            if ($raw -match '(?i)maxUrlLength\s*=\s*"(\d+)"') {
+                $mul = [int]$Matches[1]
+                if ($mul -gt 4096) {
+                    $notes += ("Raised maxUrlLength={0} in {1}" -f $mul, $wc)
+                }
+            }
+        } catch { }
+    }
+    return [pscustomobject]@{ Notes = $notes; HasIis = $true }
+}
+
+function Get-NrIis2BleedSummary {
+    param($Os)
+    if ([int]$Os.Build -eq 14393) {
+        return 'CVE-2026-145705 (iis2bleed): Server 2016 not affected'
+    }
+    $record = Get-NrUpdateRecord
+    $covered = $false
+    if ($record.LatestCuMonth -and $record.LatestCuMonth -ge '2026-12') { $covered = $true }
+    foreach ($kb in @('5143580', '5143584', '5143582', '5143579', '5143578', '5143583', '5137282', '5137287', '5137284')) {
+        if ($record.Kbs.Contains($kb)) { $covered = $true; break }
+    }
+    $http = Get-NrHttp2MitigateState
+    $httpNote = ("EnableHttp2Tls={0};EnableHttp2Cleartext={1};EnableHttp3={2}" -f $http.EnableHttp2Tls, $http.EnableHttp2Cleartext, $http.EnableHttp3)
+    if ($covered) {
+        return ("CVE-2026-145705 (iis2bleed): covered by Dec 2026 CU ({0})" -f $httpNote)
+    }
+    return ("CVE-2026-145705 (iis2bleed): NOT confirmed patched — install Dec 8/10 cumulative update ({0})" -f $httpNote)
+}
+
+function Test-NrSystemWebDllFloors {
+    # Mirror DotNetUpdate floors for summary / NEEDS_REVIEW when WU and file versions disagree.
+    param($Os)
+    $release = 0
+    try { $release = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop).Release } catch { }
+    $net35 = $false
+    try { $net35 = ([int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5' -ErrorAction Stop).Install -eq 1) } catch { }
+    $fw = if ($release -ge 533320) { '481' } elseif ($release -ge 528040) { '48' } elseif ($release -ge 461808) { '472' } elseif ($release -gt 0) { 'older' } else { $null }
+    $minV4 = $null
+    if ($fw -eq '481') {
+        $minV4 = if ([int]$Os.Build -eq 26300) { [version]'4.8.10011.0' } else { [version]'4.8.9366.0' }
+    }
+    elseif ($fw -eq '48') { $minV4 = [version]'4.8.4813.0' }
+    elseif ($fw -in @('472', 'older')) { $minV4 = [version]'4.7.4152.0' }
+    $minV2 = $null
+    if ($net35) {
+        if ([int]$Os.Build -eq 14393) { $minV2 = [version]'2.0.50727.8990' }
+        elseif ([int]$Os.Build -eq 17763) { $minV2 = [version]'2.0.50727.9077' }
+        else { $minV2 = [version]'2.0.50727.9192' }
+    }
+    $below = @()
+    $checked = 0
+    foreach ($leaf in @('Microsoft.NET\Framework', 'Microsoft.NET\Framework64')) {
+        $root = Join-Path $env:windir $leaf
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'v*' } | ForEach-Object {
+            $dll = Join-Path $_.FullName 'System.Web.dll'
+            if (-not (Test-Path -LiteralPath $dll)) { return }
+            try {
+                $fvi = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll)
+                $ver = [version]('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
+                $isV2 = ($_.Name -like 'v2.*' -or $ver.Major -eq 2)
+                $min = if ($isV2) { $minV2 } else { $minV4 }
+                if (-not $min) { return }
+                $checked++
+                if ($ver -lt $min) {
+                    $below += [pscustomobject]@{ Path = $dll; FileVersion = $ver.ToString(); Minimum = $min.ToString() }
+                    Write-NrLog ("System.Web.dll BELOW floor: {0} file={1} min={2}" -f $dll, $ver, $min) 'WARN'
+                }
+                else {
+                    Write-NrLog ("System.Web.dll OK: {0} file={1} min={2}" -f $dll, $ver, $min)
+                }
+            } catch { }
+        }
+    }
+    # GAC copies
+    foreach ($gacLeaf in @('Microsoft.NET\assembly', 'assembly')) {
+        $gacRoot = Join-Path $env:windir $gacLeaf
+        if (-not (Test-Path -LiteralPath $gacRoot)) { continue }
+        Get-ChildItem -LiteralPath $gacRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'GAC*' } | ForEach-Object {
+            $sw = Join-Path $_.FullName 'System.Web'
+            if (-not (Test-Path -LiteralPath $sw)) { return }
+            Get-ChildItem -LiteralPath $sw -Recurse -Filter 'System.Web.dll' -File -ErrorAction SilentlyContinue | ForEach-Object {
+                try {
+                    $fvi = [Diagnostics.FileVersionInfo]::GetVersionInfo($_.FullName)
+                    $ver = [version]('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
+                    $isV2 = ($ver.Major -eq 2)
+                    $min = if ($isV2) { $minV2 } else { $minV4 }
+                    if (-not $min) { return }
+                    $checked++
+                    if ($ver -lt $min) {
+                        $below += [pscustomobject]@{ Path = $_.FullName; FileVersion = $ver.ToString(); Minimum = $min.ToString() }
+                    }
+                } catch { }
+            }
+        }
+    }
+    $staleW3 = @(Get-NrStaleW3wpBeforeSystemWeb)
+    foreach ($s in $staleW3) {
+        Write-NrLog ("w3wp.exe PID {0} started {1:o} before System.Web.dll write — restart/recycle needed." -f $s.ProcessId, $s.StartTime) 'WARN'
+    }
+    return [pscustomobject]@{
+        Checked = $checked
+        BelowFloor = $below
+        StaleW3wp = $staleW3
+        NeedsReview = ($below.Count -gt 0)
+    }
 }
 
 # --------------------------------------------------------------------------------------
@@ -1672,25 +2593,44 @@ if ($logPath) {
     Write-Host "Warning: Could not create log file. Continuing without file logging."
 }
 
+$lock = Test-NrEnterSingleInstance
+if (-not $lock.Acquired) {
+    Write-NrLog 'RESULT: ALREADY_RUNNING - another NemesIIS repair instance holds the lock.' 'ERROR'
+    Write-Host 'RESULT: ALREADY_RUNNING'
+    Close-NrLog
+    Complete-NemesIISRepair 1
+    return
+}
+try {
+
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
 Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
-Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6}" -f `
-    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly)
+Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8}" -f `
+    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen)
 if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
 $iis = Get-NrIisState
 Write-NrLog ("IIS installed={0} running={1} ASP.NET={2}" -f $iis.Installed, $iis.Running, $iis.AspNet)
 
+# Read-only exposure triage (never auto-modify)
+$triage = Get-NrExposureTriage
+foreach ($n in @($triage.Notes)) { Write-NrLog ("Exposure triage: {0}" -f $n) 'WARN' }
+
+$iis2bleedSummary = Get-NrIis2BleedSummary -Os $os
+Write-NrLog $iis2bleedSummary
+
 # -CheckOnly with IIS present always includes a read-only ASP.NET key audit
 if ($CheckOnly -and $iis.Installed) { $AuditAspKeys = $true }
 
-if ($AspKeysOnly -and -not ($AuditAspKeys -or $RotateAspKeys)) {
-    Write-NrLog '-AspKeysOnly requires -AuditAspKeys and/or -RotateAspKeys (or the *Only convenience switches).' 'ERROR'
+if ($AspKeysOnly -and -not ($AuditAspKeys -or $RotateAspKeys -or $ConvertExplicitKeysToAutoGen)) {
+    Write-NrLog '-AspKeysOnly requires -AuditAspKeys and/or -RotateAspKeys (or the *Only convenience switches) or -ConvertExplicitKeysToAutoGen.' 'ERROR'
     Close-NrLog
+    Release-NrSingleInstance
     Complete-NemesIISRepair 1
     return
 }
+if ($ConvertExplicitKeysToAutoGen) { $RotateAspKeys = $true }
 
 # Use role-appropriate wording for NoIIS case (fix issue #3)
 $noIisDetail = if ($os.Role -eq 'Workstation') { 'workstation, IIS is not installed' } else { 'IIS is not installed' }
@@ -1708,6 +2648,17 @@ if ($iis.Installed) {
 
 $aspKeysSummary = 'not run'
 $aspKeysFailed = $false
+$interimSummary = 'not run'
+$dotnetNeedsReview = $false
+$systemWebSummary = 'not checked'
+$diskSkip = $false
+
+if ($InterimMitigate) {
+    Write-Host ''
+    Write-NrLog 'Interim mitigate (CVE-2026-145705 / iis2bleed)'
+    $im = Invoke-NrInterimMitigate
+    $interimSummary = $im.Summary
+}
 
 # ---- Keys-only mode: skip WU / .NET patching and reboot scheduling ----
 if ($AspKeysOnly) {
@@ -1715,8 +2666,12 @@ if ($AspKeysOnly) {
     Write-Host '================================================================================'
     Write-NrLog 'ASP.NET keys-only mode: skipping Windows Update / .NET patching and reboot scheduling.'
     Write-Host '================================================================================'
-    if ($SaveEvidence) {
-        Write-NrLog 'Step: Saving evidence (before key changes).'
+    if ($iis.Installed) {
+        Write-NrLog 'Step: Compromise preflight / evidence (before key changes).'
+        if ($SaveEvidence) { Save-NrEvidence }
+        else { $null = Invoke-NrCompromisePreflight }
+    }
+    elseif ($SaveEvidence) {
         Save-NrEvidence
     }
     if ($AuditAspKeys) {
@@ -1728,20 +2683,28 @@ if ($AspKeysOnly) {
     if ($RotateAspKeys) {
         Write-Host ''
         Write-NrLog 'ASP.NET keys: rotation'
-        $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
-            -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools
-        if ($rot.Skipped) {
-            $aspKeysSummary = $rot.Summary
+        $patchGate = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:$true
+        if (-not $patchGate.Ready) {
+            Write-NrLog ("ASP.NET key rotation deferred: {0}" -f $patchGate.Reason) 'WARN'
+            $aspKeysSummary = "rotation deferred ({0})" -f $patchGate.Reason
         }
         else {
-            $aspKeysSummary = $rot.Summary
-            if ($rot.RecycledPools -gt 0) {
-                $aspKeysSummary = "{0}; recycled {1} app pool(s)" -f $aspKeysSummary, $rot.RecycledPools
+            $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
+                -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools `
+                -ConvertToAutoGen:$ConvertExplicitKeysToAutoGen
+            if ($rot.Skipped) {
+                $aspKeysSummary = $rot.Summary
             }
-            if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
+            else {
+                $aspKeysSummary = $rot.Summary
+                if ($rot.RecycledPools -gt 0) {
+                    $aspKeysSummary = "{0}; recycled {1} app pool(s)" -f $aspKeysSummary, $rot.RecycledPools
+                }
+                if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
+            }
         }
     }
-    $finalCode = if ($aspKeysFailed) { 1 } else { 0 }
+    $finalCode = if ($aspKeysFailed -or $script:NrStrongCompromise) { 1 } else { 0 }
     Write-Host ''
     Write-Host '================================================================================'
     Write-Host 'SUMMARY'
@@ -1749,23 +2712,35 @@ if ($AspKeysOnly) {
     Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr)
     Write-Host 'Windows Update: skipped (AspKeysOnly)'
     Write-Host 'CVE-2026-142748: skipped (AspKeysOnly)'
+    Write-Host ("{0}" -f $iis2bleedSummary)
     Write-Host 'Restart: skipped (AspKeysOnly)'
+    Write-Host ("Compromise: {0}" -f $script:NrCompromiseSummary)
     Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
+    Write-Host ("InterimMitigate: {0}" -f $interimSummary)
     Write-Host ("Exit code: {0} ({1})" -f $finalCode, $(if ($finalCode -eq 0) { 'ok' } else { 'error' }))
+    $resultLine = ("RESULT: AspKeysOnly exit={0} keys={1} compromise={2}" -f $finalCode, $aspKeysSummary, $script:NrCompromiseSummary)
+    Write-Host $resultLine
     if ($logPath) { Write-Host "Full log: $logPath" }
     Write-Host '================================================================================'
     Write-Host ''
     Close-NrLog
+    Release-NrSingleInstance
     Complete-NemesIISRepair $finalCode
     return
 }
 
-if ($SaveEvidence) {
+# Compromise check BEFORE patching/rebooting on IIS hosts (always); full snapshot when -SaveEvidence
+if ($iis.Installed -or $SaveEvidence) {
     Write-Host ''
     Write-Host '================================================================================'
-    Write-NrLog 'Step 1/4: Saving evidence (before patching). Missing patches shown here get installed next.'
+    Write-NrLog $(if ($SaveEvidence) {
+        'Step 1/4: Saving evidence + compromise check (before patching). Missing patches shown here get installed next.'
+    } else {
+        'Step: Compromise preflight before patching (IIS present).'
+    })
     Write-Host '================================================================================'
-    Save-NrEvidence
+    if ($SaveEvidence) { Save-NrEvidence }
+    else { $null = Invoke-NrCompromisePreflight }
 }
 
 $restartNeeded = $false
@@ -1777,10 +2752,39 @@ $dotnetKbInstalled = $false
 $installTimedOut = $false
 
 # Compute step numbers (fix: (if ...) is invalid syntax, needs plain assignment)
-$stepTotal = if ($SaveEvidence) { 4 } else { 3 }
-$stepOob = if ($SaveEvidence) { 2 } else { 1 }
-$stepDotnet = if ($SaveEvidence) { 3 } else { 2 }
-$stepRestart = if ($SaveEvidence) { 4 } else { 3 }
+$didPreflight = ($iis.Installed -or $SaveEvidence)
+$stepTotal = if ($didPreflight) { 4 } else { 3 }
+$stepOob = if ($didPreflight) { 2 } else { 1 }
+$stepDotnet = if ($didPreflight) { 3 } else { 2 }
+$stepRestart = if ($didPreflight) { 4 } else { 3 }
+
+# Disk-space + Server 2016 SSU preflights before downloading/installing
+$record = Get-NrUpdateRecord
+if (-not $CheckOnly) {
+    $disk = Test-NrFreeDiskSpaceForCu -Os $os
+    if (-not $disk.Ok) {
+        Write-NrLog $disk.Message 'ERROR'
+        $diskSkip = $true
+        $failed = $true
+    }
+    else {
+        Write-NrLog ("Disk-space preflight OK: ~{0} GB free (need ~{1} GB)." -f $disk.FreeGb, $disk.NeedGb)
+    }
+    $ssu = Test-NrServer2016Ssu -Os $os -Record $record
+    if ($ssu.Needed) {
+        Write-NrLog ("Server 2016 servicing stack KB{0} is missing; installing before .NET/CU work." -f $ssu.Kb) 'WARN'
+        $ssuRes = Install-NrCatalogKbSimple -Kb $ssu.Kb -Os $os
+        if ($ssuRes.Installed -or $ssuRes.RebootRequired) {
+            $restartNeeded = $true
+            $thisRunInstalledWithReboot = $true
+            $record = Get-NrUpdateRecord
+        }
+        elseif (-not $ssuRes.Completed -or $ssuRes.Failed) {
+            Write-NrLog ("SSU KB{0} install failed; KB5134786 may not apply cleanly." -f $ssu.Kb) 'ERROR'
+            $failed = $true
+        }
+    }
+}
 
 # ---- 1. Out-of-band Windows update ----
 Write-Host ''
@@ -1790,6 +2794,9 @@ Write-Host '====================================================================
 $relText = $(if ($os.Release) { ' ' + $os.Release } else { '' })
 Write-NrLog ("Detected: {0}{1}, build {2}.{3}, {4}" -f $os.Caption, $relText, $os.Build, $os.Ubr, $os.Arch)
 if ($os.CimBuild -and $os.CimBuild -ne $os.Build) { Write-NrLog ("Registry build {0} and WMI build {1} disagree. Using the registry value." -f $os.Build, $os.CimBuild) 'WARN' }
+if ([int]$os.Build -eq 22631) {
+    Write-NrLog 'Windows 11 23H2 (build 22631): out-of-band / KB5137286 catalog coverage may be incomplete — verify patches manually if status looks wrong.' 'WARN'
+}
 $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $os.Build -and ($null -eq $_.Server -or $_.Server -eq $os.IsServer) } | Select-Object -First 1
 $oobStatus = 'NoFix'
 $oobDetail = ''
@@ -1799,6 +2806,10 @@ if (-not $oobRow) {
     }
     else { "Build $($os.Build) has no out-of-band update. Upgrade Windows to a supported version." }
     Write-NrLog $oobDetail 'WARN'
+}
+elseif ($diskSkip) {
+    Write-NrLog 'Skipping OOB install due to insufficient disk space.' 'ERROR'
+    $oobStatus = 'Missing'
 }
 else {
     $record = Get-NrUpdateRecord
@@ -1858,18 +2869,27 @@ Write-Host '====================================================================
 Write-NrLog ('Step {0}/{1}: .NET Framework update (CVE-2026-142748)' -f $stepDotnet, $stepTotal)
 Write-Host '================================================================================'
 $global:DotNetUpdateResultCode = $null
+$global:DotNetUpdateNeedsReview = $false
 
 # Bug fix #3: Capture pending state immediately before .NET install
 $dotnetPreRestartPending = Test-NrRestartPending
 
-try {
-    $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
-    $null = & ([scriptblock]::Create($text)) -FrameworkOnly -NoExit -CheckOnly:$CheckOnly
+if ($diskSkip) {
+    Write-NrLog 'Skipping .NET Framework install due to insufficient disk space.' 'ERROR'
+    $dotnetCode = 1
+    $failed = $true
 }
-catch { Write-NrLog ("DotNetUpdate failed: {0}" -f $_.Exception.Message) 'ERROR'; $failed = $true }
-$dotnetCode = $global:DotNetUpdateResultCode
-if ($null -eq $dotnetCode) { $dotnetCode = 1 }
-if ($dotnetCode -eq 1) { $failed = $true }
+else {
+    try {
+        $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $null = & ([scriptblock]::Create($text)) -FrameworkOnly -NoExit -CheckOnly:$CheckOnly
+    }
+    catch { Write-NrLog ("DotNetUpdate failed: {0}" -f $_.Exception.Message) 'ERROR'; $failed = $true }
+    $dotnetCode = $global:DotNetUpdateResultCode
+    if ($null -eq $dotnetCode) { $dotnetCode = 1 }
+    if ($dotnetCode -eq 1) { $failed = $true }
+    if ($global:DotNetUpdateNeedsReview) { $dotnetNeedsReview = $true }
+}
 
 # Requirement c: Check if .NET actually installed something this run (bug fix #3)
 # Capture state immediately after to avoid OOB false positives
@@ -1884,6 +2904,24 @@ if ($dotnetCode -eq 0 -and -not $CheckOnly) {
     elseif ($dotnetPostRestartPending) {
         Write-NrLog '.NET Framework reports success; restart was already pending before .NET ran.'
     }
+}
+
+# Verify System.Web.dll file versions (Framework / Framework64 / GAC); NEEDS_REVIEW on disagreement
+$swCheck = Test-NrSystemWebDllFloors -Os $os
+if ($swCheck.NeedsReview) {
+    $dotnetNeedsReview = $true
+    $systemWebSummary = ("NEEDS_REVIEW ({0} copy(ies) below floor)" -f $swCheck.BelowFloor.Count)
+    Write-NrLog 'System.Web.dll file version and KB/WU status disagree or are below floor — NEEDS_REVIEW.' 'WARN'
+}
+elseif ($swCheck.Checked -gt 0) {
+    $systemWebSummary = ("OK ({0} copy(ies) checked)" -f $swCheck.Checked)
+}
+else {
+    $systemWebSummary = 'no System.Web.dll copies found'
+}
+if ($swCheck.StaleW3wp.Count -gt 0) {
+    $restartNeeded = $true
+    $systemWebSummary = "$systemWebSummary; stale w3wp needs recycle/reboot"
 }
 $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix for this Windows version (see above)' } default { 'error (see above)' } }
 
@@ -1905,9 +2943,14 @@ if ($AuditAspKeys -or $RotateAspKeys) {
         }
         else {
             Write-NrLog ("ASP.NET key rotation: {0}" -f $patchGate.Reason)
+            # Recycle app pools in combined mode too so old keys do not stay live in w3wp.exe.
             $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
-                -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint
+                -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools `
+                -ConvertToAutoGen:$ConvertExplicitKeysToAutoGen
             $aspKeysSummary = $rot.Summary
+            if ($rot.RecycledPools -gt 0) {
+                $aspKeysSummary = "{0}; recycled {1} app pool(s)" -f $aspKeysSummary, $rot.RecycledPools
+            }
             if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
         }
     }
@@ -1946,23 +2989,33 @@ if ($failed) {
 }
 
 # Call the decision function (bug fix #1: clean if/elseif chain)
-$rebootResult = Get-NrRebootDecision `
-    -RestartNeeded $restartNeeded `
-    -CheckOnlyMode $CheckOnly `
-    -RebootRequested $Reboot `
-    -InstallTimedOut $installTimedOut `
-    -ThisRunInstalledWithReboot $thisRunInstalledWithReboot `
-    -Failed $failed `
-    -OobKbInstalled $oobKbInstalled `
-    -DotnetKbInstalled $dotnetKbInstalled `
-    -ExposureResult $exposure.Result `
-    -IgnoreExchange:$IgnoreExchange `
-    -IgnoreRds:$IgnoreRds `
-    -IgnoreCluster:$IgnoreCluster `
-    -IgnoreSharePoint:$IgnoreSharePoint `
-    -RebootWindowMinutes $RebootWindowMinutes `
-    -ServicingWaitMinutes $ServicingWaitMinutes `
-    -PartialFailureNote $partialFailureNote
+if ($script:NrStrongCompromise) {
+    $rebootResult = [pscustomobject]@{
+        Decision = 'No'
+        Reason = 'ISOLATE AND REBUILD — strong compromise indicators; automatic reboot blocked (patching does not invalidate stolen keys; rotation does not remove webshells/persistence)'
+        DelaySeconds = 0
+        RebootTimeLocal = $null
+    }
+}
+else {
+    $rebootResult = Get-NrRebootDecision `
+        -RestartNeeded $restartNeeded `
+        -CheckOnlyMode $CheckOnly `
+        -RebootRequested $Reboot `
+        -InstallTimedOut $installTimedOut `
+        -ThisRunInstalledWithReboot $thisRunInstalledWithReboot `
+        -Failed $failed `
+        -OobKbInstalled $oobKbInstalled `
+        -DotnetKbInstalled $dotnetKbInstalled `
+        -ExposureResult $exposure.Result `
+        -IgnoreExchange:$IgnoreExchange `
+        -IgnoreRds:$IgnoreRds `
+        -IgnoreCluster:$IgnoreCluster `
+        -IgnoreSharePoint:$IgnoreSharePoint `
+        -RebootWindowMinutes $RebootWindowMinutes `
+        -ServicingWaitMinutes $ServicingWaitMinutes `
+        -PartialFailureNote $partialFailureNote
+}
 
 $rebootDecision = $rebootResult.Decision
 $rebootReason = $rebootResult.Reason
@@ -1998,7 +3051,8 @@ if ($doReboot) {
 }
 
 # Crisp final summary
-$finalCode = if ($failed -or $aspKeysFailed) { 1 }
+$finalCode = if ($failed -or $aspKeysFailed -or $script:NrStrongCompromise) { 1 }
+elseif ($dotnetNeedsReview) { 2 }
 elseif ($oobStatus -in 'Missing', 'NoFix' -or $dotnetCode -eq 2) { 2 }
 elseif ($restartNeeded -and -not $doReboot) { 3 }
 else { 0 }
@@ -2012,7 +3066,7 @@ Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Buil
 # Windows update status
 $oobLine = switch ($oobStatus) {
     'Active' { 'Installed' }
-    'PendingRestart' { 'Installed' }
+    'PendingRestart' { 'Installed (PendingRestart)' }
     'Missing' { 'Failed' }
     'Failed' { 'Failed' }
     'NoFix' { "No fix for this Windows" }
@@ -2020,12 +3074,13 @@ $oobLine = switch ($oobStatus) {
 Write-Host ("{0}: {1}" -f $OobFixCve, $oobLine)
 
 # .NET update status
-$dotnetLine = switch ($dotnetCode) {
-    0 { 'Installed' }
-    2 { 'No fix for this Windows' }
-    default { 'Failed' }
-}
+$dotnetLine = if ($dotnetNeedsReview) { 'NEEDS_REVIEW (KB/WU vs System.Web.dll disagree or below floor)' }
+elseif ($dotnetCode -eq 0) { 'Installed' }
+elseif ($dotnetCode -eq 2) { 'No fix for this Windows' }
+else { 'Failed' }
 Write-Host ("CVE-2026-142748: {0}" -f $dotnetLine)
+Write-Host ("System.Web.dll: {0}" -f $systemWebSummary)
+Write-Host ("{0}" -f $iis2bleedSummary)
 
 # Restart line
 if ($doReboot) {
@@ -2037,16 +3092,28 @@ if ($doReboot) {
     Write-Host "Restart: Not needed"
 }
 
+Write-Host ("Compromise: {0}" -f $script:NrCompromiseSummary)
 Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
+Write-Host ("InterimMitigate: {0}" -f $interimSummary)
+foreach ($n in @($triage.Notes | Select-Object -First 5)) {
+    Write-Host ("Exposure: {0}" -f $n)
+}
 
 # Exit code
 $statusText = switch ($finalCode) {
     0 { 'patched' }
     1 { 'error' }
-    2 { 'not fully patched' }
+    2 { 'not fully patched / needs review' }
     3 { 'patched, restart needed' }
 }
 Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
+# Machine-readable summary line for ScreenConnect/RMM parsing
+$resultLine = ('RESULT: exit={0} oob={1} dotnet={2} systemweb={3} restart={4} keys={5} compromise={6} iis2bleed={7}' -f `
+    $finalCode, $oobStatus, $(if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { $dotnetCode }), `
+    $(if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { 'OK' }), `
+    $(if ($doReboot) { 'SCHEDULED' } elseif ($restartNeeded) { 'NEEDED' } else { 'NO' }), `
+    $aspKeysSummary, $script:NrCompromiseSummary, $(if ($iis2bleedSummary -match 'not affected|covered') { 'OK' } else { 'CHECK' }))
+Write-Host $resultLine
 if ($logPath) {
     Write-Host "Full log: $logPath"
 }
@@ -2054,5 +3121,10 @@ Write-Host '====================================================================
 Write-Host ''
 
 Close-NrLog
+Release-NrSingleInstance
 Complete-NemesIISRepair $finalCode
 return
+
+} finally {
+    Release-NrSingleInstance
+}

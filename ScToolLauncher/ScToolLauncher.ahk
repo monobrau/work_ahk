@@ -42,7 +42,7 @@ if FileExist(LauncherEnabledPath) {
 ;        ScanOnly RunOnly PositionalDry Domain CacheBust RebootAdvisory AlwaysNote ConnectSecure
 ;        SkipIfRunning ResetPlatform SentinelOneInstall SentinelOneUnload HuntressInstall AutomateGpo ScreenConnectGpo WebrootUninstallGpo BackupsOnlyDefault ClearAllBackupContent
 ;        PowerIdle FastStartup EolAudit EolAuditGpo PupBlock
-;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary SaveEvidence IgnoreExchange AspKeys Help StaleAge
+;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys Help StaleAge
 HelpIntroText := Format("
 (
 SC Tool Launcher copies a ScreenConnect-ready snippet to the clipboard.
@@ -1105,7 +1105,7 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "TimeoutUpdate", 1800000,
         "Flags", "ScanOnly NoExit AlwaysNote",
         "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run the .NET updater for that.",
-        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 clean, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
+        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
     ),
     Map(
         "Category", "Untested",
@@ -1116,12 +1116,12 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.2.0",
+        "UaVer", "1.3.0",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange AspKeys NoExit AlwaysNote",
-        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
+        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
+        "ClipboardNote", "NOTE: NemesIIS repair v1.3.0 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
     ),
     Map(
         "Category", "Antivirus",
@@ -1661,6 +1661,8 @@ ShowGui(*) {
     gCtrls["IncludeSummary"] := gGui.Add("Checkbox", "vOptIncludeSummary", "Include summary and suggestions")
     gCtrls["SaveEvidence"] := gGui.Add("Checkbox", "vOptSaveEvidence", "Save evidence first (before any change or restart)")
     gCtrls["IgnoreExchange"] := gGui.Add("Checkbox", "vOptIgnoreExchange", "Include Exchange servers in restart")
+    gCtrls["InterimMitigate"] := gGui.Add("Checkbox", "vOptInterimMitigate", "Interim iis2bleed mitigate (disable HTTP/2+3)")
+    gCtrls["ConvertExplicitKeys"] := gGui.Add("Checkbox", "vOptConvertExplicitKeys", "Convert explicit machineKey to AutoGen (single-server)")
     gCtrls["LblAspKeys"] := gGui.Add("Text", "Section", "ASP.NET machine keys")
     gCtrls["AspKeysMode"] := gGui.Add("DropDownList", "w" UiContentW " vAspKeysMode", ["Off", "Audit only", "Rotate with repair", "Rotate keys only"])
     gCtrls["AspKeysMode"].Choose(1)
@@ -1776,6 +1778,7 @@ ShowGui(*) {
         "LblOptions", "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
         "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning", "ResetPlatform",
         "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
+        "InterimMitigate", "ConvertExplicitKeys",
         "LblAspKeys", "AspKeysMode",
         "LblHuntressRebootAt", "HuntressRebootAt",
         "LblProduct", "Product", "ProductMulti",
@@ -1878,6 +1881,7 @@ ReflowGui() {
             || key = "IncludeBrowsers" || key = "Uninstall" || key = "Detailed" || key = "BlockReinstall"
             || key = "RemoveSupportAssistant" || key = "ClearAllBackupContent" || key = "SkipIfRunning"
             || key = "ResetPlatform" || key = "AutoReboot" || key = "AllowServer" || key = "SkipFido" || key = "IncludeSummary" || key = "SaveEvidence" || key = "IgnoreExchange"
+            || key = "InterimMitigate" || key = "ConvertExplicitKeys"
             || key = "S1Quiet" || key = "AutomateLinkToDomain")
             ch := 20
 
@@ -2199,6 +2203,7 @@ RefreshOptionEnable(*) {
             "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
             "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning",
             "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
+            "InterimMitigate", "ConvertExplicitKeys",
             "LblAspKeys", "AspKeysMode",
             "LblHuntressRebootAt", "HuntressRebootAt",
             "LblProduct", "Product", "ProductMulti", "LblPupFamily", "PupFamily",
@@ -2268,6 +2273,8 @@ RefreshOptionEnable(*) {
     showIncludeSummary := ToolHasFlag(t, "IncludeSummary")
     showSaveEvidence := ToolHasFlag(t, "SaveEvidence")
     showIgnoreExchange := ToolHasFlag(t, "IgnoreExchange")
+    showInterimMitigate := ToolHasFlag(t, "InterimMitigate")
+    showConvertExplicitKeys := ToolHasFlag(t, "ConvertExplicitKeys")
     showAspKeys := ToolHasFlag(t, "AspKeys")
     showSentinelOne := ToolHasFlag(t, "SentinelOneInstall")
     showSentinelOneUnload := ToolHasFlag(t, "SentinelOneUnload")
@@ -2314,6 +2321,8 @@ RefreshOptionEnable(*) {
     SetCtrlShown(gCtrls["IncludeSummary"], showIncludeSummary)
     SetCtrlShown(gCtrls["SaveEvidence"], showSaveEvidence)
     SetCtrlShown(gCtrls["IgnoreExchange"], showIgnoreExchange)
+    SetCtrlShown(gCtrls["InterimMitigate"], showInterimMitigate)
+    SetCtrlShown(gCtrls["ConvertExplicitKeys"], showConvertExplicitKeys)
     SetCtrlShown(gCtrls["LblAspKeys"], showAspKeys)
     SetCtrlShown(gCtrls["AspKeysMode"], showAspKeys)
     if (showHuntress) {
@@ -2429,7 +2438,7 @@ RefreshOptionEnable(*) {
 
     anyOpt := showForce || showForceApp || showBrowsers || showUninstall || showDetailed
         || showBlock || showRmHpsa || showClearAllBackup || showSkipIfRunning || showResetPlatform
-        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showSaveEvidence || showIgnoreExchange || showAspKeys || showGpoLink
+        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showSaveEvidence || showIgnoreExchange || showInterimMitigate || showConvertExplicitKeys || showAspKeys || showGpoLink
     SetCtrlShown(gCtrls["LblOptions"], anyOpt)
 
     ; Find-only tools: hide "Apply" mode entirely
@@ -2763,6 +2772,10 @@ BuildSwitches(tool, isScan, isCommands) {
         sw.Push("-SaveEvidence")
     if ToolHasFlag(tool, "IgnoreExchange") && CtrlActive(gCtrls["IgnoreExchange"]) && gCtrls["IgnoreExchange"].Value
         sw.Push("-IgnoreExchange")
+    if ToolHasFlag(tool, "InterimMitigate") && CtrlActive(gCtrls["InterimMitigate"]) && gCtrls["InterimMitigate"].Value
+        sw.Push("-InterimMitigate")
+    if ToolHasFlag(tool, "ConvertExplicitKeys") && CtrlActive(gCtrls["ConvertExplicitKeys"]) && gCtrls["ConvertExplicitKeys"].Value
+        sw.Push("-ConvertExplicitKeysToAutoGen")
 
     if ToolHasFlag(tool, "Delete") && !isScan
         sw.Push("-Delete")
@@ -3471,6 +3484,10 @@ DescribeSelection(tool, isScan) {
         parts.Push("Save evidence")
     if CtrlActive(gCtrls["IgnoreExchange"]) && gCtrls["IgnoreExchange"].Value
         parts.Push("Include Exchange in restart")
+    if CtrlActive(gCtrls["InterimMitigate"]) && gCtrls["InterimMitigate"].Value
+        parts.Push("Interim iis2bleed mitigate")
+    if CtrlActive(gCtrls["ConvertExplicitKeys"]) && gCtrls["ConvertExplicitKeys"].Value
+        parts.Push("Convert explicit machineKey to AutoGen")
     if CtrlActive(gCtrls["AspKeysMode"]) && gCtrls["AspKeysMode"].Text != "Off"
         parts.Push("ASP.NET keys=" gCtrls["AspKeysMode"].Text)
     if CtrlActive(gCtrls["SkipFido"]) && gCtrls["SkipFido"].Value

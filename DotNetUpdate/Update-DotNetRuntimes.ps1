@@ -13,6 +13,8 @@
     Update offers (previews skipped), then checks the December 2026 security update for
     CVE-2026-142748 for this Windows build and .NET Framework version. When that update is still
     missing, the package is downloaded from the Microsoft Update Catalog and installed with wusa.
+    Also verifies System.Web.dll file versions (Framework / Framework64 / GAC) against the
+    CVE-2026-142748 security floors; KB/WU alone is not trusted when the DLL is still below floor.
 
 .PARAMETER CheckOnly
     Report status only; do not download or install.
@@ -51,7 +53,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.2.0'
+$ScriptVersion = '1.3.0'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -68,6 +70,8 @@ $FrameworkFixTable = @(
     [pscustomobject]@{ Builds = @(28000); Fw = @('481'); Kb = '5137297'; Cu = $true; Product = '.NET Framework 4.8.1 (Windows 11 26H1)' }
     [pscustomobject]@{ Builds = @(28000); Fw = @('35'); Kb = '5138063'; Cu = $false; Product = '.NET Framework 3.5 (Windows 11 26H1)' }
     [pscustomobject]@{ Builds = @(26100, 26200); Fw = @('481'); Kb = '5137282'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Windows 11 24H2/25H2, Server 2025)' }
+    # KB5137286 may be absent from the Update Catalog; file-version floors still apply (see Test-SystemWebSecurityFloor).
+    [pscustomobject]@{ Builds = @(22631); Fw = @('481'); Kb = '5137286'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Windows 11 23H2)' }
     [pscustomobject]@{ Builds = @(20348); Fw = @('48'); Kb = '5137287'; Cu = $true; Product = '.NET Framework 3.5 and 4.8 (Server 2022)' }
     [pscustomobject]@{ Builds = @(20348); Fw = @('481'); Kb = '5137284'; Cu = $true; Product = '.NET Framework 3.5 and 4.8.1 (Server 2022)' }
     [pscustomobject]@{ Builds = @(19044, 19045); Fw = @('48'); Kb = '5137288'; Cu = $true; Product = '.NET Framework 3.5 and 4.8 (Windows 10 21H2/22H2)' }
@@ -524,6 +528,214 @@ function Test-FrameworkFixInstalled {
     return $false
 }
 
+function Find-SystemWebDllPaths {
+    # Framework (32-bit), Framework64, and GAC copies under Microsoft.NET\assembly and legacy \assembly.
+    $found = New-Object System.Collections.Generic.List[string]
+    $windir = $env:windir
+    if ([string]::IsNullOrWhiteSpace($windir)) { $windir = $env:SystemRoot }
+
+    foreach ($leaf in @('Microsoft.NET\Framework', 'Microsoft.NET\Framework64')) {
+        $root = Join-Path $windir $leaf
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'v*' } |
+            ForEach-Object {
+                $dll = Join-Path $_.FullName 'System.Web.dll'
+                if (Test-Path -LiteralPath $dll) { [void]$found.Add($dll) }
+            }
+    }
+
+    foreach ($leaf in @('Microsoft.NET\assembly', 'assembly')) {
+        $gacRoot = Join-Path $windir $leaf
+        if (-not (Test-Path -LiteralPath $gacRoot)) { continue }
+        Get-ChildItem -LiteralPath $gacRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'GAC*' } |
+            ForEach-Object {
+                $swDir = Join-Path $_.FullName 'System.Web'
+                if (-not (Test-Path -LiteralPath $swDir)) { return }
+                Get-ChildItem -LiteralPath $swDir -Recurse -Filter 'System.Web.dll' -File -ErrorAction SilentlyContinue |
+                    ForEach-Object { [void]$found.Add($_.FullName) }
+            }
+    }
+
+    return @($found | Select-Object -Unique)
+}
+
+function Get-SystemWebDllInfo {
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $fvi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        $verText = [string]$fvi.FileVersion
+        $ver = ConvertTo-DnVersion $verText
+        if (-not $ver) {
+            try {
+                $ver = [version]('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
+                $verText = $ver.ToString()
+            }
+            catch { }
+        }
+        $line = 'v4'
+        if ($Path -match '(?i)[\\/]v2\.0\.50727[\\/]' -or $Path -match '(?i)[\\/]v2\.0_') { $line = 'v2' }
+        elseif ($ver -and $ver.Major -eq 2) { $line = 'v2' }
+        elseif ($Path -match '(?i)[\\/]v4\.0') { $line = 'v4' }
+        [pscustomobject]@{
+            Path          = $Path
+            FileVersion   = $verText
+            VersionObj    = $ver
+            LastWriteTime = $item.LastWriteTime
+            Line          = $line
+        }
+    }
+    catch {
+        Write-DnLog ("Could not inspect System.Web.dll at {0}: {1}" -f $Path, $_.Exception.Message) 'WARN'
+        return $null
+    }
+}
+
+function Get-SystemWebMinimumVersion {
+    param(
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)][ValidateSet('v2', 'v4')][string]$Line
+    )
+    if ($Line -eq 'v2') {
+        # .NET 3.5 / 2.0 floors by Windows build (MSRC CVE-2026-142748).
+        if ($State.Build -eq 14393) { return [version]'2.0.50727.8990' }
+        if ($State.Build -eq 17763) { return [version]'2.0.50727.9077' }
+        # Server 2022/2025 (20348/26100+) and client SKUs use .9192.
+        return [version]'2.0.50727.9192'
+    }
+
+    switch ($State.Fw) {
+        '481' {
+            # Windows 11 26H2 (build 26300) ships a higher 4.8.1 floor.
+            if ([int]$State.Build -eq 26300) { return [version]'4.8.10011.0' }
+            return [version]'4.8.9366.0'
+        }
+        '48' { return [version]'4.8.4813.0' }
+        '472' { return [version]'4.7.4152.0' }
+        'older' { return [version]'4.7.4152.0' }
+        default { return $null }
+    }
+}
+
+function Get-SystemWebDllInventory {
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($path in @(Find-SystemWebDllPaths)) {
+        $info = Get-SystemWebDllInfo -Path $path
+        if ($info) { [void]$list.Add($info) }
+    }
+    return $list.ToArray()
+}
+
+function Test-SystemWebSecurityFloor {
+    param([Parameter(Mandatory)]$State)
+    $inventory = @(Get-SystemWebDllInventory)
+    $below = New-Object System.Collections.Generic.List[object]
+    $checked = New-Object System.Collections.Generic.List[object]
+    $needV4 = [bool]$State.Fw
+    $needV2 = [bool]$State.Net35
+    $minV4 = if ($needV4) { Get-SystemWebMinimumVersion -State $State -Line 'v4' } else { $null }
+    $minV2 = if ($needV2) { Get-SystemWebMinimumVersion -State $State -Line 'v2' } else { $null }
+
+    Write-DnLog ("System.Web.dll inventory: {0} copy(ies); floors v4>={1} v2>={2}" -f `
+            $inventory.Count,
+            $(if ($minV4) { $minV4 } else { 'n/a' }),
+            $(if ($minV2) { $minV2 } else { 'n/a' }))
+
+    foreach ($dll in $inventory) {
+        $min = $null
+        if ($dll.Line -eq 'v2') {
+            if (-not $needV2) { continue }
+            $min = $minV2
+        }
+        else {
+            if (-not $needV4) { continue }
+            $min = $minV4
+        }
+        if (-not $min) { continue }
+        $verText = if ($dll.FileVersion) { $dll.FileVersion } else { '(unknown)' }
+        $ok = ($dll.VersionObj -and ($dll.VersionObj -ge $min))
+        [void]$checked.Add([pscustomobject]@{
+                Path        = $dll.Path
+                FileVersion = $verText
+                Minimum     = $min.ToString()
+                Line        = $dll.Line
+                Patched     = [bool]$ok
+                LastWriteTime = $dll.LastWriteTime
+            })
+        $level = if ($ok) { 'INFO' } else { 'WARN' }
+        Write-DnLog ("  System.Web.dll {0}: file={1} min={2} {3}" -f $dll.Path, $verText, $min, $(if ($ok) { 'OK' } else { 'BELOW_FLOOR' })) $level
+        if (-not $ok) {
+            [void]$below.Add([pscustomobject]@{
+                    Path          = $dll.Path
+                    FileVersion   = $verText
+                    Minimum       = $min.ToString()
+                    Line          = $dll.Line
+                    LastWriteTime = $dll.LastWriteTime
+                })
+        }
+    }
+
+    $hasRelevant = $checked.Count -gt 0
+    if ($needV4 -and -not (@($checked | Where-Object { $_.Line -eq 'v4' }).Count)) {
+        Write-DnLog 'No Framework/Framework64/GAC v4 System.Web.dll found to verify.' 'WARN'
+    }
+    if ($needV2 -and -not (@($checked | Where-Object { $_.Line -eq 'v2' }).Count)) {
+        Write-DnLog 'No Framework/Framework64/GAC v2 System.Web.dll found to verify (.NET 3.5 enabled).' 'WARN'
+    }
+
+    [pscustomobject]@{
+        Inventory         = $inventory
+        Checked           = $checked.ToArray()
+        BelowFloor        = $below.ToArray()
+        HasRelevantDlls   = $hasRelevant
+        AllRelevantPatched = ($hasRelevant -and $below.Count -eq 0)
+        MinimumV4         = $minV4
+        MinimumV2         = $minV2
+    }
+}
+
+function Write-W3wpSystemWebRestartWarning {
+    param([Parameter(Mandatory)]$FileCheck)
+    $targets = @($FileCheck.Checked)
+    if ($targets.Count -eq 0 -and $FileCheck.Inventory) { $targets = @($FileCheck.Inventory) }
+    if ($targets.Count -eq 0) { return }
+
+    $newestWrite = $null
+    foreach ($t in $targets) {
+        if (-not $t.LastWriteTime) { continue }
+        if ($null -eq $newestWrite -or $t.LastWriteTime -gt $newestWrite) { $newestWrite = $t.LastWriteTime }
+    }
+    if (-not $newestWrite) { return }
+
+    $boot = $null
+    try { $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch {
+        try { $boot = [Management.ManagementDateTimeConverter]::ToDateTime((Get-WmiObject -Class Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime) } catch { }
+    }
+    $dllAfterBoot = ($boot -and ($newestWrite -gt $boot))
+
+    $procs = @()
+    try { $procs = @(Get-Process -Name w3wp -ErrorAction SilentlyContinue) } catch { }
+    if ($procs.Count -eq 0) {
+        if ($dllAfterBoot) {
+            Write-DnLog ("System.Web.dll was replaced after boot ({0:u} > boot {1:u}); no w3wp.exe running, but recycle app pools after IIS starts." -f $newestWrite, $boot) 'WARN'
+        }
+        return
+    }
+
+    foreach ($p in $procs) {
+        $start = $null
+        try { $start = $p.StartTime } catch { }
+        $staleByStart = ($start -and ($start -lt $newestWrite))
+        if ($staleByStart -or $dllAfterBoot) {
+            $startText = if ($start) { $start.ToString('u') } else { 'unknown' }
+            Write-DnLog ("w3wp.exe PID={0} StartTime={1} is older than System.Web.dll LastWriteTime={2:u} (or DLL replaced after boot). Recycle the app pool / restart IIS so workers load the patched DLL." -f `
+                    $p.Id, $startText, $newestWrite) 'WARN'
+        }
+    }
+}
+
 function Find-FrameworkWuUpdates {
     param([string[]]$MissingKbs)
     $disableAccess = $null
@@ -608,8 +820,22 @@ function Get-CatalogPackageUrls {
 
 function Install-FrameworkCatalogFix {
     param([Parameter(Mandatory)][string]$Kb, [Parameter(Mandatory)][string]$Arch)
-    $urls = @(Get-CatalogPackageUrls -Kb $Kb -Arch $Arch)
+    $urls = @()
+    try {
+        $urls = @(Get-CatalogPackageUrls -Kb $Kb -Arch $Arch)
+    }
+    catch {
+        if ($Kb -eq '5137286') {
+            Write-DnLog ("Windows 11 23H2 KB5137286: Update Catalog lookup failed ({0}). No crash; rely on Windows Update / System.Web.dll file versions." -f $_.Exception.Message) 'WARN'
+            return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $false; CatalogMissing = $true }
+        }
+        throw
+    }
     if ($urls.Count -eq 0) {
+        if ($Kb -eq '5137286') {
+            Write-DnLog 'Windows 11 23H2 (build 22631) KB5137286: no .msu in the Microsoft Update Catalog yet. Skipping catalog install; verify System.Web.dll file versions and use Windows Update when the package appears.' 'WARN'
+            return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $false; CatalogMissing = $true }
+        }
         Write-DnLog ("Catalog: no {0} .msu for KB{1}. Install it from Windows Update." -f $Arch, $Kb) 'WARN'
         return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
     }
@@ -650,6 +876,7 @@ function Install-FrameworkCatalogFix {
 function Invoke-DotNetFrameworkUpdate {
     Write-Host ''
     Write-DnLog '===== .NET FRAMEWORK / ASP.NET ====='
+    try { $global:DotNetUpdateNeedsReview = $false } catch { }
     $state = Get-DotNetFrameworkState
     if (-not $state.Fw -and -not $state.Net35) {
         Write-DnVerdict -Status '.NET FRAMEWORK - NOT DETECTED' -Detail 'No .NET Framework 3.5 or 4.x registration found.'
@@ -657,6 +884,10 @@ function Invoke-DotNetFrameworkUpdate {
     }
     Write-DnLog ("Windows build {0}.{1} ({2}) {3} | .NET Framework 4.x={4} (Release {5}) | 3.5 enabled={6}" -f `
             $state.Build, $state.Ubr, $state.DisplayVersion, $state.Arch, $state.FwLabel, $state.Release, $state.Net35)
+
+    if ([int]$state.Build -eq 22631) {
+        Write-DnLog 'Windows 11 23H2 (build 22631): KB5137286 may be missing from the Update Catalog; System.Web.dll file versions are authoritative when the KB is not listed.' 'WARN'
+    }
 
     $required = @(Get-FrameworkRequiredFixes -State $state)
     $record = Get-InstalledUpdateRecord
@@ -667,7 +898,32 @@ function Invoke-DotNetFrameworkUpdate {
         $have = Test-FrameworkFixInstalled -Row $r -Record $record
         Write-DnLog ("{0} KB{1} {2}: {3}" -f $FrameworkFixCve, $r.Kb, $r.Product, $(if ($have) { 'INSTALLED' } else { 'MISSING' }))
     }
-    $missing = @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
+    $kbMissing = @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
+    $kbSaysInstalled = (($required.Count -gt 0) -and ($kbMissing.Count -eq 0))
+
+    # File-version verification (CVE-2026-142748 System.Web.dll floors). Prefer UBR/file versions over stale hotpatch KB IDs.
+    $fileCheck = Test-SystemWebSecurityFloor -State $state
+    Write-W3wpSystemWebRestartWarning -FileCheck $fileCheck
+
+    $filePatched = [bool]$fileCheck.AllRelevantPatched
+    $fileChecked = [bool]$fileCheck.HasRelevantDlls
+    $needsReview = $false
+    if ($kbSaysInstalled -and $fileChecked -and -not $filePatched) {
+        $needsReview = $true
+        Write-DnLog ("{0}: KB/WU reports installed, but System.Web.dll is below the security floor. Do not trust KB alone." -f $FrameworkFixCve) 'WARN'
+    }
+
+    # Hotpatch / superseded-KB false-negatives: patched DLL counts as installed even when the original KB ID is gone.
+    $missing = @()
+    if ($filePatched -and $kbMissing.Count -gt 0) {
+        foreach ($r in $kbMissing) {
+            Write-DnLog ("KB{0} not listed, but System.Web.dll meets the {1} file-version floor; treating as installed." -f $r.Kb, $FrameworkFixCve)
+        }
+        $missing = @()
+    }
+    else {
+        $missing = $kbMissing
+    }
 
     $wu = Find-FrameworkWuUpdates -MissingKbs @($missing | ForEach-Object { [string]$_.Kb })
     $offered = @(if ($wu) { $wu.Updates })
@@ -676,17 +932,29 @@ function Invoke-DotNetFrameworkUpdate {
     }
 
     if ($CheckOnly) {
+        if ($needsReview) {
+            try { $global:DotNetUpdateNeedsReview = $true } catch { }
+            $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
+            Write-DnVerdict -Status 'NEEDS_REVIEW' `
+                -Detail ("{0}: KB/WU says installed but System.Web.dll is below floor. {1}. ResultCode=2 (Repair: check DotNetUpdateNeedsReview)." -f $FrameworkFixCve, $below)
+            return 2
+        }
         if ($missing.Count -gt 0 -or $offered.Count -gt 0) {
             Write-DnVerdict -Status '.NET FRAMEWORK - UPDATE AVAILABLE' `
                 -Detail ("{0} missing: {1}. Windows Update offers {2} .NET Framework update(s)." -f $FrameworkFixCve, $(if ($missing.Count) { ($missing | ForEach-Object { "KB$($_.Kb)" }) -join ', ' } else { 'none' }), $offered.Count)
             return 2
         }
         if ($required.Count -eq 0) {
+            if ($fileChecked -and $filePatched) {
+                Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' `
+                    -Detail ("No published KB row for build {0}, but System.Web.dll meets the {1} file-version floor." -f $state.Build, $FrameworkFixCve)
+                return 0
+            }
             Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
                 -Detail ("Build {0} has no {1} update. Upgrade Windows." -f $state.Build, $FrameworkFixCve)
             return 2
         }
-        Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' -Detail ("{0} security update is installed." -f $FrameworkFixCve)
+        Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' -Detail ("{0} security update is installed (KB/WU and/or System.Web.dll file versions)." -f $FrameworkFixCve)
         return 0
     }
 
@@ -709,14 +977,24 @@ function Invoke-DotNetFrameworkUpdate {
     }
 
     $record = Get-InstalledUpdateRecord
+    $fileCheck = Test-SystemWebSecurityFloor -State $state
+    $filePatched = [bool]$fileCheck.AllRelevantPatched
     $installedNow = @{}
     foreach ($r in @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })) {
+        # Skip catalog when file versions already satisfy the floor (hotpatch / CU already applied).
+        if ($filePatched) {
+            Write-DnLog ("KB{0} not listed, but System.Web.dll is already at/above floor; skipping catalog install." -f $r.Kb)
+            continue
+        }
         Write-DnLog ("KB{0} is still missing. Trying the Microsoft Update Catalog." -f $r.Kb)
         try {
             $res = Install-FrameworkCatalogFix -Kb $r.Kb -Arch $state.Arch
             if ($res.Installed) { $installedNow[$r.Kb] = $true }
             if ($res.RebootRequired) { $reboot = $true }
             if ($res.Failed) { $failures++ }
+            elseif ($res.CatalogMissing) {
+                Write-DnLog ("Catalog package for KB{0} unavailable; continuing without treating it as a hard install failure." -f $r.Kb) 'WARN'
+            }
         }
         catch {
             Write-DnLog ("Catalog install of KB{0} failed: {1}" -f $r.Kb, $_.Exception.Message) 'ERROR'
@@ -725,10 +1003,27 @@ function Invoke-DotNetFrameworkUpdate {
     }
 
     $record = Get-InstalledUpdateRecord
-    $stillMissing = @($required | Where-Object { -not $installedNow.ContainsKey($_.Kb) -and -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
+    $fileCheck = Test-SystemWebSecurityFloor -State $state
+    Write-W3wpSystemWebRestartWarning -FileCheck $fileCheck
+    $filePatched = [bool]$fileCheck.AllRelevantPatched
+    $fileChecked = [bool]$fileCheck.HasRelevantDlls
+
+    $stillMissingKb = @($required | Where-Object { -not $installedNow.ContainsKey($_.Kb) -and -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
+    if ($filePatched) { $stillMissing = @() } else { $stillMissing = $stillMissingKb }
+
+    $kbSaysInstalledNow = (($required.Count -gt 0) -and ($stillMissingKb.Count -eq 0))
+    $needsReview = ($kbSaysInstalledNow -and $fileChecked -and -not $filePatched)
+
     $rebootText = if ($reboot) { ' Reboot is required to finish. Not rebooting.' } else { '' }
     if ($reboot) { Write-DnLog 'PENDING_REBOOT' 'WARN' }
 
+    if ($needsReview) {
+        try { $global:DotNetUpdateNeedsReview = $true } catch { }
+        $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
+        Write-DnVerdict -Status 'NEEDS_REVIEW' `
+            -Detail ("{0}: KB/WU reports installed but System.Web.dll remains below floor. {1}.{2} ResultCode=2; DotNetUpdateNeedsReview=true." -f $FrameworkFixCve, $below, $rebootText)
+        return 2
+    }
     if ($stillMissing.Count -gt 0) {
         $list = ($stillMissing | ForEach-Object { "KB$($_.Kb)" }) -join ', '
         if ($failures -gt 0) {
@@ -739,6 +1034,11 @@ function Invoke-DotNetFrameworkUpdate {
         return 2
     }
     if ($required.Count -eq 0) {
+        if ($fileChecked -and $filePatched) {
+            Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' `
+                -Detail ("No published KB row for build {0}, but System.Web.dll meets the {1} file-version floor.{2}" -f $state.Build, $FrameworkFixCve, $rebootText)
+            return 0
+        }
         Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
             -Detail ("Build {0} has no {1} update. Upgrade Windows.{2}" -f $state.Build, $FrameworkFixCve, $rebootText)
         return 2
@@ -746,7 +1046,7 @@ function Invoke-DotNetFrameworkUpdate {
     if ($failures -gt 0) {
         Write-DnLog ("Note: {0} install step(s) failed, but the {1} update is installed." -f $failures, $FrameworkFixCve) 'WARN'
     }
-    Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' -Detail ("{0} security update is installed.{1}" -f $FrameworkFixCve, $rebootText)
+    Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' -Detail ("{0} security update is installed (KB/WU and/or System.Web.dll file versions).{1}" -f $FrameworkFixCve, $rebootText)
     return 0
 }
 

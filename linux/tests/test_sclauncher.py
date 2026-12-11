@@ -589,12 +589,22 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
     repair = tools["NemesIIS repair"]
     assert "AspKeys" in repair.flags
+    assert "InterimMitigate" in repair.flags
+    assert "ConvertExplicitKeys" in repair.flags
+    assert repair.ua_ver == "1.3.0"
     plain_cmd = build_snippet(repair, scan=False).splitlines()[3]
     assert "-SaveEvidence" not in plain_cmd
+    assert "-InterimMitigate" not in plain_cmd
+    assert "-ConvertExplicitKeysToAutoGen" not in plain_cmd
     evidence = build_snippet(repair, scan=True, options=frozenset({"SaveEvidence", "AutoReboot"}))
     assert evidence.splitlines()[3].endswith("-CheckOnly -SaveEvidence -Exit")
     rebooted_cmd = build_snippet(repair, scan=False, options=frozenset({"SaveEvidence", "AutoReboot"})).splitlines()[3]
     assert "-Reboot" in rebooted_cmd and "-SaveEvidence" in rebooted_cmd
+    mitigate_cmd = build_snippet(
+        repair, scan=False, options=frozenset({"InterimMitigate", "ConvertExplicitKeys"})
+    ).splitlines()[3]
+    assert "-InterimMitigate" in mitigate_cmd
+    assert "-ConvertExplicitKeysToAutoGen" in mitigate_cmd
     audit_cmd = build_snippet(repair, scan=True, fields={"asp_keys": "Audit only"}).splitlines()[3]
     assert "-AuditAspKeysOnly" in audit_cmd
     assert " -CheckOnly" not in f" {audit_cmd}"
@@ -609,6 +619,9 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert " -CheckOnly" not in f" {rotate_only_cmd}"
     asp_specs = input_specs(repair.flags)
     assert any(spec.key == "asp_keys" for spec in asp_specs)
+    opt_keys = {key for key, _label in option_specs(repair)}
+    assert "InterimMitigate" in opt_keys
+    assert "ConvertExplicitKeys" in opt_keys
 
 
 def test_the_minimize_button_hides_a_new_launcher_and_leaves_an_old_one():

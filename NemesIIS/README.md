@@ -6,7 +6,7 @@ Read-only check of a Windows IIS server for NemesIIS (CVE-2026-142748) indicator
 
 | Status | Meaning |
 | --- | --- |
-| `CLEAN` | Nothing found, and every data source the check needs was available |
+| `NO_EVIDENCE_FOUND` | Nothing found (replaces bare `CLEAN`). Telemetry gaps are listed when present — machine-key theft can leave no process trail |
 | `REVIEW` | Something was found that a person should look at. Not proof of compromise |
 | `INCOMPLETE` | Nothing found, but a data source was missing (log off, rolled over, Defender not installed), so the check cannot vouch for the server |
 
@@ -14,14 +14,16 @@ Exit `0` when every check is clean. Exit `1` when something needs review. Exit `
 
 Run it elevated. A run that is not elevated stops with exit `2`. 32-bit PowerShell (common under ScreenConnect) restarts the check in 64-bit PowerShell. See `Get-Help .\Check-NemesIIS.ps1 -Full` for `-Since`, `-DeploymentWindow`, `-AllowedDefenderExclusions`, and the URI length options.
 
-The last check reports whether the CVE-2026-142748 .NET Framework update is installed. A missing update counts as `REVIEW`. Patch it with [DotNetUpdate](../DotNetUpdate). The fix table matches the one in `Update-DotNetRuntimes.ps1`; update both together.
+The last check reports whether the CVE-2026-142748 .NET Framework update is installed, including **`System.Web.dll` file-version verification** (Framework / Framework64 / GAC) rather than KB history alone. A missing or disagreeing update counts as `REVIEW` / `NEEDS_REVIEW`. Patch it with [DotNetUpdate](../DotNetUpdate). The fix table matches the one in `Update-DotNetRuntimes.ps1`; update both together.
+
+The summary also surfaces **CVE-2026-145705 (`iis2bleed`)** (HTTP/2 request smuggling / machineKey leak; covered by the Dec 8/10 cumulative update; Server 2016 not affected) and related HTTP/2+3 registry settings.
 
 ## PowerShell
 
 Elevated PowerShell on the server. The window stays open:
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -NoExit
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -NoExit
 ```
 
 ## ScreenConnect
@@ -30,7 +32,7 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.0.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
 ```
 
 Or use ScToolLauncher (**Untested** → NemesIIS compromise check). The launcher downloads the script from GitHub `main`.
@@ -41,10 +43,10 @@ Written by JV.
 
 # NemesIIS repair
 
-`Repair-NemesIIS.ps1` installs both NemesIIS fixes on any Windows PC or server, with or without IIS:
+`Repair-NemesIIS.ps1` **v1.3.0** installs both NemesIIS fixes on any Windows PC or server, with or without IIS:
 
 1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first, then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
-2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted.
+2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW`. Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.
 
 | Windows | Out-of-band KB | Patched build |
 | --- | --- | --- |
@@ -60,28 +62,48 @@ Server 2012 / 2012 R2 have no Microsoft fix for either CVE (only third-party 0pa
 
 Both fixes take effect only after a restart. Without `-Reboot` the script never restarts. With `-Reboot` it restarts only a public-facing IIS machine (server or workstation) that needs a restart; everything else is patched and left for its normal restart. Public-facing means an IIS log written in the last 7 days has a request from a public IP address. Behind a reverse proxy or load balancer the logs only show private addresses, so pass `-PublicFacing` (or `-Internal`) to skip the log check. The restart is the whole computer, scheduled 60 seconds out; `shutdown /a` cancels it.
 
-`-SaveEvidence` saves a snapshot before anything changes: processes with command lines, connections, sessions, services, tasks, DNS cache, local admins, `applicationHost.config`, the Security/System/Application/PowerShell event logs, and a [compromise check](#nemesiis-check) report. It goes to `%ProgramData%\NemesIIS-Repair\Evidence-<host>-<time>`, readable only by Administrators and SYSTEM. `-CheckOnly` reports without installing or restarting.
+### Evidence, IOCs, and `ISOLATE AND REBUILD`
+
+On IIS hosts the compromise check runs **before** patching or rebooting. High-signal forensic artifacts are auto-preserved under `%ProgramData%\NemesIIS-Repair\Evidence-<host>-<time>` when indicators hit (and always when `-SaveEvidence` is set): matching `.compiled` / `App_Web_*.dll` from Temporary ASP.NET Files, plus IIS and HTTPERR log excerpts. Only Administrators and SYSTEM can read the folder.
+
+`-SaveEvidence` still forces a full snapshot first (processes with command lines, connections, sessions, services, tasks, DNS cache, local admins, `applicationHost.config`, Security/System/Application/PowerShell event logs, and a [compromise check](#nemesiis-check) report). `-CheckOnly` reports without installing or restarting.
+
+If **strong compromise indicators** are found, automatic reboot and key rotation are **skipped** and the script prints an explicit **`ISOLATE AND REBUILD`** warning: patching does not invalidate stolen keys, and key rotation does not remove webshells or persistence.
 
 Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is still needed, `2` a fix is missing or not published for this Windows version, `1` error or not elevated.
 
+Each run ends with a single machine-readable **`RESULT: ...`** summary line for ScreenConnect / RMM parsing.
+
 **Logs:** Each run writes a full log to `C:\ProgramData\NemesIIS-Repair\Logs\NemesIIS-Repair-<COMPUTERNAME>-<yyyyMMdd-HHmmss>.log` (or `NemesIIS-Check-<COMPUTERNAME>-<yyyyMMdd-HHmmss>.log` for the check). The last 30 logs are kept. ScreenConnect cuts command output at ~5000 characters, so the log path is printed early and again in the final summary.
 
-### ASP.NET machineKey / AutoGenKeys (v1.2.0)
+### ASP.NET machineKey / AutoGenKeys
 
-If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft advises rotating ASP.NET machine keys. `Repair-NemesIIS.ps1` can audit and optionally rotate them without ever printing raw key material (path, type, algorithms, and a short SHA-256 fingerprint only).
+If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft advises rotating ASP.NET machine keys. `Repair-NemesIIS.ps1` can audit and optionally rotate them without ever printing raw key material (path, type, algorithms, and a short SHA-256 fingerprint only). Rotation is refused while either patch is `PendingRestart` or while a stale `w3wp.exe` still holds the old `System.Web.dll` in memory — reboot first, then use `-RotateAspKeysOnly`.
 
 | Mode | Switches | Behavior |
 | --- | --- | --- |
 | Read-only audit | `-AuditAspKeys` (also automatic with `-CheckOnly` when IIS is present) | Scans `HKU\<SID>\Software\Microsoft\ASP.NET\*\AutoGenKeys` and static `<machineKey>` entries in 32/64-bit .NET `machine.config` / root `web.config`, IIS `applicationHost.config`, and site/app `web.config` files |
-| Rotate with repair | `-RotateAspKeys` | After **both** NemesIIS patches are confirmed installed, backs up then removes AutoGenKeys (so ASP.NET regenerates) and regenerates static hex keys. Skipped on Exchange / SharePoint / RDS / Cluster unless `-IgnoreExchange`, `-IgnoreSharePoint`, `-IgnoreRds`, or `-IgnoreCluster` |
+| Rotate with repair | `-RotateAspKeys` | After **both** NemesIIS patches are confirmed installed, backs up then removes AutoGenKeys (so ASP.NET regenerates) and regenerates static hex keys. App pools are recycled afterward |
 | Keys only | `-AspKeysOnly` with `-AuditAspKeys` and/or `-RotateAspKeys` (or `-AuditAspKeysOnly` / `-RotateAspKeysOnly`) | Skips Windows Update / .NET patching and reboot scheduling; after rotation, recycles IIS app pools |
+| Explicit → AutoGen | `-ConvertExplicitKeysToAutoGen` | Opt-in, **single-server IIS only** (refused on farms / Exchange / SharePoint). Converts explicit `web.config` `<machineKey>` entries to `AutoGenerate,IsolateApps` (takes the secret off disk against `iis2bleed`). Signs users out; encrypted data may become unreadable |
+
+**Role-specific rotation (not silent skips):**
+
+- **SharePoint:** `Set-SPMachineKey` then `Update-SPMachineKey -WebApplication <site>`, then `iisreset` on all farm nodes.
+- **Exchange SE CU15:** key rotation only covered the ECP pool; install CU1 (`KB5086984`).
+- **Multi-node farms (NLB / ARR / Shared Configuration):** do not rotate per node; coordinate shared key rotation and compare short SHA-256 fingerprints across nodes.
+- **Standalone single-server RD Web Access:** rotation with `-IgnoreRds` is safe and only signs active users out; multi-node RDS farms stay skipped by default.
 
 Backups go to `%ProgramData%\NemesIIS-Repair\KeyBackups-<host>-<time>` with the same Administrators + SYSTEM ACL lock as evidence. The final `SUMMARY` includes an `ASP.NET Keys:` line.
+
+### Interim `iis2bleed` mitigate (CVE-2026-145705)
+
+`-InterimMitigate` is opt-in for servers that cannot patch/reboot immediately. It sets `EnableHttp2Tls=0`, `EnableHttp2Cleartext=0`, and `EnableHttp3=0` under `HKLM\SYSTEM\CurrentControlSet\Services\HTTP\Parameters`. Caveats: machine-wide, breaks gRPC, needs a reboot or `http.sys` restart, and should be verified with `curl --http2` negotiating HTTP/1.1. Prefer the cumulative update when possible (Server 2016 is not affected).
 
 Elevated PowerShell on the server. The window stays open (CheckOnly, no install):
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.2.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
 ```
 
 ## ScreenConnect
@@ -90,10 +112,10 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.2.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
 ```
 
-See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.
+See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, Interim iis2bleed mitigate → `-InterimMitigate`, Convert explicit machineKey to AutoGen → `-ConvertExplicitKeysToAutoGen`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.
 
 ## Hardening (December 2026)
 
