@@ -9,7 +9,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NEMESIIS = REPO_ROOT / "NemesIIS"
+DOTNET_UPDATE = REPO_ROOT / "DotNetUpdate" / "Update-DotNetRuntimes.ps1"
 PS1_FILES = sorted(NEMESIIS.glob("*.ps1"))
+ASCII_PS1_FILES = PS1_FILES + ([DOTNET_UPDATE] if DOTNET_UPDATE.is_file() else [])
 MAIN_SCRIPTS = (
     NEMESIIS / "Repair-NemesIIS.ps1",
     NEMESIIS / "Check-NemesIIS.ps1",
@@ -18,7 +20,8 @@ MAIN_SCRIPTS = (
 
 def test_every_nemesiis_ps1_is_strict_7bit_ascii():
     assert PS1_FILES, "expected NemesIIS/*.ps1 files"
-    for path in PS1_FILES:
+    assert DOTNET_UPDATE.is_file(), "expected DotNetUpdate/Update-DotNetRuntimes.ps1"
+    for path in ASCII_PS1_FILES:
         data = path.read_bytes()
         bad = [i for i, b in enumerate(data) if b > 0x7F]
         assert not bad, (

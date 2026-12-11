@@ -865,7 +865,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.2'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.3'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -978,7 +978,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $g[0] | Should -Match 'shared key rotation'
     }
 
-    It 'v1.3.2 preflights and interim mitigate are present' {
+    It 'v1.3.3 preflights and interim mitigate are present' {
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'Test-NrEnterSingleInstance'
         $c | Should -Match 'Test-NrFreeDiskSpaceForCu'
@@ -1135,7 +1135,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Test-IsMachineAccountName'
         $c | Should -Match 'Test-IsBenignScheduledTask'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
-        $c | Should -Match 'suite v1\.3\.2'
+        $c | Should -Match 'suite v1\.3\.3'
     }
 }
 
@@ -1154,6 +1154,14 @@ Describe 'PowerShell 5.1 WebClient ANSI safety' {
         }
     }
 
+    It 'DotNetUpdate/Update-DotNetRuntimes.ps1 is strictly 7-bit ASCII' {
+        $path = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        Test-Path -LiteralPath $path | Should -Be $true
+        $bytes = [IO.File]::ReadAllBytes($path)
+        $bad = @($bytes | Where-Object { $_ -gt 0x7F })
+        $bad.Count | Should -Be 0
+    }
+
     It 'Repair-NemesIIS.ps1 and Check-NemesIIS.ps1 parse cleanly as UTF-8 and as Windows-1252' {
         foreach ($name in @('Repair-NemesIIS.ps1', 'Check-NemesIIS.ps1')) {
             $path = Join-Path $PSScriptRoot $name
@@ -1166,6 +1174,153 @@ Describe 'PowerShell 5.1 WebClient ANSI safety' {
                 $errs.Count | Should -Be 0 -Because "$name must ParseInput with zero errors when decoded as $encName (ScreenConnect WebClient defaults to ANSI)"
             }
         }
+    }
+}
+
+Describe 'Server 2016 (build 14393) patching fixes (v1.3.3)' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
+
+        # Constants referenced by extracted helpers
+        $script:Server2016SsuKb = '5134638'
+        $script:Server2016SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu'
+        $script:Server2016July2025CuKb = '5062560'
+        $script:Server2016July2025CuUbr = 8246
+
+        foreach ($fnName in 'Test-NrServer2016Ssu', 'Write-NrServer2016LcuPrerequisiteHint', 'Test-NrSystemWebDllFloors') {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+
+        # DotNetUpdate helpers for Also= / floor logic (dot-source param block + selected functions)
+        $dnExtract = @'
+$InstalledWindowsKbs = @('KB5143581')
+$PendingWindowsReboot = $true
+$FrameworkFixCve = 'CVE-2026-142748'
+$FrameworkFixMonth = '2026-12'
+$FrameworkFixTable = @(
+    [pscustomobject]@{ Builds = @(14393); Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false; Also = @('5143581'); Product = 'Windows cumulative update with .NET Framework 3.5 and 4.6.2-4.7.2 (Windows 10 1607, Server 2016)' }
+)
+'@
+        $dnFns = @('Get-SystemWebMinimumVersion', 'Test-FrameworkFixInstalled')
+        foreach ($fnName in $dnFns) {
+            $block = [regex]::Match($script:DotNetContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract DotNet $fnName" }
+            $dnExtract += "`n" + $block
+        }
+        . ([scriptblock]::Create($dnExtract))
+    }
+
+    It 'Does not pin System.Web.dll floor 4.7.4152.0 for .NET 4.6.x (older)' {
+        $script:RepairContent | Should -Match "elseif \(\`$fw -eq '472'\) \{ \`$minV4 = \[version\]'4\.7\.4152\.0' \}"
+        $script:RepairContent | Should -Match "(?s)elseif \(\`$fw -eq 'older'\).*?\`$minV4 = \`$null"
+        $script:RepairContent | Should -Not -Match "elseif \(\`$fw -in @\('472', 'older'\)\)"
+        $script:DotNetContent | Should -Match "'472' \{ return \[version\]'4\.7\.4152\.0' \}"
+        $script:DotNetContent | Should -Match "(?s)'older' \{ return \`$null \}"
+        $state = [pscustomobject]@{ Fw = 'older'; Build = 14393 }
+        $min = Get-SystemWebMinimumVersion -State $state -Line 'v4'
+        $min | Should -Be $null
+        $state472 = [pscustomobject]@{ Fw = '472'; Build = 14393 }
+        (Get-SystemWebMinimumVersion -State $state472 -Line 'v4') | Should -Be ([version]'4.7.4152.0')
+    }
+
+    It 'Test-NrSystemWebDllFloors does not NEEDS_REVIEW .NET 4.6.2 against a 4.7.x floor' {
+        $script:NrLogLines.Clear()
+        $prevWindir = $env:windir
+        $env:windir = $TestDrive
+        try {
+            Mock Get-ItemProperty {
+                param($LiteralPath, $Path, $ErrorAction)
+                $target = if ($LiteralPath) { $LiteralPath } else { $Path }
+                if ($target -match 'NDP\\v4\\Full') { return [pscustomobject]@{ Release = 394802 } }
+                if ($target -match 'NDP\\v3\.5') { throw 'no 3.5' }
+                throw "unexpected $target"
+            }
+            Mock Get-NrStaleW3wpBeforeSystemWeb { @() }
+            # No Framework trees under TestDrive => no DLL copies to compare against a floor.
+            $os = [pscustomobject]@{ Build = 14393; Ubr = 7000 }
+            $r = Test-NrSystemWebDllFloors -Os $os
+            $r.NeedsReview | Should -Be $false
+            $r.BelowFloor.Count | Should -Be 0
+            ($script:NrLogLines -join "`n") | Should -Match 'no pinned 4\.7\.4152\.0 floor'
+        }
+        finally {
+            $env:windir = $prevWindir
+        }
+    }
+
+    It 'Step 3 respects InstalledWindowsKbs KB5143581 and satisfies KB5134786 Also= without wusa' {
+        $script:RepairContent | Should -Match 'InstalledWindowsKbs'
+        $script:RepairContent | Should -Match 'PendingWindowsReboot'
+        $script:DotNetContent | Should -Match '\[string\[\]\]\$InstalledWindowsKbs'
+        $script:DotNetContent | Should -Match '\[switch\]\$PendingWindowsReboot'
+        $script:DotNetContent | Should -Match 'satisfied by caller-staged Also'
+        $row = [pscustomobject]@{ Kb = '5134786'; Cu = $false; Also = @('5143581') }
+        $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        [void]$kbs.Add('5143581')
+        $record = [pscustomobject]@{ Kbs = $kbs; LatestFrameworkMonth = '' }
+        Test-FrameworkFixInstalled -Row $row -Record $record | Should -Be $true
+        # Without Also KB, missing
+        $empty = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        Test-FrameworkFixInstalled -Row $row -Record ([pscustomobject]@{ Kbs = $empty; LatestFrameworkMonth = '' }) | Should -Be $false
+    }
+
+    It 'SSU 0x80240017 is non-fatal and CBS package check detects SSU' {
+        $script:RepairContent | Should -Match 'WU_E_NOT_APPLICABLE \(0x80240017\); treating as already installed or superseded'
+        $script:RepairContent | Should -Match 'Component Based Servicing\\Packages'
+        $script:RepairContent | Should -Match 'Server2016SsuDirectX64Url'
+        $script:RepairContent.Contains($script:Server2016SsuDirectX64Url) | Should -Be $true
+        $script:RepairContent | Should -Match 'before KB5143581 / Dec 2026 LCU'
+
+        $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $record = [pscustomobject]@{ Kbs = $kbs }
+        $os = [pscustomobject]@{ Build = 14393 }
+
+        Mock Test-Path { param($LiteralPath) $LiteralPath -match 'Component Based Servicing\\Packages' }
+        Mock Get-ChildItem {
+            param($LiteralPath, $ErrorAction)
+            ,[pscustomobject]@{ PSChildName = 'Package_for_KB5134638~31bf3856ad364e35~amd64~~10.0.14393.9000' }
+        }
+        $ssu = Test-NrServer2016Ssu -Os $os -Record $record
+        $ssu.Installed | Should -Be $true
+        $ssu.Needed | Should -Be $false
+        $ssu.Source | Should -Match 'CBS'
+    }
+
+    It 'Catalog fallback success clears $failed after Windows Update failure' {
+        $script:RepairContent | Should -Match '(?s)elseif \(\$res\.Installed\) \{.*?\$failed = \$false'
+        $script:RepairContent | Should -Match 'Catalog fallback succeeded after Windows Update failure'
+    }
+
+    It 'Treats 0x80070BC2 as reboot-required same as 3010' {
+        $script:RepairContent | Should -Match '0x80070BC2L'
+        $script:RepairContent | Should -Match 'ERROR_SUCCESS_REBOOT_REQUIRED as HRESULT'
+        $script:DotNetContent | Should -Match '0x80070BC2L'
+        $script:RepairContent | Should -Match '\$null = \$p\.Handle'
+        $script:DotNetContent | Should -Match '\$null = \$p\.Handle'
+        $script:RepairContent | Should -Match 'Wait-NrServicingSettle'
+        $script:DotNetContent | Should -Match '60 \* 60 \* 1000'
+    }
+
+    It 'Emits KB5062560 prerequisite warning when Server 2016 UBR < 8246 on LCU 0x80240017/0x80073701' {
+        $script:NrLogLines.Clear()
+        $os = [pscustomobject]@{ Build = 14393; Ubr = 7000 }
+        Write-NrServer2016LcuPrerequisiteHint -Os $os -Kb '5143581' -Code 0x80240017L
+        $joined = $script:NrLogLines -join "`n"
+        $joined | Should -Match 'KB5062560'
+        $joined | Should -Match '14393\.8246'
+        $joined | Should -Match 'Current UBR is 7000'
+        $joined | Should -Match 'KB5134638'
+
+        $script:NrLogLines.Clear()
+        Write-NrServer2016LcuPrerequisiteHint -Os $os -Kb '5143581' -Code 0x80073701L
+        ($script:NrLogLines -join "`n") | Should -Match 'KB5062560'
+
+        $script:RepairContent | Should -Match 'Write-NrServer2016LcuPrerequisiteHint'
+        $script:RepairContent | Should -Match '0x800F0831L'
     }
 }
 

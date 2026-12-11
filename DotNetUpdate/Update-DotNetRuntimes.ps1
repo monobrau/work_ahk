@@ -37,6 +37,16 @@
 
 .PARAMETER Exit
     Always exit with a result code (Commands tab).
+
+.PARAMETER InstalledWindowsKbs
+    Optional KB IDs already staged or installed by the caller (e.g. Repair Step 2 OOB LCU
+    KB5143581). Accepted with or without a KB prefix. Merged into the installed-update
+    record so Also= rows (KB5134786 -> 5143581) are not re-installed with wusa.
+
+.PARAMETER PendingWindowsReboot
+    Caller reports a reboot is already required (for example after staging KB5143581).
+    When set with InstalledWindowsKbs, a satisfied Framework fix returns result code 3
+    (reboot needed) instead of re-running wusa or returning ERROR (1).
 #>
 [CmdletBinding()]
 param(
@@ -46,14 +56,16 @@ param(
     [switch]$FrameworkOnly,
     [string]$WorkingDirectory = (Join-Path $env:ProgramData 'DotNetUpdate'),
     [switch]$NoExit,
-    [switch]$Exit
+    [switch]$Exit,
+    [string[]]$InstalledWindowsKbs = @(),
+    [switch]$PendingWindowsReboot
 )
 
 Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.0'
+$ScriptVersion = '1.3.3'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -517,6 +529,11 @@ function Get-InstalledUpdateRecord {
         }
     }
     catch { }
+    # Caller-staged KBs (e.g. Repair Step 2 KB5143581 pending reboot) satisfy Also= rows.
+    foreach ($extra in @($InstalledWindowsKbs)) {
+        $n = ([string]$extra -replace '(?i)^KB', '').Trim()
+        if ($n) { [void]$kbs.Add($n) }
+    }
     [pscustomobject]@{ Kbs = $kbs; LatestFrameworkMonth = $latestMonth }
 }
 
@@ -614,7 +631,10 @@ function Get-SystemWebMinimumVersion {
         }
         '48' { return [version]'4.8.4813.0' }
         '472' { return [version]'4.7.4152.0' }
-        'older' { return [version]'4.7.4152.0' }
+        # .NET 4.6 / 4.6.1 / 4.6.2 / 4.7 / 4.7.1 (release < 461808). Server 2016 ships
+        # 4.6.2 with System.Web.dll 4.6.x; it can never reach the 4.7.4152.0 floor.
+        # Leave unpinned and trust KB/UBR (and Also= OS LCUs) instead of NEEDS_REVIEW.
+        'older' { return $null }
         default { return $null }
     }
 }
@@ -637,10 +657,14 @@ function Test-SystemWebSecurityFloor {
     $needV2 = [bool]$State.Net35
     $minV4 = if ($needV4) { Get-SystemWebMinimumVersion -State $State -Line 'v4' } else { $null }
     $minV2 = if ($needV2) { Get-SystemWebMinimumVersion -State $State -Line 'v2' } else { $null }
+    $v4FloorUnpinned = ($needV4 -and -not $minV4 -and $State.Fw -eq 'older')
+    if ($v4FloorUnpinned) {
+        Write-DnLog 'System.Web.dll is on .NET 4.6.x/4.7.0/4.7.1 (release < 461808); no pinned 4.7.4152.0 floor applies. KB/UBR verification is authoritative for CVE-2026-142748 on this release.'
+    }
 
     Write-DnLog ("System.Web.dll inventory: {0} copy(ies); floors v4>={1} v2>={2}" -f `
             $inventory.Count,
-            $(if ($minV4) { $minV4 } else { 'n/a' }),
+            $(if ($minV4) { $minV4 } else { 'n/a (unpinned)' }),
             $(if ($minV2) { $minV2 } else { 'n/a' }))
 
     foreach ($dll in $inventory) {
@@ -678,21 +702,25 @@ function Test-SystemWebSecurityFloor {
     }
 
     $hasRelevant = $checked.Count -gt 0
-    if ($needV4 -and -not (@($checked | Where-Object { $_.Line -eq 'v4' }).Count)) {
+    if ($needV4 -and -not $v4FloorUnpinned -and -not (@($checked | Where-Object { $_.Line -eq 'v4' }).Count)) {
         Write-DnLog 'No Framework/Framework64/GAC v4 System.Web.dll found to verify.' 'WARN'
     }
     if ($needV2 -and -not (@($checked | Where-Object { $_.Line -eq 'v2' }).Count)) {
         Write-DnLog 'No Framework/Framework64/GAC v2 System.Web.dll found to verify (.NET 3.5 enabled).' 'WARN'
     }
 
+    # Unpinned 4.6.x floor: do not treat missing v4 file checks as "below floor".
+    $allPatched = if ($v4FloorUnpinned) { ($below.Count -eq 0) } else { ($hasRelevant -and $below.Count -eq 0) }
+
     [pscustomobject]@{
         Inventory         = $inventory
         Checked           = $checked.ToArray()
         BelowFloor        = $below.ToArray()
-        HasRelevantDlls   = $hasRelevant
-        AllRelevantPatched = ($hasRelevant -and $below.Count -eq 0)
+        HasRelevantDlls   = $(if ($v4FloorUnpinned) { $true } else { $hasRelevant })
+        AllRelevantPatched = [bool]$allPatched
         MinimumV4         = $minV4
         MinimumV2         = $minV2
+        V4FloorUnpinned   = [bool]$v4FloorUnpinned
     }
 }
 
@@ -852,13 +880,58 @@ function Install-FrameworkCatalogFix {
             $wc.Headers.Add('User-Agent', "DotNetUpdate/$ScriptVersion")
             $wc.DownloadFile($url, $file)
             Write-DnLog ("Installing KB{0} with wusa /quiet /norestart..." -f $Kb)
-            $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wusa.exe') -ArgumentList ('"{0}"' -f $file), '/quiet', '/norestart' -PassThru -Wait -WindowStyle Hidden
+            $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wusa.exe') -ArgumentList ('"{0}"' -f $file), '/quiet', '/norestart' -PassThru -WindowStyle Hidden
+            # PS 5.1: touch Handle so ExitCode is populated after WaitForExit (null must not coerce to 0).
+            $null = $p.Handle
+            $waitMs = 60 * 60 * 1000
+            $completed = $p.WaitForExit($waitMs)
+            if (-not $completed) {
+                Write-DnLog ("wusa timed out after 60 minutes for KB{0}." -f $Kb) 'ERROR'
+                try { $p.Kill(); $null = $p.WaitForExit(5000) } catch { }
+                return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+            }
+            if ($null -eq $p.ExitCode) {
+                Write-DnLog ("wusa ExitCode was null for KB{0}; treating as failure." -f $Kb) 'ERROR'
+                return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+            }
             $code = [int64]$p.ExitCode -band 0xFFFFFFFFL
             Write-DnLog ("wusa exit code: 0x{0:X8}" -f $code)
             switch ($code) {
                 0 { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
                 3010 { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
+                0x80070BC2L {
+                    # ERROR_SUCCESS_REBOOT_REQUIRED as HRESULT (-2147021886)
+                    Write-DnLog ("KB{0}: wusa returned 0x80070BC2 (reboot required); treating as success." -f $Kb)
+                    return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false }
+                }
                 0x00240006 { Write-DnLog ("KB{0} is already installed." -f $Kb); return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+                0x80240016L {
+                    Write-DnLog ("KB{0}: Windows Update busy (0x80240016 WU_E_INSTALL_NOT_ALLOWED / TiWorker). Waiting once for servicing to settle..." -f $Kb) 'WARN'
+                    $deadline = (Get-Date).AddSeconds(120)
+                    while ((Get-Date) -lt $deadline) {
+                        $busy = @(Get-Process -Name wusa, TiWorker -ErrorAction SilentlyContinue)
+                        if ($busy.Count -eq 0) { break }
+                        Start-Sleep -Seconds 5
+                    }
+                    Write-DnLog ("Retrying wusa for KB{0} after busy wait..." -f $Kb) 'WARN'
+                    $p2 = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wusa.exe') -ArgumentList ('"{0}"' -f $file), '/quiet', '/norestart' -PassThru -WindowStyle Hidden
+                    $null = $p2.Handle
+                    $done2 = $p2.WaitForExit($waitMs)
+                    if (-not $done2 -or $null -eq $p2.ExitCode) {
+                        Write-DnLog ("wusa retry failed/timed out for KB{0}." -f $Kb) 'ERROR'
+                        try { if (-not $done2) { $p2.Kill() } } catch { }
+                        return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+                    }
+                    $code2 = [int64]$p2.ExitCode -band 0xFFFFFFFFL
+                    Write-DnLog ("wusa retry exit code: 0x{0:X8}" -f $code2)
+                    if ($code2 -eq 0) { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+                    if ($code2 -eq 3010 -or $code2 -eq 0x80070BC2L) { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
+                    if ($code2 -eq 0x00240006) { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+                    Write-DnLog ("wusa retry failed for KB{0}." -f $Kb) 'ERROR'
+                }
+                0x8024001EL {
+                    Write-DnLog ("KB{0}: wuauserv stopped (0x8024001E WU_E_SERVICE_STOP). Start the Windows Update service and re-run." -f $Kb) 'ERROR'
+                }
                 0x80240017L { Write-DnLog ("KB{0} package is not applicable to this PC." -f $Kb) 'WARN' }
                 default { Write-DnLog ("wusa failed for KB{0}." -f $Kb) 'ERROR' }
             }
@@ -891,12 +964,30 @@ function Invoke-DotNetFrameworkUpdate {
 
     $required = @(Get-FrameworkRequiredFixes -State $state)
     $record = Get-InstalledUpdateRecord
+    if (@($InstalledWindowsKbs).Count -gt 0) {
+        $listed = (@($InstalledWindowsKbs) | ForEach-Object { ([string]$_ -replace '(?i)^KB', 'KB') }) -join ', '
+        Write-DnLog ("Caller staged/installed Windows KBs: {0} (PendingWindowsReboot={1})" -f $listed, [bool]$PendingWindowsReboot)
+    }
     if ($required.Count -eq 0) {
         Write-DnLog ("No {0} security update is published for Windows build {1} with .NET Framework {2}. Upgrade Windows to a supported version." -f $FrameworkFixCve, $state.Build, $state.FwLabel) 'WARN'
     }
     foreach ($r in $required) {
         $have = Test-FrameworkFixInstalled -Row $r -Record $record
-        Write-DnLog ("{0} KB{1} {2}: {3}" -f $FrameworkFixCve, $r.Kb, $r.Product, $(if ($have) { 'INSTALLED' } else { 'MISSING' }))
+        $viaAlso = $false
+        if ($have) {
+            foreach ($also in @($r.Also)) {
+                $alsoN = [string]$also
+                if (-not $alsoN) { continue }
+                foreach ($extra in @($InstalledWindowsKbs)) {
+                    $n = ([string]$extra -replace '(?i)^KB', '').Trim()
+                    if ($n -and ($n -eq $alsoN)) {
+                        $viaAlso = $true
+                        Write-DnLog ("KB{0} satisfied by caller-staged Also=KB{1}; not re-running wusa for KB{0}." -f $r.Kb, $alsoN)
+                    }
+                }
+            }
+        }
+        Write-DnLog ("{0} KB{1} {2}: {3}" -f $FrameworkFixCve, $r.Kb, $r.Product, $(if ($have) { $(if ($viaAlso) { 'INSTALLED (caller-staged Also KB)' } else { 'INSTALLED' }) } else { 'MISSING' }))
     }
     $kbMissing = @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })
     $kbSaysInstalled = (($required.Count -gt 0) -and ($kbMissing.Count -eq 0))
@@ -954,6 +1045,10 @@ function Invoke-DotNetFrameworkUpdate {
                 -Detail ("Build {0} has no {1} update. Upgrade Windows." -f $state.Build, $FrameworkFixCve)
             return 2
         }
+        if ($PendingWindowsReboot) {
+            Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE (REBOOT PENDING)' -Detail ("{0} security update is installed (KB/WU and/or caller-staged Also KB); reboot required." -f $FrameworkFixCve)
+            return 3
+        }
         Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' -Detail ("{0} security update is installed (KB/WU and/or System.Web.dll file versions)." -f $FrameworkFixCve)
         return 0
     }
@@ -963,7 +1058,7 @@ function Invoke-DotNetFrameworkUpdate {
     }
 
     $failures = 0
-    $reboot = $false
+    $reboot = [bool]$PendingWindowsReboot
     if ($offered.Count -gt 0) {
         try {
             $res = Install-FrameworkWuUpdates -Session $wu.Session -Updates $offered
@@ -1037,6 +1132,7 @@ function Invoke-DotNetFrameworkUpdate {
         if ($fileChecked -and $filePatched) {
             Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' `
                 -Detail ("No published KB row for build {0}, but System.Web.dll meets the {1} file-version floor.{2}" -f $state.Build, $FrameworkFixCve, $rebootText)
+            if ($reboot) { return 3 }
             return 0
         }
         Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
@@ -1047,6 +1143,7 @@ function Invoke-DotNetFrameworkUpdate {
         Write-DnLog ("Note: {0} install step(s) failed, but the {1} update is installed." -f $failures, $FrameworkFixCve) 'WARN'
     }
     Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' -Detail ("{0} security update is installed (KB/WU and/or System.Web.dll file versions).{1}" -f $FrameworkFixCve, $rebootText)
+    if ($reboot) { return 3 }
     return 0
 }
 
@@ -1068,7 +1165,10 @@ $frameworkCode = 1
 try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }
 catch { Write-DnLog (".NET Framework check failed: {0}" -f $_.Exception.Message) 'ERROR' }
 
-$finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 } elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 } else { 0 }
+$finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 }
+    elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 }
+    elseif ($coreCode -eq 3 -or $frameworkCode -eq 3) { 3 }
+    else { 0 }
 Write-DnLog (".NET 6+ result={0} | .NET Framework result={1} | ResultCode={2}" -f $coreCode, $frameworkCode, $finalCode)
 Complete-Dn -Code $finalCode
 return

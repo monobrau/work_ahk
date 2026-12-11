@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.2).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.3).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
