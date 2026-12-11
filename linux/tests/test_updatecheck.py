@@ -1092,3 +1092,206 @@ def test_windows_restart_after_update_launches_finish_helper(tmp_path):
     assert command[1] == "-c"
     assert "sys.path.insert(0, linux_root)" in command[2]
     assert command[3] == "777"
+
+def _https_install(tmp_path, sha="a" * 40, origin="https://github.com/monobrau/work_ahk.git"):
+    """An installed copy with no git and no gh: only the plain HTTPS fallback can update it."""
+    installed = tmp_path / "workshortcuts"
+    installed.mkdir()
+    (installed / "linux" / "workshortcuts").mkdir(parents=True)
+    (installed / "linux" / "workshortcuts" / "marker.py").write_text("old\n", encoding="utf-8")
+    (installed / "stale.txt").write_text("stale\n", encoding="utf-8")
+    record = tmp_path / "install.json"
+    record.write_text(
+        json.dumps({"sha": sha, "branch": "main", "origin": origin}),
+        encoding="utf-8",
+    )
+    return installed, record
+
+
+def _tarball_bytes(prefix: str, files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, body in files.items():
+            info = tarfile.TarInfo(f"{prefix}/{name}")
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
+
+
+class _HttpsInstall:
+    """Patch an installed copy so only the plain HTTPS fallback can talk to GitHub."""
+
+    def __init__(self, installed, record, urlopen):
+        self._stack = mock.patch.multiple(
+            updatecheck,
+            REPO_ROOT=installed,
+            _gh_executable=mock.Mock(return_value=None),
+        )
+        self._paths = (
+            mock.patch.object(app_paths, "install_root", lambda: installed.resolve()),
+            mock.patch.object(app_paths, "install_record_path", lambda: record),
+            mock.patch("workshortcuts.updatecheck.shutil.which", return_value=None),
+            mock.patch("urllib.request.urlopen", urlopen),
+        )
+
+    def __enter__(self):
+        self._stack.__enter__()
+        self._entered = [p.__enter__() for p in self._paths]
+        return self
+
+    def __exit__(self, *exc):
+        for p in reversed(self._paths):
+            p.__exit__(*exc)
+        return self._stack.__exit__(*exc)
+
+
+def _url_response(body: bytes):
+    handle = mock.Mock()
+    handle.read = mock.Mock(return_value=body)
+    handle.status = 200
+    handle.__enter__ = mock.Mock(return_value=handle)
+    handle.__exit__ = mock.Mock(return_value=False)
+    return handle
+
+
+def test_https_fallback_reports_up_to_date_without_git_or_gh(tmp_path):
+    sha = "a" * 40
+    installed, record = _https_install(tmp_path, sha=sha)
+    tip_payload = json.dumps({"sha": sha}).encode()
+
+    def urlopen(request, timeout=30):
+        assert request.get_header("User-agent") or request.headers.get("User-agent")
+        assert "/commits/main" in request.full_url
+        return _url_response(tip_payload)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert (status.behind, status.ahead, status.head, status.subjects) == (0, 0, sha, ())
+        assert updatecheck.apply() == []
+
+
+def test_https_fallback_check_and_apply_when_behind(tmp_path):
+    local = "b" * 40
+    tip = "c" * 40
+    installed, record = _https_install(tmp_path, sha=local)
+    archive = _tarball_bytes(
+        f"monobrau-work_ahk-{tip}",
+        {
+            "linux/workshortcuts/marker.py": b"new\n",
+            "linux/workshortcuts/added.py": b"add\n",
+            "run.sh": b"#!/bin/sh\n",
+        },
+    )
+    compare = {
+        "ahead_by": 2,
+        "behind_by": 0,
+        "commits": [
+            {"commit": {"message": "Fix the thing\n\nbody"}},
+            {"commit": {"message": "Add the other thing"}},
+        ],
+    }
+    calls: list[str] = []
+
+    def urlopen(request, timeout=30):
+        url = request.full_url
+        calls.append(url)
+        headers = {k.lower(): v for k, v in request.header_items()}
+        assert "user-agent" in headers
+        assert headers.get("accept", "").startswith("application/")
+        if "/commits/main" in url:
+            body = json.dumps({"sha": tip}).encode()
+        elif f"/compare/{local}...main" in url:
+            body = json.dumps(compare).encode()
+        elif f"/tarball/{tip}" in url:
+            body = archive
+        else:
+            raise AssertionError(url)
+        return _url_response(body)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert (status.behind, status.ahead, status.head) == (2, 0, tip)
+        assert status.subjects == ("Add the other thing", "Fix the thing")
+        changed = updatecheck.apply()
+        assert "linux/workshortcuts/marker.py" in changed
+        assert "linux/workshortcuts/added.py" in changed
+        assert "stale.txt" in changed
+    assert (installed / "linux" / "workshortcuts" / "marker.py").read_text(encoding="utf-8") == "new\n"
+    assert (installed / "linux" / "workshortcuts" / "added.py").read_text(encoding="utf-8") == "add\n"
+    assert not (installed / "stale.txt").exists()
+    assert not (installed / ".git").exists()
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    assert saved["sha"] == tip and saved["previous"] == local and saved["branch"] == "main"
+    assert any("/tarball/" in url for url in calls)
+
+
+def test_https_fallback_refuses_when_install_is_ahead(tmp_path):
+    local = "d" * 40
+    tip = "e" * 40
+    installed, record = _https_install(tmp_path, sha=local)
+
+    def urlopen(request, timeout=30):
+        url = request.full_url
+        if "/commits/main" in url:
+            body = json.dumps({"sha": tip}).encode()
+        elif "/compare/" in url:
+            body = json.dumps({
+                "ahead_by": 1,
+                "behind_by": 1,
+                "commits": [{"commit": {"message": "Remote only"}}],
+            }).encode()
+        else:
+            raise AssertionError(url)
+        return _url_response(body)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert (status.behind, status.ahead) == (1, 1)
+        with pytest.raises(updatecheck.UpdateError, match="Could not update"):
+            updatecheck.apply()
+    assert (installed / "stale.txt").is_file()
+
+
+def test_https_fallback_maps_http_and_network_errors(tmp_path):
+    import urllib.error
+
+    installed, record = _https_install(tmp_path)
+
+    def rate_limited(request, timeout=30):
+        raise urllib.error.HTTPError(
+            request.full_url, 403, "rate limit", hdrs=None, fp=io.BytesIO(b'{"message":"API rate limit exceeded"}')
+        )
+
+    with _HttpsInstall(installed, record, rate_limited):
+        with pytest.raises(updatecheck.UpdateError, match=r"[Rr]ate limit|GitHub|too many"):
+            updatecheck.check()
+
+    def offline(request, timeout=30):
+        raise urllib.error.URLError("Name or service not known")
+
+    with _HttpsInstall(installed, record, offline):
+        with pytest.raises(updatecheck.UpdateError, match=r"[Oo]ffline|network|resolve|reach"):
+            updatecheck.check()
+
+    def not_found(request, timeout=30):
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b""))
+
+    with _HttpsInstall(installed, record, not_found):
+        with pytest.raises(updatecheck.UpdateError, match=r"GitHub|HTTP|not find|could not"):
+            updatecheck.check()
+
+
+def test_https_fallback_still_enforces_pinned_origin(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        updatecheck,
+        "PINNED_ORIGINS",
+        ("https://github.com/monobrau/work_ahk",),
+    )
+    installed, record = _https_install(tmp_path, origin="https://github.com/someone/else.git")
+
+    def urlopen(request, timeout=30):
+        raise AssertionError("must not call GitHub for a foreign origin")
+
+    with _HttpsInstall(installed, record, urlopen):
+        with pytest.raises(updatecheck.UpdateError, match="origin"):
+            updatecheck.check()

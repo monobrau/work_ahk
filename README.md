@@ -15,55 +15,65 @@ IT support automation: email and ticket text expansion, one-key lookups, and Kee
 
 Whichever system you use, you need:
 
-- **Git**, to clone this repo. The installers then copy it somewhere the editor does not touch: `~/.local/share/workshortcuts` on Fedora and Omarchy, and `%LOCALAPPDATA%\WorkShortcuts\app` on Windows. Updates replace that copy from a tarball.
 - **Your Keeper account and your phone.** The first sign-in needs a browser and an approval on your phone.
-- **The repo in a folder you will keep.** The apps run from the copy the installer makes, so moving the checkout does not move the running app. Run the installer again from the new folder if you want that copy refreshed from it.
+- **No Git required for a normal install.** Each installer can download `main` over HTTPS into the install folder (`~/.local/share/workshortcuts` on Fedora and Omarchy, `%LOCALAPPDATA%\WorkShortcuts\app` on Windows). Updates replace that copy from a tarball. A local git checkout still works the same as before if you prefer to clone and edit.
 
 Every installer is safe to run again.
 
 ### Windows 10 / 11
 
-1. If Git is missing, install it: `winget install -e --id Git.Git`. Then clone the repo, for example into `Documents\GitHub`.
-2. Double-click **`install-windows.cmd`** in the repo. It:
-   - installs AutoHotkey v2 and Python 3 with winget if they are missing,
-   - copies the app to `%LOCALAPPDATA%\WorkShortcuts\app` (outside the git checkout) and keeps `config.ini` beside that folder,
-   - installs the Python packages (Keeper Fill and the hotstring editor),
-   - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini` if needed,
-   - adds **Work Shortcuts** and **Keeper Fill** to your Startup folder so each starts at login from the installed copy (and remaps any old Startup shortcuts that still pointed at the checkout, including SC Tool Launcher),
-   - adds **Keeper Fill** to the Start menu, and
-   - starts both. They are separate apps and share `config.ini`.
-3. A few seconds later the **Keeper Fill Setup** window opens. Follow [Sign in to Keeper](#sign-in-to-keeper-all-systems) below.
-4. [Check that it works](#check-that-it-works).
+**Quickest (no clone, no Git):** in PowerShell, run:
+
+```powershell
+irm https://raw.githubusercontent.com/monobrau/work_ahk/main/install-windows.ps1 | iex
+```
+
+**From a checkout:** clone the repo if you want a local copy for editing, then double-click **`install-windows.cmd`** (or run `install-windows.ps1` with PowerShell). Git is only required for that checkout path.
+
+Either path:
+
+- installs AutoHotkey v2 and Python 3 with winget if they are missing,
+- copies the app to `%LOCALAPPDATA%\WorkShortcuts\app` and keeps `config.ini` beside that folder,
+- installs the Python packages (Keeper Fill and the hotstring editor),
+- asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini` if needed,
+- adds **Work Shortcuts** and **Keeper Fill** to your Startup folder so each starts at login from the installed copy (and remaps any old Startup shortcuts that still pointed at the checkout, including SC Tool Launcher),
+- adds **Keeper Fill** to the Start menu, and
+- starts both. They are separate apps and share `config.ini`.
+
+A few seconds later the **Keeper Fill Setup** window opens. Follow [Sign in to Keeper](#sign-in-to-keeper-all-systems) below, then [check that it works](#check-that-it-works).
 
 **If this PC still starts from the git checkout** (for example `C:\Git\work_ahk`) and Keeper Fill update fails with "Local changes are in the way", run `install-windows.cmd` again. That migrates Startup shortcuts to the installed copy without wiping `%LOCALAPPDATA%\WorkShortcuts\config.ini`. Do not put checkout paths in Startup by hand.
 
 ### Fedora (KDE Plasma, Wayland)
 
-1. Install Git if needed (`sudo dnf install git`), clone the repo, and open a terminal in it.
-2. Run the installer as your normal user, not root:
-   ```bash
-   ./linux/bin/install-fedora.sh
-   ```
-   It asks for your password once, then:
-   - installs the system packages, adds you to the `input` group, and sets up `/dev/uinput` so the daemon can read the keyboard and type,
-   - installs the Python packages,
-   - asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`, and
-   - installs and starts Work Shortcuts, the settings page, and Keeper Fill as separate systemd user services, adds **Keeper Fill** to the application menu, then offers Keeper Fill setup.
-3. **Log out and back in once.** The new `input` group only applies to a new session, so hotkeys and hotstrings will not work until you do.
-4. Sign in to Keeper. If you skipped it at the end of the installer, run `./linux/bin/setup-keeper.sh` or choose **Keeper setup…** from the tray icon. See [Sign in to Keeper](#sign-in-to-keeper-all-systems).
-5. [Check that it works](#check-that-it-works).
+**Quickest (no clone, no Git):** as your normal user, not root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/monobrau/work_ahk/main/linux/bin/install-fedora.sh | bash
+```
+
+**From a checkout:** clone the repo if you want a local copy, then run `./linux/bin/install-fedora.sh`.
+
+Either path asks for your password once, then:
+
+- installs the system packages, adds you to the `input` group, and sets up `/dev/uinput` so the daemon can read the keyboard and type,
+- installs the Python packages,
+- asks for your full name, your work email, and your Keeper sign-in email, then creates `config.ini`, and
+- installs and starts Work Shortcuts, the settings page, and Keeper Fill as separate systemd user services, adds **Keeper Fill** to the application menu, then offers Keeper Fill setup.
+
+**Log out and back in once.** The new `input` group only applies to a new session, so hotkeys and hotstrings will not work until you do. Sign in to Keeper (if you skipped it at the end of the installer, run `./linux/bin/setup-keeper.sh` from a checkout or choose **Keeper setup…** from the tray icon). See [Sign in to Keeper](#sign-in-to-keeper-all-systems), then [check that it works](#check-that-it-works).
 
 ### Arch / Omarchy (Hyprland)
 
-1. Install Git if needed (`sudo pacman -S git`), clone the repo, and open a terminal in it.
-2. Run the installer as your normal user, not root:
-   ```bash
-   ./linux/bin/install-omarchy.sh
-   ```
-   It asks for your password once, then does the same as the Fedora installer (using pacman), and also adds window rules to `~/.config/hypr/hyprland.lua` so the Keeper panel floats on every workspace without taking focus. It backs the file up first and puts it back if Hyprland rejects the rules.
-3. **Log out and back in once**, for the `input` group.
-4. Sign in to Keeper, as above.
-5. [Check that it works](#check-that-it-works).
+**Quickest (no clone, no Git):** as your normal user, not root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/monobrau/work_ahk/main/linux/bin/install-omarchy.sh | bash
+```
+
+**From a checkout:** clone the repo if you want a local copy, then run `./linux/bin/install-omarchy.sh`.
+
+Either path asks for your password once, then does the same as the Fedora installer (using pacman), and also adds window rules to `~/.config/hypr/hyprland.lua` so the Keeper panel floats on every workspace without taking focus. It backs the file up first and puts it back if Hyprland rejects the rules. **Log out and back in once** for the `input` group, sign in to Keeper, then [check that it works](#check-that-it-works).
 
 ### Linux extras
 
@@ -172,7 +182,7 @@ When this copy can see GitHub, Keeper Fill checks for new commits a minute after
 
 - **Check for updates:** ticked by default and remembered. Untick it to stop the periodic checks.
 - **Check for updates now:** checks immediately and always answers.
-- **Update now (N new):** shown only when an update is waiting. After you confirm, it downloads that commit as a tarball and replaces the installed copy (tracking `main`). Settings stay in `~/.config/workshortcuts` or `%LOCALAPPDATA%\WorkShortcuts`. The private git cache force-fetches so a rewritten remote history does not break "Check for updates". On Omarchy, if `git` is not installed and `gh` is, the tarball is downloaded with the GitHub CLI. Windows waits until Keeper Fill and Work Shortcuts have exited, then swaps the folder; Windows locks a folder that a program still has open. An update is refused when this copy has commits the remote lacks. A checkout you are editing, rather than the installed copy, still fast-forwards with `git pull --ff-only` and is refused while tracked files have local changes — run the installer so the apps use the installed copy instead.
+- **Update now (N new):** shown only when an update is waiting. After you confirm, it downloads that commit as a tarball and replaces the installed copy (tracking `main`). Settings stay in `~/.config/workshortcuts` or `%LOCALAPPDATA%\WorkShortcuts`. The private git cache force-fetches so a rewritten remote history does not break "Check for updates". Installed copies prefer `git` when present, then the GitHub CLI (`gh`), then plain HTTPS against GitHub's public API when neither is installed. Windows waits until Keeper Fill and Work Shortcuts have exited, then swaps the folder; Windows locks a folder that a program still has open. An update is refused when this copy has commits the remote lacks. A checkout you are editing, rather than the installed copy, still fast-forwards with `git pull --ff-only` and is refused while tracked files have local changes — run the installer so the apps use the installed copy instead.
 
 After the update, Linux restarts Keeper Fill and Work Shortcuts when those services are installed; without them, restart each app yourself. Windows restarts both. A folder that is neither an install nor a git checkout gets none of these menu items.
 
@@ -216,7 +226,7 @@ main.ahk                 Work Shortcuts (hotstrings and ticket hotkeys)
 keeper.ahk               Keeper Fill (vault, panel, its own hotkeys)
 ScToolLauncher.cmd       start the ScreenConnect tool launcher (AutoHotkey v2)
 ScToolLauncher/          Windows launcher and the catalog Linux reads
-install-windows.cmd      one-step Windows install (runs install-windows.ps1)
+install-windows.cmd      one-step Windows install (runs install-windows.ps1; also `irm … | iex`)
 config.ini               your settings (gitignored)
 config.ini.example       settings template
 lib/

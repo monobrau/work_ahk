@@ -10,7 +10,13 @@ For the recommended install on each system and an overview of using the app, sta
 
 ## Setup
 
-Quickest on Fedora: from the repo, run `./linux/bin/install-fedora.sh` in a terminal. It does steps 1 to 5 in one go: packages and keyboard access (asks for sudo), Python packages, `config.ini` (asks for your name and emails), the services, and Keeper Fill setup. Then log out and back in once.
+Quickest on Fedora (no clone, no Git):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/monobrau/work_ahk/main/linux/bin/install-fedora.sh | bash
+```
+
+From a checkout, run `./linux/bin/install-fedora.sh` instead. Either path does packages and keyboard access (asks for sudo), Python packages, `config.ini` (asks for your name and emails), the services, and Keeper Fill setup. Then log out and back in once.
 
 To do it by hand, run these from the repo's `linux/` folder.
 
@@ -38,7 +44,13 @@ To do it by hand, run these from the repo's `linux/` folder.
 
 ### Arch / Omarchy
 
-Quickest: from the repo, run `./linux/bin/install-omarchy.sh` in a terminal. It does everything below in one go: packages (asks for sudo), `config.ini` (asks for your name and emails), the services, Keeper Fill setup, and the Hyprland window rules. Then log out and back in once.
+Quickest (no clone, no Git):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/monobrau/work_ahk/main/linux/bin/install-omarchy.sh | bash
+```
+
+From a checkout, run `./linux/bin/install-omarchy.sh` instead. Either path does packages (asks for sudo), `config.ini` (asks for your name and emails), the services, Keeper Fill setup, and the Hyprland window rules. Then log out and back in once.
 
 To do it by hand: instead of steps 1, 2 and 4, run `./bin/install-arch-deps.sh` once. It installs the packages with pacman, adds you to `input`, and sets up `/dev/uinput`. Log out and back in afterwards. Then do steps 3 and 5; Keeper Fill installs the rest with pip.
 
