@@ -1,6 +1,35 @@
 """Linux SC Tool Launcher reads the mytools catalog and copies a Commands snippet."""
 
 import sys
+import types
+
+# Headless CI / cloud VMs often lack python3-tk; stub before importing sclauncher.
+_TKINTER_STUBBED = False
+if "tkinter" not in sys.modules:
+    try:
+        import tkinter as _tkinter  # noqa: F401
+    except ModuleNotFoundError:
+        _TKINTER_STUBBED = True
+        _tk = types.ModuleType("tkinter")
+
+        class _Dummy:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __call__(self, *args, **kwargs):
+                return self
+
+            def __getattr__(self, name):
+                return _Dummy()
+
+        _tk.Tk = _Dummy
+        _tk.Toplevel = _Dummy
+        _tk.Frame = _Dummy
+        _tk.StringVar = _Dummy
+        _tk.BooleanVar = _Dummy
+        _tk.END = "end"
+        sys.modules["tkinter"] = _tk
+        sys.modules["tkinter.ttk"] = types.ModuleType("tkinter.ttk")
 
 from workshortcuts.sclauncher import (
     build_snippet,
@@ -486,6 +515,10 @@ def test_color_scheme_follows_an_explicit_desktop_choice():
 
 
 def test_launcher_controls_use_the_dark_scheme():
+    import pytest
+
+    if _TKINTER_STUBBED:
+        pytest.skip("python3-tk not installed")
     import tkinter as tk
 
     from workshortcuts.sclauncher import apply_color_scheme, color_scheme
@@ -555,11 +588,27 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     huntress = input_specs(tools["Huntress silent install"].flags)
     assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
     repair = tools["NemesIIS repair"]
-    assert "-SaveEvidence" not in build_snippet(repair, scan=False)
+    assert "AspKeys" in repair.flags
+    plain_cmd = build_snippet(repair, scan=False).splitlines()[3]
+    assert "-SaveEvidence" not in plain_cmd
     evidence = build_snippet(repair, scan=True, options=frozenset({"SaveEvidence", "AutoReboot"}))
     assert evidence.splitlines()[3].endswith("-CheckOnly -SaveEvidence -Exit")
-    rebooted = build_snippet(repair, scan=False, options=frozenset({"SaveEvidence", "AutoReboot"}))
-    assert "-Reboot" in rebooted and "-SaveEvidence" in rebooted
+    rebooted_cmd = build_snippet(repair, scan=False, options=frozenset({"SaveEvidence", "AutoReboot"})).splitlines()[3]
+    assert "-Reboot" in rebooted_cmd and "-SaveEvidence" in rebooted_cmd
+    audit_cmd = build_snippet(repair, scan=True, fields={"asp_keys": "Audit only"}).splitlines()[3]
+    assert "-AuditAspKeysOnly" in audit_cmd
+    assert " -CheckOnly" not in f" {audit_cmd}"
+    rotate_repair_cmd = build_snippet(repair, scan=False, fields={"asp_keys": "Rotate with repair"}).splitlines()[3]
+    assert "-RotateAspKeys" in rotate_repair_cmd
+    assert "-AuditAspKeysOnly" not in rotate_repair_cmd
+    rotate_only_cmd = build_snippet(
+        repair, scan=False, options=frozenset({"AutoReboot"}), fields={"asp_keys": "Rotate keys only"}
+    ).splitlines()[3]
+    assert "-RotateAspKeysOnly" in rotate_only_cmd
+    assert " -Reboot" not in f" {rotate_only_cmd}"
+    assert " -CheckOnly" not in f" {rotate_only_cmd}"
+    asp_specs = input_specs(repair.flags)
+    assert any(spec.key == "asp_keys" for spec in asp_specs)
 
 
 def test_the_minimize_button_hides_a_new_launcher_and_leaves_an_old_one():
@@ -587,6 +636,10 @@ def test_the_minimize_button_hides_a_new_launcher_and_leaves_an_old_one():
 
 
 def test_the_same_chord_closes_an_open_launcher():
+    import pytest
+
+    if _TKINTER_STUBBED:
+        pytest.skip("python3-tk not installed")
     import tkinter as tk
 
     from workshortcuts import sclauncher

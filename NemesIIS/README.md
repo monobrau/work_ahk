@@ -66,12 +66,22 @@ Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is
 
 **Logs:** Each run writes a full log to `C:\ProgramData\NemesIIS-Repair\Logs\NemesIIS-Repair-<COMPUTERNAME>-<yyyyMMdd-HHmmss>.log` (or `NemesIIS-Check-<COMPUTERNAME>-<yyyyMMdd-HHmmss>.log` for the check). The last 30 logs are kept. ScreenConnect cuts command output at ~5000 characters, so the log path is printed early and again in the final summary.
 
-If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft also advises rotating the ASP.NET machine keys.
+### ASP.NET machineKey / AutoGenKeys (v1.2.0)
+
+If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft advises rotating ASP.NET machine keys. `Repair-NemesIIS.ps1` can audit and optionally rotate them without ever printing raw key material (path, type, algorithms, and a short SHA-256 fingerprint only).
+
+| Mode | Switches | Behavior |
+| --- | --- | --- |
+| Read-only audit | `-AuditAspKeys` (also automatic with `-CheckOnly` when IIS is present) | Scans `HKU\<SID>\Software\Microsoft\ASP.NET\*\AutoGenKeys` and static `<machineKey>` entries in 32/64-bit .NET `machine.config` / root `web.config`, IIS `applicationHost.config`, and site/app `web.config` files |
+| Rotate with repair | `-RotateAspKeys` | After **both** NemesIIS patches are confirmed installed, backs up then removes AutoGenKeys (so ASP.NET regenerates) and regenerates static hex keys. Skipped on Exchange / SharePoint / RDS / Cluster unless `-IgnoreExchange`, `-IgnoreSharePoint`, `-IgnoreRds`, or `-IgnoreCluster` |
+| Keys only | `-AspKeysOnly` with `-AuditAspKeys` and/or `-RotateAspKeys` (or `-AuditAspKeysOnly` / `-RotateAspKeysOnly`) | Skips Windows Update / .NET patching and reboot scheduling; after rotation, recycles IIS app pools |
+
+Backups go to `%ProgramData%\NemesIIS-Repair\KeyBackups-<host>-<time>` with the same Administrators + SYSTEM ACL lock as evidence. The final `SUMMARY` includes an `ASP.NET Keys:` line.
 
 Elevated PowerShell on the server. The window stays open (CheckOnly, no install):
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.1.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.2.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
 ```
 
 ## ScreenConnect
@@ -80,10 +90,10 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.1.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.2.0'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
 ```
 
-See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair); its Auto reboot box adds `-Reboot`, its Save evidence box adds `-SaveEvidence`, and its "Include Exchange servers in restart" box adds `-IgnoreExchange` (by default Exchange servers are excluded from automatic restart).
+See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.
 
 ## Hardening (December 2026)
 
