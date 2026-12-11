@@ -240,6 +240,16 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
     if "Vendor" in flags:
         rows.append(InputSpec("vendor", "Vendor", "choice", "All", ("All", "Cylance", "Webroot")))
         rows.append(InputSpec("av_secret", "Cylance password or Webroot keycode (not saved)", "secret"))
+    if "AspKeys" in flags:
+        rows.append(
+            InputSpec(
+                "asp_keys",
+                "ASP.NET machine keys",
+                "choice",
+                "Off",
+                ("Off", "Audit only", "Rotate with repair", "Rotate keys only"),
+            )
+        )
     return rows
 
 
@@ -274,6 +284,8 @@ def default_values(flags: frozenset[str], defaults_path: Path | None = None) -> 
         values["cs_os"] = "Windows"
     if "Vendor" in flags:
         values["vendor"] = "All"
+    if "AspKeys" in flags:
+        values["asp_keys"] = "Off"
     return values
 
 
@@ -449,6 +461,22 @@ def append_field_switches(
         arg = _stale_arg(fields)
         if arg:
             parts.append(arg)
+    if "AspKeys" in flags:
+        mode = (fields.get("asp_keys") or "Off").strip() or "Off"
+        if mode == "Audit only":
+            parts.append("-AuditAspKeysOnly")
+            while "-CheckOnly" in parts:
+                parts.remove("-CheckOnly")
+            while "-Reboot" in parts:
+                parts.remove("-Reboot")
+        elif mode == "Rotate with repair" and not scan:
+            parts.append("-RotateAspKeys")
+        elif mode == "Rotate keys only":
+            parts.append("-RotateAspKeysOnly")
+            while "-CheckOnly" in parts:
+                parts.remove("-CheckOnly")
+            while "-Reboot" in parts:
+                parts.remove("-Reboot")
 
 
 def special_body(

@@ -45,7 +45,31 @@
     Only Administrators and SYSTEM can read the folder. Adds several minutes on a busy server.
 
 .PARAMETER CheckOnly
-    Report only. Installs nothing and never restarts.
+    Report only. Installs nothing and never restarts. When IIS is present, also runs a
+    read-only ASP.NET machineKey / AutoGenKeys audit (never prints raw key material).
+
+.PARAMETER AuditAspKeys
+    Read-only ASP.NET machineKey / AutoGenKeys audit. Also runs automatically with
+    -CheckOnly when IIS is installed.
+
+.PARAMETER RotateAspKeys
+    After both NemesIIS patches are confirmed installed, rotate AutoGenKeys (delete after
+    backup) and static machineKey values (regenerate). Off by default. Skipped on
+    Exchange / SharePoint / RDS / Cluster hosts unless the matching -Ignore* switch is set.
+
+.PARAMETER AspKeysOnly
+    Skip Windows Update / .NET patching and reboot scheduling. Run only the ASP.NET key
+    audit and/or rotation (combine with -AuditAspKeys and/or -RotateAspKeys). After
+    rotation, IIS application pools are recycled so new keys take effect.
+
+.PARAMETER AuditAspKeysOnly
+    Convenience for -AspKeysOnly -AuditAspKeys.
+
+.PARAMETER RotateAspKeysOnly
+    Convenience for -AspKeysOnly -RotateAspKeys (implies a post-rotation app-pool recycle).
+
+.PARAMETER IgnoreSharePoint
+    Allow automatic restart / key rotation even when SharePoint is detected.
 
 .PARAMETER NoExit
     Keep the PowerShell host open (Backstage). The result code is left in $LASTEXITCODE.
@@ -58,6 +82,12 @@
 
 .EXAMPLE
     .\Repair-NemesIIS.ps1 -Reboot -SaveEvidence
+
+.EXAMPLE
+    .\Repair-NemesIIS.ps1 -AuditAspKeysOnly
+
+.EXAMPLE
+    .\Repair-NemesIIS.ps1 -RotateAspKeys
 #>
 [CmdletBinding()]
 param(
@@ -68,11 +98,17 @@ param(
     [switch]$IgnoreExchange,
     [switch]$IgnoreRds,
     [switch]$IgnoreCluster,
+    [switch]$IgnoreSharePoint,
     [int]$RebootWindowMinutes = 15,
     [int]$ServicingWaitMinutes = 20,
     [string]$GitHubRef = 'main',
     [switch]$SaveEvidence,
     [switch]$CheckOnly,
+    [switch]$AuditAspKeys,
+    [switch]$RotateAspKeys,
+    [switch]$AspKeysOnly,
+    [switch]$AuditAspKeysOnly,
+    [switch]$RotateAspKeysOnly,
     [switch]$NoExit,
     [switch]$Exit
 )
@@ -82,7 +118,11 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.1.5'
+$ScriptVersion = '1.2.0'
+
+# Convenience aliases for keys-only modes
+if ($AuditAspKeysOnly) { $AspKeysOnly = $true; $AuditAspKeys = $true }
+if ($RotateAspKeysOnly) { $AspKeysOnly = $true; $RotateAspKeys = $true }
 $script:NrLogFile = $null
 $script:NrLogWriter = $null
 
@@ -451,6 +491,7 @@ function Get-NrRebootDecision {
         [bool]$IgnoreExchange,
         [bool]$IgnoreRds,
         [bool]$IgnoreCluster,
+        [bool]$IgnoreSharePoint = $false,
         [int]$RebootWindowMinutes,
         [int]$ServicingWaitMinutes,
         [string]$PartialFailureNote = ''
@@ -490,8 +531,8 @@ function Get-NrRebootDecision {
         $reason = "not public-facing (exposure: $ExposureResult)"
     }
     # Gate 8: Excluded role?
-    elseif (Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster) {
-        $reason = 'excluded role (Exchange/RDS/Cluster) detected'
+    elseif (Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint) {
+        $reason = 'excluded role (Exchange/SharePoint/RDS/Cluster) detected'
     }
     # Gate 9: Windows Update still busy? (with wait)
     elseif (Test-NrWindowsUpdateBusy -WaitMinutes $ServicingWaitMinutes) {
@@ -519,8 +560,52 @@ function Get-NrRebootDecision {
     }
 }
 
+function Get-NrSharePointExclusionReasons {
+    $reasons = @()
+    foreach ($name in @('SPTimerV4', 'SPTraceV4', 'OSearch15', 'OSearch16', 'SPSearch4')) {
+        if (Get-Service -Name $name -ErrorAction SilentlyContinue) {
+            $reasons += "SharePoint service detected ($name)"
+            break
+        }
+    }
+    foreach ($path in @(
+            'HKLM:\SOFTWARE\Microsoft\Shared Tools\Web Server Extensions\16.0',
+            'HKLM:\SOFTWARE\Microsoft\Shared Tools\Web Server Extensions\15.0',
+            'HKLM:\SOFTWARE\Microsoft\Shared Tools\Web Server Extensions\14.0',
+            'HKLM:\SOFTWARE\Microsoft\Office Server\16.0',
+            'HKLM:\SOFTWARE\Microsoft\Office Server\15.0'
+        )) {
+        if (Test-Path -LiteralPath $path) {
+            $reasons += "SharePoint / Office Server registry present ($path)"
+            break
+        }
+    }
+    try {
+        $uninstallRoots = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        )
+        foreach ($root in $uninstallRoots) {
+            $hit = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -match 'SharePoint' } |
+                Select-Object -First 1
+            if ($hit) {
+                $reasons += "SharePoint product installed ($($hit.DisplayName))"
+                break
+            }
+        }
+    } catch { }
+    return $reasons
+}
+
 function Test-NrExcludedRole {
-    # Check for roles that should not auto-reboot (fix issue #5)
+    # Roles that should not auto-reboot or rotate farm-shared ASP.NET keys
+    param(
+        [switch]$IgnoreExchange,
+        [switch]$IgnoreRds,
+        [switch]$IgnoreCluster,
+        [switch]$IgnoreSharePoint
+    )
     $exclusions = @()
     
     # Check for Exchange
@@ -531,9 +616,22 @@ function Test-NrExcludedRole {
                 $exclusions += "Exchange Server detected (version $($exchSetup.MsiProductMajor).$($exchSetup.MsiProductMinor))"
             }
         } catch { }
+        foreach ($ver in @('v14', 'v15', 'v16')) {
+            if (Test-Path -LiteralPath "HKLM:\SOFTWARE\Microsoft\ExchangeServer\$ver") {
+                if ($exclusions -notmatch 'Exchange Server') {
+                    $exclusions += "Exchange Server detected ($ver)"
+                }
+                break
+            }
+        }
     }
     
-    # Check for RDS Gateway
+    # Check for SharePoint (services, products, registry)
+    if (-not $IgnoreSharePoint) {
+        $exclusions += @(Get-NrSharePointExclusionReasons)
+    }
+    
+    # Check for RDS Gateway / RD Web
     if (-not $IgnoreRds) {
         $rdsGateway = Get-Service -Name 'TSGateway' -ErrorAction SilentlyContinue
         if ($rdsGateway) {
@@ -547,6 +645,10 @@ function Test-NrExcludedRole {
                 $exclusions += "RD Web Access role detected"
             }
         } catch { }
+        $rdms = Get-Service -Name 'RDMS' -ErrorAction SilentlyContinue
+        if ($rdms -and ($exclusions -notmatch 'RDS|RD Web')) {
+            $exclusions += "RDS (RDMS) service detected"
+        }
     }
     
     # Check for failover cluster
@@ -557,7 +659,7 @@ function Test-NrExcludedRole {
         }
     }
     
-    return $exclusions
+    return @($exclusions | Select-Object -Unique)
 }
 
 function Test-NrPublicAddress {
@@ -989,6 +1091,542 @@ function Install-NrCatalogFix {
     $fail
 }
 
+# --------------------------------------------------------------------------------------
+# ASP.NET machineKey / AutoGenKeys audit and rotation
+# --------------------------------------------------------------------------------------
+
+function Get-NrSha256Fingerprint {
+    param([Parameter(Mandatory)]$Material, [int]$HexChars = 16)
+    $bytes = $null
+    if ($Material -is [byte[]]) { $bytes = $Material }
+    elseif ($Material -is [string]) { $bytes = [Text.Encoding]::UTF8.GetBytes($Material) }
+    else { $bytes = [Text.Encoding]::UTF8.GetBytes([string]$Material) }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($bytes)
+        $hex = -join ($hash | ForEach-Object { $_.ToString('x2') })
+        if ($HexChars -gt 0 -and $HexChars -lt $hex.Length) { return $hex.Substring(0, $HexChars) }
+        return $hex
+    }
+    finally { $sha.Dispose() }
+}
+
+function Get-NrRandomHex {
+    param([int]$ByteLength)
+    if ($ByteLength -lt 1) { throw 'ByteLength must be >= 1' }
+    $buf = New-Object byte[] $ByteLength
+    try {
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($buf) }
+        finally { $rng.Dispose() }
+    }
+    catch {
+        $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+        try { $rng.GetBytes($buf) }
+        finally { $rng.Dispose() }
+    }
+    return -join ($buf | ForEach-Object { $_.ToString('X2') })
+}
+
+function Get-NrStaticKeyHex {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
+    if ($Value -match '(?i)AutoGenerate') { return $null }
+    $part = (($Value -split ',')[0]).Trim()
+    if ($part -match '^[0-9A-Fa-f]{16,}$') { return $part }
+    return $null
+}
+
+function Get-NrMachineKeyByteLengths {
+    param(
+        [string]$Validation = 'HMACSHA256',
+        [string]$Decryption = 'AES'
+    )
+    $val = if ([string]::IsNullOrWhiteSpace($Validation)) { 'HMACSHA256' } else { $Validation }
+    $dec = if ([string]::IsNullOrWhiteSpace($Decryption)) { 'AES' } else { $Decryption }
+    $validationBytes = 64
+    if ($val -match '(?i)SHA1|MD5|3DES|TripleDES') { $validationBytes = 64 }
+    $decryptionBytes = 32
+    if ($dec -match '(?i)TripleDES|3DES') { $decryptionBytes = 24 }
+    elseif ($dec -match '(?i)^DES$') { $decryptionBytes = 8 }
+    return [pscustomobject]@{
+        Validation = $val
+        Decryption = $dec
+        ValidationBytes = $validationBytes
+        DecryptionBytes = $decryptionBytes
+    }
+}
+
+function Format-NrAspKeyFinding {
+    # Safe for console/logs: path, type, algorithms, short fingerprint — never raw key material.
+    param($Finding)
+    $fp = if ($Finding.Fingerprint) { $Finding.Fingerprint } else { '-' }
+    $val = if ($Finding.Validation) { $Finding.Validation } else { '-' }
+    $dec = if ($Finding.Decryption) { $Finding.Decryption } else { '-' }
+    $action = if ($Finding.Action) { $Finding.Action } else { 'found' }
+    return ("ASP.NET key {0}: type={1} validation={2} decryption={3} fp={4} path={5}" -f `
+        $action, $Finding.Type, $val, $dec, $fp, $Finding.Path)
+}
+
+function New-NrAclLockedFolder {
+    param([string]$Folder)
+    if (-not (Test-Path -LiteralPath $Folder)) {
+        New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    }
+    & icacls.exe $Folder /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+    return $Folder
+}
+
+function New-NrAspKeyBackupFolder {
+    $folder = Join-Path $WorkDir ("KeyBackups-{0}-{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    return (New-NrAclLockedFolder -Folder $folder)
+}
+
+function Get-NrDotNetConfigPaths {
+    $roots = @(
+        (Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\Config'),
+        (Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\Config'),
+        (Join-Path $env:windir 'Microsoft.NET\Framework\v2.0.50727\CONFIG'),
+        (Join-Path $env:windir 'Microsoft.NET\Framework64\v2.0.50727\CONFIG')
+    )
+    $files = @()
+    foreach ($root in $roots) {
+        foreach ($name in @('machine.config', 'web.config')) {
+            $p = Join-Path $root $name
+            if (Test-Path -LiteralPath $p) { $files += $p }
+        }
+    }
+    $appHost = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+    if (Test-Path -LiteralPath $appHost) { $files += $appHost }
+    return $files
+}
+
+function Get-NrIisSiteWebConfigPaths {
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $appHost = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+    if (Test-Path -LiteralPath $appHost) {
+        try {
+            [xml]$xml = Get-Content -LiteralPath $appHost -Raw
+            foreach ($node in $xml.SelectNodes('//@physicalPath')) {
+                $expanded = [Environment]::ExpandEnvironmentVariables([string]$node.Value)
+                if ([string]::IsNullOrWhiteSpace($expanded)) { continue }
+                $wc = Join-Path $expanded 'web.config'
+                if (Test-Path -LiteralPath $wc) { [void]$set.Add($wc) }
+            }
+        } catch { }
+    }
+    $www = Join-Path $env:SystemDrive 'inetpub\wwwroot\web.config'
+    if (Test-Path -LiteralPath $www) { [void]$set.Add($www) }
+    return @($set)
+}
+
+function Get-NrAutoGenKeyPaths {
+    $paths = @()
+    $suffixes = @(
+        'Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys',
+        'Software\Microsoft\ASP.NET\2.0.50727.0\AutoGenKeys'
+    )
+    try {
+        $hku = Get-ChildItem -Path 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue
+        foreach ($sidKey in $hku) {
+            $sid = Split-Path $sidKey.Name -Leaf
+            if ($sid -notmatch '^S-1-5-21-' -and $sid -ne 'S-1-5-18' -and $sid -ne '.DEFAULT') { continue }
+            foreach ($suffix in $suffixes) {
+                $full = "Registry::HKEY_USERS\$sid\$suffix"
+                if (Test-Path -LiteralPath $full) {
+                    $paths += [pscustomobject]@{
+                        Path = $full
+                        RegPath = "HKEY_USERS\$sid\$suffix"
+                        Sid = $sid
+                        Framework = $(if ($suffix -match '4\.0') { '4.0.30319.0' } else { '2.0.50727.0' })
+                    }
+                }
+            }
+        }
+    } catch { }
+    return $paths
+}
+
+function Get-NrAutoGenKeyFindings {
+    $findings = @()
+    foreach ($item in @(Get-NrAutoGenKeyPaths)) {
+        $materialParts = New-Object System.Collections.Generic.List[string]
+        try {
+            $props = Get-ItemProperty -LiteralPath $item.Path -ErrorAction SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
+                    $val = $p.Value
+                    if ($val -is [byte[]]) { $materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
+                    elseif ($null -ne $val) { $materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
+                }
+            }
+        } catch { }
+        $fpSeed = if ($materialParts.Count) { ($materialParts -join '|') } else { $item.RegPath }
+        $findings += [pscustomobject]@{
+            Type = 'AutoGenKeys'
+            Path = $item.RegPath
+            RegistryPath = $item.Path
+            Validation = 'AutoGen'
+            Decryption = 'AutoGen'
+            Fingerprint = (Get-NrSha256Fingerprint -Material $fpSeed)
+            Action = 'audited'
+            Framework = $item.Framework
+            Sid = $item.Sid
+        }
+    }
+    return $findings
+}
+
+function Get-NrMachineKeyFindingsFromFile {
+    param([string]$FilePath)
+    $findings = @()
+    if (-not (Test-Path -LiteralPath $FilePath)) { return $findings }
+    try {
+        $raw = Get-Content -LiteralPath $FilePath -Raw -ErrorAction Stop
+        if ($raw -notmatch '(?i)<\s*machineKey\b') { return $findings }
+        [xml]$xml = $raw
+    } catch {
+        # Fall back to regex for malformed / non-XML fragments
+        $raw = Get-Content -LiteralPath $FilePath -Raw -ErrorAction SilentlyContinue
+        if (-not $raw) { return $findings }
+        foreach ($m in [regex]::Matches($raw, '(?is)<\s*machineKey\b([^>]*)/?>')) {
+            $attrs = $m.Groups[1].Value
+            $vk = $null; $dk = $null; $val = $null; $dec = $null
+            if ($attrs -match '(?i)validationKey\s*=\s*"([^"]*)"') { $vk = $Matches[1] }
+            if ($attrs -match '(?i)decryptionKey\s*=\s*"([^"]*)"') { $dk = $Matches[1] }
+            if ($attrs -match '(?i)\bvalidation\s*=\s*"([^"]*)"') { $val = $Matches[1] }
+            if ($attrs -match '(?i)\bdecryption\s*=\s*"([^"]*)"') { $dec = $Matches[1] }
+            $staticVk = Get-NrStaticKeyHex $vk
+            $staticDk = Get-NrStaticKeyHex $dk
+            $kind = if ($staticVk -or $staticDk) { 'StaticMachineKey' } else { 'AutoGenerateMachineKey' }
+            $fpMaterial = @($staticVk, $staticDk, $FilePath) -join '|'
+            $findings += [pscustomobject]@{
+                Type = $kind
+                Path = $FilePath
+                Validation = $(if ($val) { $val } else { '-' })
+                Decryption = $(if ($dec) { $dec } else { '-' })
+                Fingerprint = (Get-NrSha256Fingerprint -Material $fpMaterial)
+                Action = 'audited'
+                HasStaticKeys = [bool]($staticVk -or $staticDk)
+                ValidationKeyHex = $staticVk
+                DecryptionKeyHex = $staticDk
+            }
+        }
+        return $findings
+    }
+
+    $nodes = @($xml.SelectNodes('//machineKey'))
+    foreach ($node in $nodes) {
+        $vk = [string]$node.GetAttribute('validationKey')
+        $dk = [string]$node.GetAttribute('decryptionKey')
+        $val = [string]$node.GetAttribute('validation')
+        $dec = [string]$node.GetAttribute('decryption')
+        $staticVk = Get-NrStaticKeyHex $vk
+        $staticDk = Get-NrStaticKeyHex $dk
+        $kind = if ($staticVk -or $staticDk) { 'StaticMachineKey' } else { 'AutoGenerateMachineKey' }
+        $fpMaterial = @($staticVk, $staticDk, $FilePath) -join '|'
+        $findings += [pscustomobject]@{
+            Type = $kind
+            Path = $FilePath
+            Validation = $(if ($val) { $val } else { '-' })
+            Decryption = $(if ($dec) { $dec } else { '-' })
+            Fingerprint = (Get-NrSha256Fingerprint -Material $fpMaterial)
+            Action = 'audited'
+            HasStaticKeys = [bool]($staticVk -or $staticDk)
+            ValidationKeyHex = $staticVk
+            DecryptionKeyHex = $staticDk
+        }
+    }
+    return $findings
+}
+
+function Get-NrAspKeyInventory {
+    $all = @()
+    $all += @(Get-NrAutoGenKeyFindings)
+    foreach ($file in @(Get-NrDotNetConfigPaths) + @(Get-NrIisSiteWebConfigPaths)) {
+        $all += @(Get-NrMachineKeyFindingsFromFile -FilePath $file)
+    }
+    return $all
+}
+
+function Test-NrAspKeyRotationAllowed {
+    param(
+        [switch]$IgnoreExchange,
+        [switch]$IgnoreRds,
+        [switch]$IgnoreCluster,
+        [switch]$IgnoreSharePoint
+    )
+    $reasons = @(Test-NrExcludedRole -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint)
+    return [pscustomobject]@{
+        Allowed = ($reasons.Count -eq 0)
+        Reasons = $reasons
+    }
+}
+
+function Test-NrPatchesReadyForAspKeyRotation {
+    param(
+        [string]$OobStatus,
+        [object]$DotnetCode,
+        [bool]$AspKeysOnlyMode
+    )
+    if ($AspKeysOnlyMode) {
+        return [pscustomobject]@{ Ready = $true; Reason = 'AspKeysOnly mode (patch gate skipped)' }
+    }
+    $oobOk = $OobStatus -in @('Active', 'PendingRestart')
+    $dotnetOk = ([string]$DotnetCode -eq '0')
+    if ($oobOk -and $dotnetOk) {
+        return [pscustomobject]@{ Ready = $true; Reason = 'both NemesIIS patches confirmed installed' }
+    }
+    $parts = @()
+    if (-not $oobOk) { $parts += "OOB status=$OobStatus" }
+    if (-not $dotnetOk) { $parts += "dotnetCode=$DotnetCode" }
+    return [pscustomobject]@{ Ready = $false; Reason = ('patches not confirmed ({0})' -f ($parts -join '; ')) }
+}
+
+function Save-NrRegistryKeyBackup {
+    param([string]$RegPath, [string]$BackupFolder, [string]$FileName)
+    $out = Join-Path $BackupFolder $FileName
+    $null = & reg.exe export $RegPath $out /y 2>&1
+    return (Test-Path -LiteralPath $out)
+}
+
+function Invoke-NrAutoGenKeyRotation {
+    param([string]$BackupFolder)
+    $results = @()
+    foreach ($item in @(Get-NrAutoGenKeyPaths)) {
+        $safeName = ('AutoGenKeys-{0}-{1}.reg' -f $item.Sid, ($item.Framework -replace '\.', '_'))
+        $backed = Save-NrRegistryKeyBackup -RegPath $item.RegPath -BackupFolder $BackupFolder -FileName $safeName
+        if (-not $backed) {
+            $results += [pscustomobject]@{
+                Type = 'AutoGenKeys'; Path = $item.RegPath; Action = 'skip-backup-failed'
+                Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
+            }
+            Write-NrLog ("ASP.NET key skip: could not backup {0}" -f $item.RegPath) 'WARN'
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $item.Path -Recurse -Force -ErrorAction Stop
+            $finding = [pscustomobject]@{
+                Type = 'AutoGenKeys'; Path = $item.RegPath; Action = 'rotated'
+                Validation = 'AutoGen'; Decryption = 'AutoGen'
+                Fingerprint = (Get-NrSha256Fingerprint -Material ($item.RegPath + '|removed'))
+            }
+            $results += $finding
+            Write-NrLog (Format-NrAspKeyFinding $finding)
+        }
+        catch {
+            $results += [pscustomobject]@{
+                Type = 'AutoGenKeys'; Path = $item.RegPath; Action = 'error'
+                Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
+            }
+            Write-NrLog ("ASP.NET key error removing {0}: {1}" -f $item.RegPath, $_.Exception.Message) 'ERROR'
+        }
+    }
+    return $results
+}
+
+function Update-NrMachineKeyXmlFile {
+    param([string]$FilePath, [string]$BackupFolder)
+    $results = @()
+    $findings = @(Get-NrMachineKeyFindingsFromFile -FilePath $FilePath)
+    $static = @($findings | Where-Object { $_.HasStaticKeys })
+    if ($static.Count -eq 0) {
+        foreach ($f in $findings) {
+            $skip = $f | Select-Object *; $skip.Action = 'skipped-autogenerate'
+            $results += $skip
+            Write-NrLog (Format-NrAspKeyFinding $skip)
+        }
+        return $results
+    }
+
+    $leaf = [IO.Path]::GetFileName($FilePath)
+    $stamp = Get-NrSha256Fingerprint -Material $FilePath -HexChars 8
+    $backupPath = Join-Path $BackupFolder ("{0}.{1}.bak" -f $leaf, $stamp)
+    try {
+        Copy-Item -LiteralPath $FilePath -Destination $backupPath -Force
+    }
+    catch {
+        Write-NrLog ("ASP.NET key skip: backup failed for {0}: {1}" -f $FilePath, $_.Exception.Message) 'WARN'
+        foreach ($f in $static) {
+            $skip = $f | Select-Object *; $skip.Action = 'skip-backup-failed'
+            $results += $skip
+        }
+        return $results
+    }
+
+    $original = $null
+    try {
+        $original = [IO.File]::ReadAllText($FilePath)
+        $updated = $original
+        $changed = $false
+        foreach ($f in $static) {
+            $valAttr = if ($f.Validation -and $f.Validation -ne '-') { $f.Validation } else { '' }
+            $decAttr = if ($f.Decryption -and $f.Decryption -ne '-') { $f.Decryption } else { '' }
+            $lengths = Get-NrMachineKeyByteLengths -Validation $valAttr -Decryption $decAttr
+            if (-not $valAttr) { $valAttr = $lengths.Validation }
+            if (-not $decAttr) { $decAttr = $lengths.Decryption }
+            $newVk = Get-NrRandomHex -ByteLength $lengths.ValidationBytes
+            $newDk = Get-NrRandomHex -ByteLength $lengths.DecryptionBytes
+
+            if ($f.ValidationKeyHex) {
+                $escaped = [regex]::Escape($f.ValidationKeyHex)
+                $next = [regex]::Replace($updated, "(?i)(validationKey\s*=\s*`")$escaped(`")", "`${1}$newVk`${2}", 1)
+                if ($next -eq $updated) { throw "validationKey replace failed in $FilePath" }
+                $updated = $next
+            }
+            if ($f.DecryptionKeyHex) {
+                $escaped = [regex]::Escape($f.DecryptionKeyHex)
+                $next = [regex]::Replace($updated, "(?i)(decryptionKey\s*=\s*`")$escaped(`")", "`${1}$newDk`${2}", 1)
+                if ($next -eq $updated) { throw "decryptionKey replace failed in $FilePath" }
+                $updated = $next
+            }
+            # Ensure algorithm attributes exist when missing (insert onto the machineKey tag that holds the new key)
+            if ($f.Validation -eq '-' -or [string]::IsNullOrWhiteSpace($f.Validation)) {
+                if ($updated -notmatch '(?i)<\s*machineKey\b[^>]*\bvalidation\s*=') {
+                    $updated = [regex]::Replace($updated, '(?i)(<\s*machineKey\b)', "`$1 validation=`"$valAttr`"", 1)
+                }
+            }
+            if ($f.Decryption -eq '-' -or [string]::IsNullOrWhiteSpace($f.Decryption)) {
+                if ($updated -notmatch '(?i)<\s*machineKey\b[^>]*\bdecryption\s*=') {
+                    $updated = [regex]::Replace($updated, '(?i)(<\s*machineKey\b)', "`$1 decryption=`"$decAttr`"", 1)
+                }
+            }
+
+            $changed = $true
+            $fp = Get-NrSha256Fingerprint -Material (@($newVk, $newDk) -join '|')
+            $finding = [pscustomobject]@{
+                Type = 'StaticMachineKey'; Path = $FilePath; Action = 'rotated'
+                Validation = $valAttr; Decryption = $decAttr; Fingerprint = $fp
+                HasStaticKeys = $true
+            }
+            $results += $finding
+            Write-NrLog (Format-NrAspKeyFinding $finding)
+        }
+        if ($changed) {
+            # Validate XML before committing; roll back if the file no longer parses
+            try { [xml]$null = $updated } catch { throw "updated XML failed to parse: $($_.Exception.Message)" }
+            [IO.File]::WriteAllText($FilePath, $updated)
+        }
+    }
+    catch {
+        Write-NrLog ("ASP.NET key XML write failed for {0}: {1}. Rolling back." -f $FilePath, $_.Exception.Message) 'ERROR'
+        if ($null -ne $original) {
+            try { [IO.File]::WriteAllText($FilePath, $original) } catch {
+                try { Copy-Item -LiteralPath $backupPath -Destination $FilePath -Force } catch { }
+            }
+        }
+        else {
+            try { Copy-Item -LiteralPath $backupPath -Destination $FilePath -Force } catch { }
+        }
+        $results += [pscustomobject]@{
+            Type = 'StaticMachineKey'; Path = $FilePath; Action = 'error-rolled-back'
+            Validation = '-'; Decryption = '-'; Fingerprint = '-'
+        }
+    }
+    return $results
+}
+
+function Invoke-NrStaticMachineKeyRotation {
+    param([string]$BackupFolder)
+    $results = @()
+    $files = @($(Get-NrDotNetConfigPaths) + $(Get-NrIisSiteWebConfigPaths) | Select-Object -Unique)
+    foreach ($file in $files) {
+        $results += @(Update-NrMachineKeyXmlFile -FilePath $file -BackupFolder $BackupFolder)
+    }
+    return $results
+}
+
+function Invoke-NrIisAppPoolRecycle {
+    $recycled = 0
+    $appcmd = Join-Path $env:windir 'System32\inetsrv\appcmd.exe'
+    if (-not (Test-Path -LiteralPath $appcmd)) {
+        Write-NrLog 'ASP.NET keys: appcmd.exe not found; skip app-pool recycle.' 'WARN'
+        return 0
+    }
+    try {
+        $list = & $appcmd list apppool /text:name 2>$null
+        foreach ($name in @($list | Where-Object { $_ -and $_.Trim() })) {
+            $n = $name.Trim()
+            & $appcmd recycle apppool /apppool.name:"$n" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $recycled++
+                Write-NrLog ("ASP.NET keys: recycled app pool '{0}'" -f $n)
+            }
+            else {
+                Write-NrLog ("ASP.NET keys: recycle failed for app pool '{0}' (exit {1})" -f $n, $LASTEXITCODE) 'WARN'
+            }
+        }
+    }
+    catch {
+        Write-NrLog ("ASP.NET keys: app-pool recycle error: {0}" -f $_.Exception.Message) 'WARN'
+    }
+    return $recycled
+}
+
+function Invoke-NrAspKeyAudit {
+    $inventory = @(Get-NrAspKeyInventory)
+    foreach ($item in $inventory) {
+        # Strip any hex key fields before logging
+        $safe = [pscustomobject]@{
+            Type = $item.Type; Path = $item.Path; Action = $(if ($item.Action) { $item.Action } else { 'audited' })
+            Validation = $item.Validation; Decryption = $item.Decryption; Fingerprint = $item.Fingerprint
+        }
+        Write-NrLog (Format-NrAspKeyFinding $safe)
+    }
+    if ($inventory.Count -eq 0) {
+        Write-NrLog 'ASP.NET keys: no AutoGenKeys registry entries or machineKey elements found.'
+    }
+    return [pscustomobject]@{
+        Count = $inventory.Count
+        Findings = $inventory
+        Summary = ("audited {0}" -f $inventory.Count)
+    }
+}
+
+function Invoke-NrAspKeyRotation {
+    param(
+        [switch]$IgnoreExchange,
+        [switch]$IgnoreRds,
+        [switch]$IgnoreCluster,
+        [switch]$IgnoreSharePoint,
+        [switch]$RecycleAppPools
+    )
+    $gate = Test-NrAspKeyRotationAllowed -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint
+    if (-not $gate.Allowed) {
+        foreach ($r in $gate.Reasons) {
+            Write-NrLog ("ASP.NET key rotation skipped: {0}" -f $r) 'WARN'
+        }
+        return [pscustomobject]@{
+            Rotated = 0; Skipped = $true; Reasons = $gate.Reasons
+            Summary = ('skipped ({0})' -f ($gate.Reasons -join '; '))
+            Results = @()
+            BackupFolder = $null
+            RecycledPools = 0
+        }
+    }
+
+    $backup = New-NrAspKeyBackupFolder
+    Write-NrLog ("ASP.NET key backups: {0}" -f $backup)
+    $results = @()
+    $results += @(Invoke-NrAutoGenKeyRotation -BackupFolder $backup)
+    $results += @(Invoke-NrStaticMachineKeyRotation -BackupFolder $backup)
+    $rotated = @($results | Where-Object { $_.Action -eq 'rotated' }).Count
+    $recycled = 0
+    if ($RecycleAppPools -and $rotated -gt 0) {
+        $recycled = Invoke-NrIisAppPoolRecycle
+    }
+    return [pscustomobject]@{
+        Rotated = $rotated
+        Skipped = $false
+        Reasons = @()
+        Summary = ("rotated {0}; backup {1}" -f $rotated, $backup)
+        Results = $results
+        BackupFolder = $backup
+        RecycledPools = $recycled
+    }
+}
+
 function Save-NrEvidence {
     $folder = Join-Path $WorkDir ("Evidence-{0}-{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -1037,23 +1675,89 @@ if ($logPath) {
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
 Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
-Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3}" -f $os.Caption, $CheckOnly, $Reboot, $SaveEvidence)
+Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6}" -f `
+    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly)
 if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
 $iis = Get-NrIisState
 Write-NrLog ("IIS installed={0} running={1} ASP.NET={2}" -f $iis.Installed, $iis.Running, $iis.AspNet)
+
+# -CheckOnly with IIS present always includes a read-only ASP.NET key audit
+if ($CheckOnly -and $iis.Installed) { $AuditAspKeys = $true }
+
+if ($AspKeysOnly -and -not ($AuditAspKeys -or $RotateAspKeys)) {
+    Write-NrLog '-AspKeysOnly requires -AuditAspKeys and/or -RotateAspKeys (or the *Only convenience switches).' 'ERROR'
+    Close-NrLog
+    Complete-NemesIISRepair 1
+    return
+}
+
 # Use role-appropriate wording for NoIIS case (fix issue #3)
 $noIisDetail = if ($os.Role -eq 'Workstation') { 'workstation, IIS is not installed' } else { 'IIS is not installed' }
 $exposure = [pscustomobject]@{ Result = 'NoIIS'; Detail = $noIisDetail }
 if ($iis.Installed) {
     if ($PublicFacing) { $exposure = [pscustomobject]@{ Result = 'Public'; Detail = 'Set by -PublicFacing.' } }
     elseif ($Internal) { $exposure = [pscustomobject]@{ Result = 'Internal'; Detail = 'Set by -Internal.' } }
-    elseif ($Reboot) {
+    elseif ($Reboot -and -not $AspKeysOnly) {
         Write-NrLog "Reading IIS logs from the last $PublicLogDays days for public client addresses..."
         $exposure = Find-NrPublicClient -LogDirs $iis.LogDirs
     }
-    else { $exposure = [pscustomobject]@{ Result = 'NotChecked'; Detail = 'Only checked with -Reboot.' } }
+    else { $exposure = [pscustomobject]@{ Result = 'NotChecked'; Detail = $(if ($AspKeysOnly) { 'AspKeysOnly mode.' } else { 'Only checked with -Reboot.' }) } }
     Write-NrLog ("Public-facing: {0}. {1}" -f $exposure.Result, $exposure.Detail)
+}
+
+$aspKeysSummary = 'not run'
+$aspKeysFailed = $false
+
+# ---- Keys-only mode: skip WU / .NET patching and reboot scheduling ----
+if ($AspKeysOnly) {
+    Write-Host ''
+    Write-Host '================================================================================'
+    Write-NrLog 'ASP.NET keys-only mode: skipping Windows Update / .NET patching and reboot scheduling.'
+    Write-Host '================================================================================'
+    if ($SaveEvidence) {
+        Write-NrLog 'Step: Saving evidence (before key changes).'
+        Save-NrEvidence
+    }
+    if ($AuditAspKeys) {
+        Write-Host ''
+        Write-NrLog 'ASP.NET keys: read-only audit'
+        $audit = Invoke-NrAspKeyAudit
+        $aspKeysSummary = $audit.Summary
+    }
+    if ($RotateAspKeys) {
+        Write-Host ''
+        Write-NrLog 'ASP.NET keys: rotation'
+        $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
+            -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools
+        if ($rot.Skipped) {
+            $aspKeysSummary = $rot.Summary
+        }
+        else {
+            $aspKeysSummary = $rot.Summary
+            if ($rot.RecycledPools -gt 0) {
+                $aspKeysSummary = "{0}; recycled {1} app pool(s)" -f $aspKeysSummary, $rot.RecycledPools
+            }
+            if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
+        }
+    }
+    $finalCode = if ($aspKeysFailed) { 1 } else { 0 }
+    Write-Host ''
+    Write-Host '================================================================================'
+    Write-Host 'SUMMARY'
+    Write-Host '================================================================================'
+    Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr)
+    Write-Host 'Windows Update: skipped (AspKeysOnly)'
+    Write-Host 'CVE-2026-142748: skipped (AspKeysOnly)'
+    Write-Host 'Restart: skipped (AspKeysOnly)'
+    Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
+    Write-Host ("Exit code: {0} ({1})" -f $finalCode, $(if ($finalCode -eq 0) { 'ok' } else { 'error' }))
+    if ($logPath) { Write-Host "Full log: $logPath" }
+    Write-Host '================================================================================'
+    Write-Host ''
+    Close-NrLog
+    Complete-NemesIISRepair $finalCode
+    return
 }
 
 if ($SaveEvidence) {
@@ -1183,6 +1887,32 @@ if ($dotnetCode -eq 0 -and -not $CheckOnly) {
 }
 $dotnetText = switch ($dotnetCode) { 0 { 'installed' } 2 { 'missing, or no fix for this Windows version (see above)' } default { 'error (see above)' } }
 
+# ---- ASP.NET keys (audit always with CheckOnly+IIS; rotation only after patches confirmed) ----
+if ($AuditAspKeys -or $RotateAspKeys) {
+    Write-Host ''
+    Write-Host '================================================================================'
+    Write-NrLog 'ASP.NET machineKey / AutoGenKeys'
+    Write-Host '================================================================================'
+    if ($AuditAspKeys) {
+        $audit = Invoke-NrAspKeyAudit
+        $aspKeysSummary = $audit.Summary
+    }
+    if ($RotateAspKeys) {
+        $patchGate = Test-NrPatchesReadyForAspKeyRotation -OobStatus $oobStatus -DotnetCode $dotnetCode -AspKeysOnlyMode:$false
+        if (-not $patchGate.Ready) {
+            Write-NrLog ("ASP.NET key rotation deferred: {0}" -f $patchGate.Reason) 'WARN'
+            $aspKeysSummary = "rotation deferred ({0})" -f $patchGate.Reason
+        }
+        else {
+            Write-NrLog ("ASP.NET key rotation: {0}" -f $patchGate.Reason)
+            $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
+                -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint
+            $aspKeysSummary = $rot.Summary
+            if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
+        }
+    }
+}
+
 # ---- 3. Restart ----
 Write-Host ''
 Write-Host '================================================================================'
@@ -1229,6 +1959,7 @@ $rebootResult = Get-NrRebootDecision `
     -IgnoreExchange:$IgnoreExchange `
     -IgnoreRds:$IgnoreRds `
     -IgnoreCluster:$IgnoreCluster `
+    -IgnoreSharePoint:$IgnoreSharePoint `
     -RebootWindowMinutes $RebootWindowMinutes `
     -ServicingWaitMinutes $ServicingWaitMinutes `
     -PartialFailureNote $partialFailureNote
@@ -1267,7 +1998,7 @@ if ($doReboot) {
 }
 
 # Crisp final summary
-$finalCode = if ($failed) { 1 }
+$finalCode = if ($failed -or $aspKeysFailed) { 1 }
 elseif ($oobStatus -in 'Missing', 'NoFix' -or $dotnetCode -eq 2) { 2 }
 elseif ($restartNeeded -and -not $doReboot) { 3 }
 else { 0 }
@@ -1305,6 +2036,8 @@ if ($doReboot) {
 } else {
     Write-Host "Restart: Not needed"
 }
+
+Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
 
 # Exit code
 $statusText = switch ($finalCode) {

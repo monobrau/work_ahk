@@ -42,7 +42,7 @@ if FileExist(LauncherEnabledPath) {
 ;        ScanOnly RunOnly PositionalDry Domain CacheBust RebootAdvisory AlwaysNote ConnectSecure
 ;        SkipIfRunning ResetPlatform SentinelOneInstall SentinelOneUnload HuntressInstall AutomateGpo ScreenConnectGpo WebrootUninstallGpo BackupsOnlyDefault ClearAllBackupContent
 ;        PowerIdle FastStartup EolAudit EolAuditGpo PupBlock
-;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary SaveEvidence IgnoreExchange Help StaleAge
+;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary SaveEvidence IgnoreExchange AspKeys Help StaleAge
 HelpIntroText := Format("
 (
 SC Tool Launcher copies a ScreenConnect-ready snippet to the clipboard.
@@ -1116,12 +1116,12 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.1.5",
+        "UaVer", "1.2.0",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange NoExit AlwaysNote",
-        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair (CVE-2026-105519 out-of-band update + CVE-2026-142748 .NET Framework). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange AspKeys NoExit AlwaysNote",
+        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
+        "ClipboardNote", "NOTE: NemesIIS repair (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
     ),
     Map(
         "Category", "Antivirus",
@@ -1661,6 +1661,9 @@ ShowGui(*) {
     gCtrls["IncludeSummary"] := gGui.Add("Checkbox", "vOptIncludeSummary", "Include summary and suggestions")
     gCtrls["SaveEvidence"] := gGui.Add("Checkbox", "vOptSaveEvidence", "Save evidence first (before any change or restart)")
     gCtrls["IgnoreExchange"] := gGui.Add("Checkbox", "vOptIgnoreExchange", "Include Exchange servers in restart")
+    gCtrls["LblAspKeys"] := gGui.Add("Text", "Section", "ASP.NET machine keys")
+    gCtrls["AspKeysMode"] := gGui.Add("DropDownList", "w" UiContentW " vAspKeysMode", ["Off", "Audit only", "Rotate with repair", "Rotate keys only"])
+    gCtrls["AspKeysMode"].Choose(1)
     gCtrls["LblHuntressRebootAt"] := gGui.Add("Text", "Section", "Reboot at (endpoint local time)")
     gCtrls["HuntressRebootAt"] := gGui.Add("DateTime", "w220 vHuntressRebootAt", "yyyy-MM-dd HH:mm")
     gCtrls["HuntressRebootAt"].Value := DefaultHuntressRebootAt()
@@ -1772,7 +1775,9 @@ ShowGui(*) {
         "LblMode", "ModeScan", "ModeUpdate",
         "LblOptions", "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
         "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning", "ResetPlatform",
-        "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange", "LblHuntressRebootAt", "HuntressRebootAt",
+        "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
+        "LblAspKeys", "AspKeysMode",
+        "LblHuntressRebootAt", "HuntressRebootAt",
         "LblProduct", "Product", "ProductMulti",
         "LblPupFamily", "PupFamily",
         "LblVendor", "Vendor", "LblAvSecret", "AvSecret",
@@ -1865,7 +1870,7 @@ ReflowGui() {
             || key = "AutomateClientName" || key = "AutomateLocationName" || key = "AutomateDomain"
             || key = "AutomateTargetOu" || key = "WebrootKeyCode"
             || key = "RoPortal" || key = "RoToken" || key = "AdTarget" || key = "AdInactiveDays"
-            || key = "StaleAgeAmount" || key = "StaleAgeUnit")
+            || key = "StaleAgeAmount" || key = "StaleAgeUnit" || key = "AspKeysMode")
             ch := 22
         else if (InStr(key, "Lbl") = 1)
             ch := 16
@@ -2193,7 +2198,9 @@ RefreshOptionEnable(*) {
             "LblMode", "ModeScan", "ModeUpdate", "LblOptions",
             "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
             "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning",
-            "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange", "LblHuntressRebootAt", "HuntressRebootAt",
+            "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
+            "LblAspKeys", "AspKeysMode",
+            "LblHuntressRebootAt", "HuntressRebootAt",
             "LblProduct", "Product", "ProductMulti", "LblPupFamily", "PupFamily",
             "LblVendor", "Vendor", "LblAvSecret", "AvSecret",
             "LblDomainController", "DomainController", "LblDomain", "Domain",
@@ -2261,6 +2268,7 @@ RefreshOptionEnable(*) {
     showIncludeSummary := ToolHasFlag(t, "IncludeSummary")
     showSaveEvidence := ToolHasFlag(t, "SaveEvidence")
     showIgnoreExchange := ToolHasFlag(t, "IgnoreExchange")
+    showAspKeys := ToolHasFlag(t, "AspKeys")
     showSentinelOne := ToolHasFlag(t, "SentinelOneInstall")
     showSentinelOneUnload := ToolHasFlag(t, "SentinelOneUnload")
     showHuntress := ToolHasFlag(t, "HuntressInstall")
@@ -2306,6 +2314,8 @@ RefreshOptionEnable(*) {
     SetCtrlShown(gCtrls["IncludeSummary"], showIncludeSummary)
     SetCtrlShown(gCtrls["SaveEvidence"], showSaveEvidence)
     SetCtrlShown(gCtrls["IgnoreExchange"], showIgnoreExchange)
+    SetCtrlShown(gCtrls["LblAspKeys"], showAspKeys)
+    SetCtrlShown(gCtrls["AspKeysMode"], showAspKeys)
     if (showHuntress) {
         if gCtrls["Force"].Value && gCtrls["AutoReboot"].Value
             gCtrls["AutoReboot"].Value := 0
@@ -2419,7 +2429,7 @@ RefreshOptionEnable(*) {
 
     anyOpt := showForce || showForceApp || showBrowsers || showUninstall || showDetailed
         || showBlock || showRmHpsa || showClearAllBackup || showSkipIfRunning || showResetPlatform
-        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showSaveEvidence || showIgnoreExchange || showGpoLink
+        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showSaveEvidence || showIgnoreExchange || showAspKeys || showGpoLink
     SetCtrlShown(gCtrls["LblOptions"], anyOpt)
 
     ; Find-only tools: hide "Apply" mode entirely
@@ -2701,8 +2711,20 @@ BuildSwitches(tool, isScan, isCommands) {
         return out
     }
 
-    if ToolHasFlag(tool, "CheckOnly") && isScan
+    aspMode := ""
+    if ToolHasFlag(tool, "AspKeys") && CtrlActive(gCtrls["AspKeysMode"])
+        aspMode := gCtrls["AspKeysMode"].Text
+    aspKeysOnlyMode := (aspMode = "Audit only" || aspMode = "Rotate keys only")
+
+    if ToolHasFlag(tool, "CheckOnly") && isScan && !aspKeysOnlyMode
         sw.Push("-CheckOnly")
+    if (aspMode = "Audit only")
+        sw.Push("-AuditAspKeysOnly")
+    else if (aspMode = "Rotate with repair") {
+        if !isScan
+            sw.Push("-RotateAspKeys")
+    } else if (aspMode = "Rotate keys only")
+        sw.Push("-RotateAspKeysOnly")
     if ToolHasFlag(tool, "PupBlock") {
         if isScan
             sw.Push("-CheckOnly")
@@ -2835,7 +2857,7 @@ BuildSwitches(tool, isScan, isCommands) {
         sw.Push("-SkipIfRunning")
     if ToolHasFlag(tool, "ResetPlatform") && !isScan && CtrlActive(gCtrls["ResetPlatform"]) && gCtrls["ResetPlatform"].Value
         sw.Push("-ResetPlatform")
-    if ToolHasFlag(tool, "AutoReboot") && !isScan && CtrlActive(gCtrls["AutoReboot"]) && gCtrls["AutoReboot"].Value
+    if ToolHasFlag(tool, "AutoReboot") && !isScan && !aspKeysOnlyMode && CtrlActive(gCtrls["AutoReboot"]) && gCtrls["AutoReboot"].Value
         sw.Push("-Reboot")
     if ToolHasFlag(tool, "AllowServer") && CtrlActive(gCtrls["AllowServer"]) && gCtrls["AllowServer"].Value
         sw.Push("-AllowServer")
@@ -3449,6 +3471,8 @@ DescribeSelection(tool, isScan) {
         parts.Push("Save evidence")
     if CtrlActive(gCtrls["IgnoreExchange"]) && gCtrls["IgnoreExchange"].Value
         parts.Push("Include Exchange in restart")
+    if CtrlActive(gCtrls["AspKeysMode"]) && gCtrls["AspKeysMode"].Text != "Off"
+        parts.Push("ASP.NET keys=" gCtrls["AspKeysMode"].Text)
     if CtrlActive(gCtrls["SkipFido"]) && gCtrls["SkipFido"].Value
         parts.Push("Skip Fido")
     if ToolHasFlag(tool, "BackupsOnlyDefault") {

@@ -11,20 +11,32 @@ BeforeAll {
     $windowsUpdateBusyBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrWindowsUpdateBusy\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($windowsUpdateBusyBlock))
     
+    $sharePointBlock = [regex]::Match($scriptContent, '(?ms)(function Get-NrSharePointExclusionReasons\s*\{.*?^})').Groups[1].Value
+    . ([scriptblock]::Create($sharePointBlock))
+
     $excludedRoleBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrExcludedRole\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($excludedRoleBlock))
     
     $rebootDecisionBlock = [regex]::Match($scriptContent, '(?ms)(function Get-NrRebootDecision\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($rebootDecisionBlock))
     
-    foreach ($fnName in 'ConvertFrom-NrCatalogSearch', 'Select-NrCatalogItems', 'Select-NrCatalogFiles') {
+    foreach ($fnName in 'ConvertFrom-NrCatalogSearch', 'Select-NrCatalogItems', 'Select-NrCatalogFiles',
+        'Get-NrSha256Fingerprint', 'Get-NrRandomHex', 'Get-NrStaticKeyHex', 'Get-NrMachineKeyByteLengths',
+        'Format-NrAspKeyFinding', 'Test-NrPatchesReadyForAspKeyRotation', 'Test-NrAspKeyRotationAllowed',
+        'Get-NrMachineKeyFindingsFromFile', 'New-NrAclLockedFolder', 'Update-NrMachineKeyXmlFile') {
         $block = [regex]::Match($scriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+        if (-not $block) { throw "Failed to extract function $fnName" }
         . ([scriptblock]::Create($block))
     }
     $script:OobTable = & ([scriptblock]::Create(([regex]::Match($scriptContent, '(?ms)\$OobFixTable = (@\(.*?^\))').Groups[1].Value)))
 
     # Mock Write-NrLog for all tests
     function Write-NrLog { param($Message, $Level) }
+    $script:NrLogLines = [System.Collections.Generic.List[string]]::new()
+    function Write-NrLog {
+        param($Message, $Level)
+        $script:NrLogLines.Add([string]$Message)
+    }
 }
 
 Describe 'IPv4 Reserved Ranges' {
@@ -245,7 +257,7 @@ Describe 'Reboot Decision Function' {
             -IgnoreExchange:$false
         
         $result.Decision | Should -Be 'No'
-        $result.Reason | Should -Be 'excluded role (Exchange/RDS/Cluster) detected'
+        $result.Reason | Should -Be 'excluded role (Exchange/SharePoint/RDS/Cluster) detected'
         
         Mock Test-NrExcludedRole { $false }
     }
@@ -652,3 +664,248 @@ Describe 'Logging functionality' {
         $script:CheckContent | Should -Match 'if.*\$CalledFromRepair.*return \$null'
     }
 }
+
+Describe 'ASP.NET machineKey helpers' {
+    BeforeEach {
+        $script:NrLogLines.Clear()
+    }
+
+    It 'Get-NrStaticKeyHex accepts hex and rejects AutoGenerate' {
+        Get-NrStaticKeyHex 'AutoGenerate,IsolateApps' | Should -Be $null
+        Get-NrStaticKeyHex 'AutoGenerate' | Should -Be $null
+        $hex = 'A' * 128
+        Get-NrStaticKeyHex $hex | Should -Be $hex
+        Get-NrStaticKeyHex ($hex + ',IsolateApps') | Should -Be $hex
+        Get-NrStaticKeyHex 'not-a-key' | Should -Be $null
+    }
+
+    It 'Get-NrMachineKeyByteLengths defaults to HMACSHA256/AES and shortens 3DES' {
+        $d = Get-NrMachineKeyByteLengths
+        $d.ValidationBytes | Should -Be 64
+        $d.DecryptionBytes | Should -Be 32
+        $d.Validation | Should -Be 'HMACSHA256'
+        $d.Decryption | Should -Be 'AES'
+        (Get-NrMachineKeyByteLengths -Validation 'SHA1' -Decryption '3DES').DecryptionBytes | Should -Be 24
+    }
+
+    It 'Get-NrRandomHex returns requested length and uses cryptographically random bytes' {
+        $a = Get-NrRandomHex -ByteLength 32
+        $b = Get-NrRandomHex -ByteLength 32
+        $a.Length | Should -Be 64
+        $b.Length | Should -Be 64
+        $a | Should -Not -Be $b
+        $a | Should -Match '^[0-9A-F]+$'
+    }
+
+    It 'Format-NrAspKeyFinding never includes raw key material' {
+        $vk = 'AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899'
+        $line = Format-NrAspKeyFinding ([pscustomobject]@{
+                Action = 'audited'; Type = 'StaticMachineKey'; Validation = 'HMACSHA256'
+                Decryption = 'AES'; Fingerprint = 'abcd1234abcd1234'
+                Path = 'C:\windows\microsoft.net\framework64\v4.0.30319\Config\machine.config'
+                ValidationKeyHex = $vk
+            })
+        $line | Should -Match 'fp=abcd1234abcd1234'
+        $line | Should -Match 'StaticMachineKey'
+        $line | Should -Not -Match $vk
+        $line | Should -Not -Match 'ValidationKeyHex'
+        $line | Should -Not -Match 'AABBCCDD'
+    }
+
+    It 'Fingerprint is short and stable for the same material' {
+        $fp1 = Get-NrSha256Fingerprint -Material 'same-key-material'
+        $fp2 = Get-NrSha256Fingerprint -Material 'same-key-material'
+        $fp1 | Should -Be $fp2
+        $fp1.Length | Should -Be 16
+        (Get-NrSha256Fingerprint -Material 'other') | Should -Not -Be $fp1
+    }
+}
+
+Describe 'ASP.NET key inventory / audit (read-only)' {
+    BeforeEach {
+        $script:NrLogLines.Clear()
+        $script:TempDir = Join-Path ([IO.Path]::GetTempPath()) ("nr-asp-audit-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $script:TempDir -Force | Out-Null
+    }
+    AfterEach {
+        Remove-Item -LiteralPath $script:TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'Parses static machineKey from a web.config without exposing secrets' {
+        $vk = -join ((1..64) | ForEach-Object { '{0:X2}' -f $_ })
+        $dk = -join ((1..32) | ForEach-Object { '{0:X2}' -f ($_ * 2) })
+        $cfg = Join-Path $script:TempDir 'web.config'
+        @"
+<?xml version="1.0"?>
+<configuration>
+  <system.web>
+    <machineKey validationKey="$vk" decryptionKey="$dk" validation="SHA1" decryption="AES" />
+  </system.web>
+</configuration>
+"@ | Set-Content -LiteralPath $cfg -Encoding UTF8
+
+        $findings = @(Get-NrMachineKeyFindingsFromFile -FilePath $cfg)
+        $findings.Count | Should -Be 1
+        $findings[0].Type | Should -Be 'StaticMachineKey'
+        $findings[0].HasStaticKeys | Should -Be $true
+        $findings[0].Validation | Should -Be 'SHA1'
+        $line = Format-NrAspKeyFinding $findings[0]
+        $line | Should -Not -Match $vk
+        $line | Should -Not -Match $dk
+        Write-NrLog $line
+        ($script:NrLogLines -join "`n") | Should -Not -Match $vk
+    }
+
+    It 'Classifies AutoGenerate machineKey separately from static keys' {
+        $cfg = Join-Path $script:TempDir 'web.config'
+        '<configuration><system.web><machineKey validationKey="AutoGenerate,IsolateApps" decryptionKey="AutoGenerate,IsolateApps" /></system.web></configuration>' |
+            Set-Content -LiteralPath $cfg -Encoding UTF8
+        $findings = @(Get-NrMachineKeyFindingsFromFile -FilePath $cfg)
+        $findings[0].Type | Should -Be 'AutoGenerateMachineKey'
+        $findings[0].HasStaticKeys | Should -Be $false
+    }
+}
+
+Describe 'ASP.NET key rotation mechanics' {
+    BeforeEach {
+        $script:NrLogLines.Clear()
+        $script:TempDir = Join-Path ([IO.Path]::GetTempPath()) ("nr-asp-rot-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $script:TempDir -Force | Out-Null
+        $script:BackupDir = Join-Path $script:TempDir 'backup'
+        New-Item -ItemType Directory -Path $script:BackupDir -Force | Out-Null
+    }
+    AfterEach {
+        Remove-Item -LiteralPath $script:TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'Rotates static machineKey hex values and keeps algorithms' {
+        $vk = -join ((1..64) | ForEach-Object { '{0:X2}' -f $_ })
+        $dk = -join ((1..32) | ForEach-Object { '{0:X2}' -f ($_ * 3) })
+        $cfg = Join-Path $script:TempDir 'web.config'
+        @"
+<?xml version="1.0"?>
+<configuration>
+  <system.web>
+    <machineKey validationKey="$vk" decryptionKey="$dk" validation="HMACSHA256" decryption="AES" />
+  </system.web>
+</configuration>
+"@ | Set-Content -LiteralPath $cfg -Encoding UTF8
+
+        $results = @(Update-NrMachineKeyXmlFile -FilePath $cfg -BackupFolder $script:BackupDir)
+        $results[0].Action | Should -Be 'rotated'
+        $new = Get-Content -LiteralPath $cfg -Raw
+        $new | Should -Not -Match $vk
+        $new | Should -Not -Match $dk
+        $new | Should -Match 'validation="HMACSHA256"'
+        $new | Should -Match 'decryption="AES"'
+        $new | Should -Match 'validationKey="[0-9A-F]{128}"'
+        $new | Should -Match 'decryptionKey="[0-9A-F]{64}"'
+        (Get-ChildItem -LiteralPath $script:BackupDir -Filter '*.bak').Count | Should -Be 1
+        ($script:NrLogLines -join "`n") | Should -Not -Match $vk
+        ($script:NrLogLines -join "`n") | Should -Not -Match ([regex]::Escape($dk))
+    }
+
+    It 'Skips AutoGenerate machineKey entries during rotation' {
+        $cfg = Join-Path $script:TempDir 'web.config'
+        '<configuration><system.web><machineKey validationKey="AutoGenerate,IsolateApps" decryptionKey="AutoGenerate,IsolateApps" validation="AES" decryption="AES" /></system.web></configuration>' |
+            Set-Content -LiteralPath $cfg -Encoding UTF8
+        $before = Get-Content -LiteralPath $cfg -Raw
+        $results = @(Update-NrMachineKeyXmlFile -FilePath $cfg -BackupFolder $script:BackupDir)
+        $results[0].Action | Should -Be 'skipped-autogenerate'
+        (Get-Content -LiteralPath $cfg -Raw) | Should -Be $before
+    }
+
+    It 'Rolls back the file when a write fails after backup' {
+        $vk = '0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF'
+        $dk = 'FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210'
+        $cfg = Join-Path $script:TempDir 'web.config'
+        @"
+<?xml version="1.0"?>
+<configuration><system.web>
+<machineKey validationKey="$vk" decryptionKey="$dk" validation="HMACSHA256" decryption="AES" />
+</system.web></configuration>
+"@ | Set-Content -LiteralPath $cfg -Encoding UTF8
+        $before = Get-Content -LiteralPath $cfg -Raw
+
+        Mock Get-NrRandomHex { throw 'rng failed' }
+        $results = @(Update-NrMachineKeyXmlFile -FilePath $cfg -BackupFolder $script:BackupDir)
+        $results[0].Action | Should -Be 'error-rolled-back'
+        (Get-Content -LiteralPath $cfg -Raw) | Should -Be $before
+    }
+
+    It 'Creates ACL-locked backup folders via icacls Administrators+SYSTEM pattern' {
+        $scriptContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $scriptContent | Should -Match 'KeyBackups-\{0\}-\{1\}'
+        $scriptContent | Should -Match 'icacls\.exe \$Folder /inheritance:r /grant:r ''\*S-1-5-32-544:\(OI\)\(CI\)F'' ''\*S-1-5-18:\(OI\)\(CI\)F'''
+        $scriptContent | Should -Match 'New-NrAspKeyBackupFolder'
+    }
+}
+
+Describe 'ASP.NET key modes and guardrails' {
+    It 'Script declares AuditAspKeys, RotateAspKeys, AspKeysOnly, and convenience aliases' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match '\[switch\]\$AuditAspKeys'
+        $c | Should -Match '\[switch\]\$RotateAspKeys'
+        $c | Should -Match '\[switch\]\$AspKeysOnly'
+        $c | Should -Match '\[switch\]\$AuditAspKeysOnly'
+        $c | Should -Match '\[switch\]\$RotateAspKeysOnly'
+        $c | Should -Match '\[switch\]\$IgnoreSharePoint'
+        $c | Should -Match '\$ScriptVersion = ''1\.2\.0'''
+        $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
+        $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
+    }
+
+    It 'CheckOnly with IIS enables AuditAspKeys automatically' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match '(?s)if \(\$CheckOnly -and \$iis\.Installed\)\s*\{\s*\$AuditAspKeys = \$true'
+    }
+
+    It 'AspKeysOnly skips patching and reboot scheduling' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'ASP\.NET keys-only mode: skipping Windows Update'
+        $c | Should -Match 'Windows Update: skipped \(AspKeysOnly\)'
+        $c | Should -Match 'Restart: skipped \(AspKeysOnly\)'
+        $c | Should -Match 'Invoke-NrIisAppPoolRecycle'
+    }
+
+    It 'Normal repair rotates only after both patches are confirmed' {
+        $ready = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:$false
+        $ready.Ready | Should -Be $true
+        $blocked = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Missing' -DotnetCode 0 -AspKeysOnlyMode:$false
+        $blocked.Ready | Should -Be $false
+        $blocked.Reason | Should -Match 'patches not confirmed'
+        $keysOnly = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Missing' -DotnetCode 1 -AspKeysOnlyMode:$true
+        $keysOnly.Ready | Should -Be $true
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'Test-NrPatchesReadyForAspKeyRotation'
+        $c | Should -Match 'rotation deferred'
+    }
+
+    It 'SUMMARY includes ASP.NET Keys line' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'ASP\.NET Keys: \{0\}'
+    }
+
+    It 'Skips rotation on Exchange/SharePoint/RDS/Cluster unless Ignore\* is set' {
+        Mock Test-NrExcludedRole { @('Exchange Server detected (v15)') }
+        $gate = Test-NrAspKeyRotationAllowed
+        $gate.Allowed | Should -Be $false
+        $gate.Reasons | Should -Match 'Exchange'
+
+        Mock Test-NrExcludedRole { @() }
+        (Test-NrAspKeyRotationAllowed).Allowed | Should -Be $true
+
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'Get-NrSharePointExclusionReasons'
+        $c | Should -Match 'IgnoreSharePoint'
+        $c | Should -Match 'ASP\.NET key rotation skipped'
+    }
+
+    It 'SharePoint detection looks at services, registry, and products' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'SPTimerV4'
+        $c | Should -Match 'Web Server Extensions'
+        $c | Should -Match "DisplayName -match 'SharePoint'"
+    }
+}
+
