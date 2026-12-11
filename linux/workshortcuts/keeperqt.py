@@ -1687,24 +1687,16 @@ class KeeperApp:
             ahk, shortcuts = updatecheck.windows_shortcuts()
             flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if shortcuts_too and updatecheck.pending_release():
-                env = os.environ.copy()
-                env["PYTHONPATH"] = str(LINUX_ROOT) + (
-                    os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
-                )
+                # Absolute linux/ on argv so the helper imports without PYTHONPATH after chdir(TEMP).
                 subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-c",
-                        "import sys\n"
-                        "from workshortcuts.updatecheck import finish_windows_release\n"
-                        "finish_windows_release(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])",
-                        str(os.getppid()),
+                    updatecheck.windows_finish_command(
+                        os.getppid(),
+                        str(LINUX_ROOT),
                         ahk,
                         str(REPO_ROOT / "keeper.ahk"),
                         shortcuts,
-                    ],
+                    ),
                     cwd=os.environ.get("TEMP") or None,
-                    env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,

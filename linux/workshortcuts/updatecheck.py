@@ -577,6 +577,22 @@ def _changed_names(before: dict[str, bytes], after: dict[str, bytes]) -> list[st
     return sorted(name for name in names if before.get(name) != after.get(name))
 
 
+def _rename_with_retry(src: Path, dest: Path, *, attempts: int = 6, delay_s: float = 0.4) -> None:
+    """Rename with short retries. Windows keeps a folder busy until every holder exits."""
+    last: OSError | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            src.rename(dest)
+            return
+        except OSError as exc:
+            last = exc
+            if attempt + 1 >= attempts:
+                break
+            time.sleep(delay_s)
+    assert last is not None
+    raise last
+
+
 def swap_release(current: Path, staging: Path) -> list[str]:
     """Replace the installed tree. The previous tree is kept one directory aside for undo."""
     previous = current.with_name(current.name + ".prev")
@@ -584,13 +600,13 @@ def swap_release(current: Path, staging: Path) -> list[str]:
         shutil.rmtree(previous)
     changed = _changed_names(_file_map(current), _file_map(staging))
     if not current.exists():
-        staging.rename(current)
+        _rename_with_retry(staging, current)
         return changed
-    current.rename(previous)
+    _rename_with_retry(current, previous)
     try:
-        staging.rename(current)
+        _rename_with_retry(staging, current)
     except Exception:
-        previous.rename(current)
+        _rename_with_retry(previous, current)
         raise
     return changed
 
@@ -925,12 +941,119 @@ def windows_quit_command(daemon_pid: int, script: str = "") -> list[str]:
     return [sys.executable, "-c", _WINDOWS_QUIT, str(daemon_pid), script]
 
 
+_WINDOWS_FINISH = (
+    "import sys\n"
+    "linux_root, error_path = sys.argv[5], sys.argv[6]\n"
+    "sys.path.insert(0, linux_root)\n"
+    "try:\n"
+    "    from workshortcuts.updatecheck import finish_windows_release\n"
+    "    finish_windows_release(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])\n"
+    "except Exception as exc:\n"
+    "    try:\n"
+    "        open(error_path, 'w', encoding='utf-8').write(str(exc))\n"
+    "    except OSError:\n"
+    "        pass\n"
+)
+
+
+def windows_finish_command(
+    daemon_pid: int,
+    linux_root: str,
+    ahk: str,
+    keeper_script: str,
+    main_script: str,
+) -> list[str]:
+    """Detached helper that imports finish_windows_release without relying on PYTHONPATH or cwd.
+
+    argv carries an absolute ``linux_root`` so the import works after ``os.chdir(TEMP)``, and an
+    absolute ``update-error.txt`` path so import failures are still logged beside install.json.
+    """
+    error_path = str(_pending_path().with_name("update-error.txt"))
+    return [
+        sys.executable,
+        "-c",
+        _WINDOWS_FINISH,
+        str(daemon_pid),
+        ahk,
+        keeper_script,
+        main_script,
+        linux_root,
+        error_path,
+    ]
+
+
+def _write_update_error(exc: BaseException) -> None:
+    try:
+        _pending_path().with_name("update-error.txt").write_text(str(exc), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _windows_command_lines() -> list[str]:
+    """Command lines for every process. Empty when not on Windows or the query fails."""
+    if sys.platform != "win32":
+        return []
+    ps = "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if done.returncode != 0:
+        return []
+    return [line for line in done.stdout.splitlines() if line.strip()]
+
+
+def _command_line_contains(needle: str, lines: list[str] | None = None) -> bool:
+    """True when any process command line mentions ``needle`` (slash-insensitive)."""
+    if not needle:
+        return False
+    wanted = needle.replace("/", "\\").casefold()
+    for line in lines if lines is not None else _windows_command_lines():
+        if wanted in (line or "").replace("/", "\\").casefold():
+            return True
+    return False
+
+
+def _install_holder_needles(install_root: Path, *extra_scripts: str) -> list[str]:
+    """Paths that keep the install folder busy on Windows when those processes are running."""
+    needles = [
+        str(install_root / "keeper.ahk"),
+        str(install_root / "main.ahk"),
+        str(install_root / "ScToolLauncher" / "ScToolLauncher.ahk"),
+        str(install_root / "gui" / "launch.py"),
+        "gui\\launch.py",
+        "gui/launch.py",
+    ]
+    needles.extend(script for script in extra_scripts if script)
+    # Preserve order while dropping duplicates so PowerShell stays short.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for needle in needles:
+        key = needle.replace("/", "\\").casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(needle)
+    return unique
+
+
 def _stop_ahk_scripts(*scripts: str) -> None:
-    needles = [script for script in scripts if script]
-    if not needles:
+    _stop_processes_matching(*scripts)
+
+
+def _stop_processes_matching(*needles: str) -> None:
+    """End every process whose command line mentions one of ``needles``, except this helper."""
+    wanted = [script for script in needles if script]
+    if not wanted:
         return
     clauses = []
-    for script in needles:
+    for script in wanted:
         safe = script.replace("'", "''")
         clauses.append(f"$c.Contains('{safe}')")
     ps = (
@@ -945,29 +1068,79 @@ def _stop_ahk_scripts(*scripts: str) -> None:
     )
 
 
-def finish_windows_release(pid: str, ahk: str, keeper_script: str, main_script: str) -> None:
-    """Leave the install folder, stop both apps, then swap in the downloaded copy and start them."""
-    os.chdir(os.environ.get("TEMP") or str(Path.home()))
-    time.sleep(1)
-    if pid:
-        subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, creationflags=_NO_WINDOW)
-    _stop_ahk_scripts(keeper_script, main_script)
-    time.sleep(1)
+def _stop_install_holders(install_root: Path, *extra_scripts: str) -> None:
+    """Stop keeper, main, ScToolLauncher, the hotstring editor, and any extra script paths."""
+    _stop_processes_matching(*_install_holder_needles(install_root, *extra_scripts))
+
+
+def _sc_tool_launcher_enabled() -> bool:
     try:
-        _complete_pending_swap()
-    except Exception as exc:
-        try:
-            _pending_path().with_name("update-error.txt").write_text(str(exc), encoding="utf-8")
-        except OSError:
-            pass
+        from .launcher_toggle import is_launcher_enabled
+
+        return is_launcher_enabled()
+    except Exception:
+        return True
+
+
+def _restart_sc_tool_launcher(ahk: str, install_root: Path) -> None:
+    """Start ScToolLauncher.ahk in the tray when it was running before the swap and is still enabled."""
+    if not ahk or not _sc_tool_launcher_enabled():
+        return
+    script = install_root / "ScToolLauncher" / "ScToolLauncher.ahk"
+    if not script.is_file():
+        return
     flags = 0x08000008  # DETACHED_PROCESS | CREATE_NO_WINDOW
-    if ahk and keeper_script:
-        subprocess.Popen([ahk, "/restart", keeper_script], creationflags=flags)
-    elif keeper_script:
-        folder = str(Path(keeper_script).resolve().parent / "linux")
-        subprocess.Popen([sys.executable, "-m", "workshortcuts.keeper_win"], cwd=folder, creationflags=flags)
-    if ahk and main_script and main_script != keeper_script:
-        subprocess.Popen([ahk, "/restart", main_script], creationflags=flags)
+    subprocess.Popen(
+        [ahk, str(script)],
+        cwd=str(install_root),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+    )
+
+
+def finish_windows_release(pid: str, ahk: str, keeper_script: str, main_script: str) -> None:
+    """Leave the install folder, stop every holder, swap in the download, then start the apps again.
+
+    Must keep working after ``os.chdir(TEMP)`` and without PYTHONPATH: the detached helper inserts
+    an absolute ``linux/`` path into ``sys.path`` before importing this function. Any failure is
+    written to update-error.txt beside install.json.
+    """
+    try:
+        os.chdir(os.environ.get("TEMP") or str(Path.home()))
+        time.sleep(1)
+        install_root = Path(keeper_script).resolve().parent if keeper_script else REPO_ROOT
+        sc_script = str(install_root / "ScToolLauncher" / "ScToolLauncher.ahk")
+        sc_was_running = _command_line_contains(sc_script)
+        if pid:
+            subprocess.run(
+                ["taskkill", "/PID", pid, "/T", "/F"],
+                capture_output=True,
+                creationflags=_NO_WINDOW,
+            )
+        _stop_install_holders(install_root, keeper_script, main_script)
+        time.sleep(1)
+        try:
+            _complete_pending_swap()
+        except Exception as exc:
+            _write_update_error(exc)
+        flags = 0x08000008  # DETACHED_PROCESS | CREATE_NO_WINDOW
+        if ahk and keeper_script:
+            subprocess.Popen([ahk, "/restart", keeper_script], creationflags=flags)
+        elif keeper_script:
+            folder = str(Path(keeper_script).resolve().parent / "linux")
+            subprocess.Popen(
+                [sys.executable, "-m", "workshortcuts.keeper_win"],
+                cwd=folder,
+                creationflags=flags,
+            )
+        if ahk and main_script and main_script != keeper_script:
+            subprocess.Popen([ahk, "/restart", main_script], creationflags=flags)
+        if sc_was_running:
+            _restart_sc_tool_launcher(ahk, install_root)
+    except Exception as exc:
+        _write_update_error(exc)
 
 
 def windows_restart_command(daemon_pid: int, folder: str, ahk: str = "", script: str = "") -> list[str]:

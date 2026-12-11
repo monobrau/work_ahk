@@ -830,3 +830,265 @@ def test_installed_copy_follows_main_when_record_still_names_an_old_default_bran
     assert saved["branch"] == "main"
     assert saved["sha"] == tip
     assert (installed / "linux" / "workshortcuts" / "marker.py").read_text(encoding="utf-8") == "from-main\n"
+
+
+def test_windows_finish_command_bootstraps_sys_path_and_logs_import_failures(tmp_path, monkeypatch):
+    record = tmp_path / "install.json"
+    record.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    linux_root = str(tmp_path / "app" / "linux")
+    command = updatecheck.windows_finish_command(
+        42,
+        linux_root,
+        r"C:\AHK\AutoHotkey64.exe",
+        str(tmp_path / "app" / "keeper.ahk"),
+        str(tmp_path / "app" / "main.ahk"),
+    )
+    assert command[0] == updatecheck.sys.executable
+    assert command[1] == "-c"
+    assert command[3:] == [
+        "42",
+        r"C:\AHK\AutoHotkey64.exe",
+        str(tmp_path / "app" / "keeper.ahk"),
+        str(tmp_path / "app" / "main.ahk"),
+        linux_root,
+        str(tmp_path / "update-error.txt"),
+    ]
+    script = command[2]
+    assert "sys.path.insert(0, linux_root)" in script
+    assert "from workshortcuts.updatecheck import finish_windows_release" in script
+    assert "open(error_path" in script
+    assert "PYTHONPATH" not in script
+
+
+def test_install_holder_needles_include_sc_tool_launcher_and_the_editor(tmp_path):
+    root = tmp_path / "app"
+    needles = updatecheck._install_holder_needles(root, str(root / "keeper.ahk"))
+    assert str(root / "keeper.ahk") in needles
+    assert str(root / "main.ahk") in needles
+    assert str(root / "ScToolLauncher" / "ScToolLauncher.ahk") in needles
+    assert str(root / "gui" / "launch.py") in needles
+    assert "gui\\launch.py" in needles or "gui/launch.py" in needles
+
+
+def test_rename_with_retry_retries_before_succeeding(tmp_path, monkeypatch):
+    src = tmp_path / "app"
+    dest = tmp_path / "app.prev"
+    src.mkdir()
+    sleeps: list[float] = []
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda seconds: sleeps.append(seconds))
+    attempts = {"n": 0}
+    real_rename = Path.rename
+
+    def flaky(self, target):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise OSError(13, "busy")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", flaky)
+    updatecheck._rename_with_retry(src, dest, attempts=6, delay_s=0.4)
+    assert dest.is_dir() and not src.exists()
+    assert attempts["n"] == 3
+    assert sleeps == [0.4, 0.4]
+
+
+def test_rename_with_retry_raises_after_exhausting_attempts(tmp_path, monkeypatch):
+    src = tmp_path / "app"
+    dest = tmp_path / "app.prev"
+    src.mkdir()
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+
+    def always_busy(self, _target):
+        raise OSError(13, "busy")
+
+    monkeypatch.setattr(Path, "rename", always_busy)
+    with pytest.raises(OSError, match="busy"):
+        updatecheck._rename_with_retry(src, dest, attempts=3, delay_s=0.1)
+
+
+def test_finish_windows_release_stops_sc_tool_launcher_and_restarts_it(tmp_path, monkeypatch):
+    install = tmp_path / "app"
+    staging = tmp_path / "app.next"
+    install.mkdir()
+    staging.mkdir()
+    (install / "old.txt").write_text("old", encoding="utf-8")
+    (staging / "linux" / "workshortcuts").mkdir(parents=True)
+    (staging / "linux" / "workshortcuts" / "marker.py").write_text("new\n", encoding="utf-8")
+    (staging / "ScToolLauncher").mkdir()
+    (staging / "ScToolLauncher" / "ScToolLauncher.ahk").write_text("; launcher\n", encoding="utf-8")
+    (staging / "keeper.ahk").write_text("; keeper\n", encoding="utf-8")
+    (staging / "main.ahk").write_text("; main\n", encoding="utf-8")
+    record = tmp_path / "install.json"
+    record.write_text(
+        json.dumps({"sha": "aaa", "branch": "main", "origin": "https://github.com/monobrau/work_ahk"}),
+        encoding="utf-8",
+    )
+    pending = tmp_path / "update-pending.json"
+    pending.write_text(
+        json.dumps({"sha": "bbb", "current": str(install), "staging": str(staging)}) + "\n",
+        encoding="utf-8",
+    )
+    keeper = str(install / "keeper.ahk")
+    main = str(install / "main.ahk")
+    sc = str(install / "ScToolLauncher" / "ScToolLauncher.ahk")
+    stopped: list[tuple[str, ...]] = []
+    started: list[list[str]] = []
+    monkeypatch.setattr(updatecheck, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updatecheck.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(
+        updatecheck,
+        "_command_line_contains",
+        lambda needle, lines=None: "ScToolLauncher.ahk" in needle.replace("\\", "/"),
+    )
+    monkeypatch.setattr(
+        updatecheck,
+        "_stop_install_holders",
+        lambda root, *extra: stopped.append((str(root),) + extra),
+    )
+    monkeypatch.setattr(updatecheck, "_sc_tool_launcher_enabled", lambda: True)
+    monkeypatch.setattr(
+        updatecheck.subprocess,
+        "run",
+        lambda *args, **kwargs: mock.Mock(returncode=0),
+    )
+
+    def capture_popen(argv, **kwargs):
+        started.append(list(argv))
+        return mock.Mock()
+
+    monkeypatch.setattr(updatecheck.subprocess, "Popen", capture_popen)
+
+    updatecheck.finish_windows_release(
+        "99",
+        r"C:\AHK\AutoHotkey64.exe",
+        keeper,
+        main,
+    )
+
+    assert stopped and sc in updatecheck._install_holder_needles(install, keeper, main)
+    assert str(stopped[0][0]) == str(install)
+    assert not pending.exists()
+    assert (install / "linux" / "workshortcuts" / "marker.py").is_file()
+    assert json.loads(record.read_text(encoding="utf-8"))["sha"] == "bbb"
+    assert any(argv[:3] == [r"C:\AHK\AutoHotkey64.exe", "/restart", keeper] for argv in started)
+    assert any(argv[:3] == [r"C:\AHK\AutoHotkey64.exe", "/restart", main] for argv in started)
+    assert any(
+        argv == [r"C:\AHK\AutoHotkey64.exe", str(install / "ScToolLauncher" / "ScToolLauncher.ahk")]
+        for argv in started
+    )
+
+
+def _pending_swap_trees(tmp_path):
+    install = tmp_path / "app"
+    staging = tmp_path / "app.next"
+    install.mkdir()
+    staging.mkdir()
+    (staging / "linux" / "workshortcuts").mkdir(parents=True)
+    (staging / "linux" / "workshortcuts" / "marker.py").write_text("new\n", encoding="utf-8")
+    (staging / "ScToolLauncher").mkdir()
+    (staging / "ScToolLauncher" / "ScToolLauncher.ahk").write_text("; launcher\n", encoding="utf-8")
+    record = tmp_path / "install.json"
+    record.write_text(
+        json.dumps({"sha": "aaa", "branch": "main", "origin": "https://github.com/monobrau/work_ahk"}),
+        encoding="utf-8",
+    )
+    pending = tmp_path / "update-pending.json"
+    pending.write_text(
+        json.dumps({"sha": "bbb", "current": str(install), "staging": str(staging)}) + "\n",
+        encoding="utf-8",
+    )
+    return install, staging, record, pending
+
+
+def test_finish_windows_release_skips_sc_restart_when_disabled(tmp_path, monkeypatch):
+    install, _staging, record, pending = _pending_swap_trees(tmp_path)
+    started: list[list[str]] = []
+    monkeypatch.setattr(updatecheck, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updatecheck.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(updatecheck, "_command_line_contains", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(updatecheck, "_stop_install_holders", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(updatecheck, "_sc_tool_launcher_enabled", lambda: False)
+    monkeypatch.setattr(updatecheck.subprocess, "run", lambda *args, **kwargs: mock.Mock(returncode=0))
+    monkeypatch.setattr(
+        updatecheck.subprocess,
+        "Popen",
+        lambda argv, **kwargs: started.append(list(argv)) or mock.Mock(),
+    )
+    updatecheck.finish_windows_release("1", r"C:\AHK\AutoHotkey64.exe", str(install / "keeper.ahk"), "")
+    assert not any("ScToolLauncher.ahk" in " ".join(argv) for argv in started)
+
+
+def test_finish_windows_release_skips_sc_restart_when_it_was_not_running(tmp_path, monkeypatch):
+    install, _staging, record, pending = _pending_swap_trees(tmp_path)
+    started: list[list[str]] = []
+    monkeypatch.setattr(updatecheck, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updatecheck.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(updatecheck, "_command_line_contains", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(updatecheck, "_stop_install_holders", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(updatecheck, "_sc_tool_launcher_enabled", lambda: True)
+    monkeypatch.setattr(updatecheck.subprocess, "run", lambda *args, **kwargs: mock.Mock(returncode=0))
+    monkeypatch.setattr(
+        updatecheck.subprocess,
+        "Popen",
+        lambda argv, **kwargs: started.append(list(argv)) or mock.Mock(),
+    )
+    updatecheck.finish_windows_release("1", r"C:\AHK\AutoHotkey64.exe", str(install / "keeper.ahk"), "")
+    assert not any("ScToolLauncher.ahk" in " ".join(argv) for argv in started)
+
+
+def test_finish_windows_release_writes_update_error_when_swap_fails(tmp_path, monkeypatch):
+    install = tmp_path / "app"
+    install.mkdir()
+    record = tmp_path / "install.json"
+    record.write_text("{}\n", encoding="utf-8")
+    pending = tmp_path / "update-pending.json"
+    pending.write_text(
+        json.dumps({"sha": "bbb", "current": str(install), "staging": str(tmp_path / "missing")}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updatecheck.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(updatecheck, "_command_line_contains", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(updatecheck, "_stop_install_holders", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(updatecheck.subprocess, "run", lambda *args, **kwargs: mock.Mock(returncode=0))
+    monkeypatch.setattr(updatecheck.subprocess, "Popen", lambda *args, **kwargs: mock.Mock())
+    updatecheck.finish_windows_release("1", "", str(install / "keeper.ahk"), "")
+    error = tmp_path / "update-error.txt"
+    assert error.is_file() and error.read_text(encoding="utf-8")
+
+
+def test_windows_restart_after_update_launches_finish_helper(tmp_path):
+    if keeperqt is None:
+        return
+    app = mock.Mock()
+    record = tmp_path / "install.json"
+    record.write_text("{}\n", encoding="utf-8")
+    pending = tmp_path / "update-pending.json"
+    pending.write_text("{}\n", encoding="utf-8")
+    with (
+        mock.patch.object(keeperqt.subprocess, "Popen") as popen,
+        mock.patch.object(keeperqt.os, "getppid", return_value=777),
+        mock.patch.object(updatecheck, "pending_release", return_value=True),
+        mock.patch.object(updatecheck, "windows_shortcuts", return_value=(r"C:\AHK\AutoHotkey64.exe", str(tmp_path / "main.ahk"))),
+        mock.patch.object(updatecheck, "windows_finish_command", wraps=updatecheck.windows_finish_command) as finish_cmd,
+        mock.patch.object(app_paths, "install_record_path", lambda: record),
+        mock.patch.object(updatecheck, "_pending_path", lambda: pending),
+    ):
+        keeperqt.KeeperApp._restart_windows(app, shortcuts_too=True)
+    finish_cmd.assert_called_once()
+    command = popen.call_args.args[0]
+    assert command[1] == "-c"
+    assert "sys.path.insert(0, linux_root)" in command[2]
+    assert command[3] == "777"
