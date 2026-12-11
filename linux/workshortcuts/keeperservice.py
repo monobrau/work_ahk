@@ -127,42 +127,15 @@ class KeeperService:
         self._worker.stop()
 
     def _touch(self) -> None:
-        """Record use of the open record, and start the idle watcher the first time."""
+        """Record use of the open record. Kept for edit keepalive and fill hotkeys."""
         self._touched = time.monotonic()
-        if self._idle_thread is None:
-            self._idle_thread = threading.Thread(target=self._watch_idle, name="keeper-idle", daemon=True)
-            self._idle_thread.start()
-
-    def _idle_limit_s(self) -> float:
-        return max(0, self._config.get_int("Keeper", "panel_idle_minutes", 5)) * 60.0
 
     def expire_if_idle(self, now: float | None = None) -> bool:
-        """Drop a record left on screen once it has gone unused for too long.
+        """Idle clear is disabled: a loaded record stays until the user opens another one.
 
-        A hidden panel is the user keeping that record. It stays until they open another one.
+        ``now`` is accepted so older call sites and tests keep working.
         """
-        visible = self.panel_is_open
-        if visible is not None and not visible():
-            return False
-        limit = self._idle_limit_s()
-        if self._active is None or not limit:
-            return False
-        if (time.monotonic() if now is None else now) - self._touched < limit:
-            return False
-        self._active = None
-        log.info("Keeper record cleared after %d minutes idle", int(limit // 60))
-        callback = self.on_forget
-        if callback is not None:
-            callback()
-        return True
-
-    def _watch_idle(self) -> None:
-        while True:
-            time.sleep(10)
-            try:
-                self.expire_if_idle()
-            except Exception:
-                log.exception("Keeper idle check failed")
+        return False
 
     def _on_login_required(self) -> None:
         """Keeper has no session. Offer a one-click sign-in, not more than once in a while."""
@@ -315,8 +288,10 @@ class KeeperService:
             return
         try:
             self._remember_target(handler)
-            if self._panel_open(handler) and self._active is not None:
-                return  # the panel is already showing this record
+            if self._active is not None:
+                # Keep the selected credential whether the panel is visible or hidden.
+                # Matching while hidden used to open search or swap the active record.
+                return
             entries = self._fillers()
             window = self._window(handler)
             matched = match_fillers(window, entries)
@@ -568,8 +543,12 @@ class KeeperService:
             self._config.set_value("Keeper", "key_delay_ms", str(value))
         return value
 
+    def ui_active(self) -> VaultRecord | None:
+        """The credential currently loaded for fill hotkeys, if any."""
+        return self._active
+
     def ui_touch(self) -> None:
-        """The window is being used (an edit is open), so the idle clock restarts."""
+        """The window is being used (an edit is open)."""
         self._touch()
 
     def ui_totp_secret(self, uid: str) -> str:

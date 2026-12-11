@@ -152,30 +152,25 @@ def _record() -> VaultRecord:
     return VaultRecord("Abcdefghijklmnopqr1234", "Zoom", "ada", "hunter2-test", "", "", {}, [])
 
 
-def test_idle_record_is_dropped_and_the_window_is_told():
-    service = KeeperService(_Config())
+def test_idle_clear_is_disabled_even_when_the_panel_stays_visible():
+    service = KeeperService(_Config(panel_idle_minutes=5))
     cleared: list[bool] = []
     service.on_forget = lambda: cleared.append(True)
     service._active = _record()
-    service._touched = 1000.0
-    assert service.expire_if_idle(now=1000.0 + 299) is False and service._active is not None
-    assert service.expire_if_idle(now=1000.0 + 301) is True
-    assert service._active is None and cleared == [True]
-    assert service.expire_if_idle(now=99999.0) is False  # nothing left to drop
-
-
-def test_idle_timeout_can_be_disabled_and_use_resets_the_clock():
-    service = KeeperService(_Config(panel_idle_minutes=0))
-    service._active = _record()
     service._touched = 0.0
-    assert service.expire_if_idle(now=10**6) is False and service._active is not None
+    service.panel_is_open = lambda: True
+    assert service.expire_if_idle(now=10**6) is False
+    assert service._active is not None and cleared == []
 
+
+def test_touch_still_records_use_without_starting_an_idle_watcher():
     service = KeeperService(_Config(panel_idle_minutes=1))
     service._active = _record()
-    service._idle_thread = object()  # keep the background watcher out of this test
     service._touched = 0.0
     service._touch()
-    assert service._touched > 0.0 and service.expire_if_idle() is False
+    assert service._touched > 0.0
+    assert service._idle_thread is None
+    assert service.expire_if_idle(now=10**6) is False and service._active is not None
 
 
 def test_clear_panel_tells_the_window_to_empty_itself():

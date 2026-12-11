@@ -58,8 +58,9 @@ key_delay_ms=35
 field_gap_ms=250
 ; Stop typing if another window takes focus partway through (1 = on, 0 = off).
 focus_guard=1
-; Clear a record left on screen after this many idle minutes (0 = never). A hidden panel keeps its record.
-panel_idle_minutes=5
+; Legacy: idle clear is disabled. A loaded fill record stays until you open another one
+; (whether the panel is visible, covered, or hidden). Kept so older configs still parse.
+panel_idle_minutes=0
 ; The email you sign in to Keeper with; empty uses personal_riverrun. The Keeper Fill Setup
 ; window (tray menu) fills this in.
 email=

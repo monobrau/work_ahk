@@ -1097,9 +1097,19 @@ class PanelWindow(QWidget):
         creating = self._creating
         self._end_edit()
         if creating:
-            self.clear_record()
+            # Restore whatever the daemon still has loaded; do not leave has_record false
+            # while L/P/T would still type the previous credential.
+            self._bridge.request("active", self._restore_active_or_clear)
         else:
             self.set_record(self._record)
+
+    def _restore_active_or_clear(self, reply: dict[str, Any]) -> None:
+        record = reply.get("record") if reply.get("ok") else None
+        if isinstance(record, dict) and record.get("uid"):
+            self.set_record(record)
+            self.hide()
+            return
+        self.clear_record()
 
     def warn(self, text: str) -> None:
         self._countdown.setText(text)
@@ -1332,6 +1342,16 @@ class KeeperApp:
         self._update_timer = QTimer()
         self._update_timer.timeout.connect(self._scheduled_update_check)
         self.tray = self._make_tray()
+        self._request_active_sync()
+
+    def _request_active_sync(self) -> None:
+        """Pull the daemon's loaded credential after start or Qt reconnect."""
+        self.bridge.request("active", self._on_active_sync)
+
+    def _on_active_sync(self, reply: dict[str, Any]) -> None:
+        record = reply.get("record") if reply.get("ok") else None
+        if isinstance(record, dict) and record.get("uid"):
+            self.panel.set_record(record)  # restore has_record; stay hidden
 
     def _make_tray(self) -> QSystemTrayIcon | None:
         if not QSystemTrayIcon.isSystemTrayAvailable():

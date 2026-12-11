@@ -208,6 +208,9 @@ class KeeperUI:
                 }
             if op == "status":
                 return {"ok": True, "syncing": self._service.ui_syncing()}
+            if op == "active":
+                record = self._service.ui_active()
+                return {"ok": True, "record": record_view(record) if record is not None else None}
             if op == "open":
                 return {"ok": True, "record": record_view(self._service.ui_open(str(request.get("uid") or "")))}
             if op == "history":
