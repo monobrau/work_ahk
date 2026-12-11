@@ -9,6 +9,7 @@ Copies a ready-to-paste Commands `#!ps` (or PowerShell one-liner) bootstrap onto
 - After editing `ScToolLauncher.ahk`, use GUI **Reload**, tray **Reload Script**, or exit and re-run. The hotkey alone does **not** reload the catalog from disk.
 - On startup, if this checkout is on `main` and GitHub is ahead, a prompt offers `git pull --ff-only` and a restart. Tray **Update launcher** runs the same check. Offline, a missing git repo, or local commits that are not on GitHub are left alone.
 - Starts in the tray (window stays hidden until **Open** or the hotkey)
+- Keeper Fill’s tray **SC Tool Launcher enabled** can turn this off. Preference: `%LOCALAPPDATA%\WorkShortcuts\sc_tool_launcher_enabled`. When `false`, this script exits on start; Keeper Fill stops any running copy and starts it again when you re-enable.
 - First open selects **Help** (root item) with intro / how-to on the right; categories stay collapsed
 - Layout: **two columns** — tool tree on the left, mode/options/actions on the right (fits shorter screens)
 - Formats: Commands tab `#!ps` (default) or PowerShell one-liner

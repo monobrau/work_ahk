@@ -3,12 +3,17 @@
 Windows owns the picker in ScToolLauncher.ahk (Ctrl+Alt+Shift+S / its tray Open).
 Linux owns the same chord in Work Shortcuts. This module is the bridge from the
 Keeper Fill tray menu so both platforms can show or hide that window the same way.
+
+Enable/disable is a separate preference (default on) stored beside config.ini so
+updates leave it alone. When off, the tray open/hide action is greyed out, Linux
+ignores the chord and toggle requests, and Windows stops ScToolLauncher.ahk.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +29,33 @@ _AHK_CLASS = "AutoHotkey"
 _SW_HIDE = 0
 _SW_SHOW = 5
 _NOTIFY = Callable[[str, str], None]
+_SCRIPT_NAME_RE = re.compile(r"(?i)(?:^|[\\/])ScToolLauncher\.ahk(?:\s|\"|$)")
+
+
+def launcher_enabled_path() -> Path:
+    """User preference for SC Tool Launcher on/off. Outside the install tree."""
+    from .paths import USER_DATA_DIR
+
+    return USER_DATA_DIR / "sc_tool_launcher_enabled"
+
+
+def is_launcher_enabled(path: Path | None = None) -> bool:
+    """True unless the preference file explicitly says false. Missing file = enabled."""
+    target = path if path is not None else launcher_enabled_path()
+    try:
+        raw = target.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return True
+    if not raw:
+        return True
+    return raw not in {"0", "false", "no", "off"}
+
+
+def set_launcher_enabled(on: bool, path: Path | None = None) -> None:
+    """Persist the preference as true/false text. Does not start or stop processes."""
+    target = path if path is not None else launcher_enabled_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("true\n" if on else "false\n", encoding="utf-8")
 
 
 def sc_tool_launcher_toggle_request() -> Path:
@@ -34,7 +66,6 @@ def sc_tool_launcher_toggle_request() -> Path:
     if runtime and sys.platform != "win32":
         return Path(runtime) / "sc-tool-launcher-toggle"
     return USER_DATA_DIR / "sc-tool-launcher-toggle"
-
 
 def take_toggle_request(path: Path) -> bool:
     """True once, when Keeper Fill has asked Work Shortcuts to toggle the launcher."""
@@ -97,11 +128,62 @@ def find_autohotkey_v2() -> Path | None:
 
 def toggle_sc_tool_launcher(notify: _NOTIFY | None = None) -> None:
     """Show or hide SC Tool Launcher. Matches Ctrl+Alt+Shift+S on each OS."""
+    if not is_launcher_enabled():
+        return
     if sys.platform == "win32":
         toggle_windows(notify=notify)
     else:
         _toggle_linux(notify=notify)
 
+
+def set_sc_tool_launcher_enabled(
+    on: bool,
+    *,
+    path: Path | None = None,
+    notify: _NOTIFY | None = None,
+    hide_linux: Callable[[], bool] | None = None,
+    start: Callable[[Path, Path], None] | None = None,
+    stop: Callable[..., None] | None = None,
+) -> None:
+    """Persist on/off and apply it: start or stop the Windows script, hide Linux picker."""
+    set_launcher_enabled(on, path)
+    if on:
+        if sys.platform == "win32":
+            _enable_windows(notify=notify, start=start)
+        return
+    if sys.platform == "win32":
+        (stop or stop_windows_launcher)()
+        return
+    hide = hide_linux
+    if hide is None:
+        from .sclauncher import hide_open_launcher as hide
+    try:
+        hide()
+    except Exception:
+        log.exception("Could not hide SC Tool Launcher after disable")
+
+
+def _enable_windows(
+    notify: _NOTIFY | None = None,
+    start: Callable[[Path, Path], None] | None = None,
+) -> None:
+    """Start ScToolLauncher.ahk in the tray when it is not already running."""
+    try:
+        if find_sc_tool_launcher_pids():
+            return
+    except Exception:
+        log.exception("Could not check for a running ScToolLauncher.ahk")
+    script_path = launcher_script_path()
+    ahk_path = find_autohotkey_v2()
+    if script_path is None or ahk_path is None:
+        if notify:
+            missing = "ScToolLauncher.ahk" if script_path is None else "AutoHotkey v2"
+            notify(
+                "SC Tool Launcher",
+                f"{missing} was not found. Install Work Shortcuts, or start ScToolLauncher.cmd once.",
+            )
+        return
+    (start or start_launcher_background)(ahk_path, script_path)
 
 def _toggle_linux(notify: _NOTIFY | None = None) -> None:
     request_linux_toggle()
@@ -149,11 +231,12 @@ def watch_linux_toggle_requests(handler: Any, stop: threading.Event, interval_s:
     while not stop.wait(interval_s):
         if not take_toggle_request(path):
             continue
+        if not is_launcher_enabled():
+            continue
         try:
             handler.toggle_sc_tool_launcher()
         except Exception:
             log.exception("SC Tool Launcher tray toggle failed")
-
 
 _UNSET = object()
 
@@ -268,3 +351,152 @@ def start_launcher_shown(ahk: Path, script: Path) -> None:
         creationflags=flags,
         close_fds=True,
     )
+
+
+def start_launcher_background(ahk: Path, script: Path) -> None:
+    """Start ScToolLauncher.ahk without /show so the hotkey works and the GUI stays closed."""
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(
+        [str(ahk), str(script)],
+        cwd=str(script.parent.parent),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        close_fds=True,
+    )
+
+
+def command_line_is_sc_tool_launcher(command_line: str) -> bool:
+    """True when a process command line runs ScToolLauncher.ahk (never main.ahk / keeper.ahk)."""
+    if not command_line:
+        return False
+    return bool(_SCRIPT_NAME_RE.search(command_line.replace("/", "\\")))
+
+
+def hwnd_pid(user32: Any, hwnd: int) -> int:
+    """Process id for a window handle, or 0."""
+    import ctypes
+    from ctypes import wintypes
+
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+    return int(pid.value or 0)
+
+
+def find_sc_tool_launcher_pids(
+    *,
+    user32: Any | None = None,
+    windows: list[tuple[int, str, str]] | None = None,
+    pid_for_hwnd: Callable[[int], int] | None = None,
+    command_line_pids: Callable[[], list[int]] | None = None,
+) -> list[int]:
+    """PIDs that are clearly ScToolLauncher.ahk — never every AutoHotkey process."""
+    found: set[int] = set()
+    listed = windows
+    resolve = pid_for_hwnd
+    if listed is None and sys.platform == "win32":
+        api = user32
+        if api is None:
+            try:
+                from .winplatform import load_user32
+
+                api = load_user32()
+            except OSError:
+                api = None
+        if api is not None:
+            listed = list_top_level_windows(api)
+            if resolve is None:
+                resolve = lambda hwnd, _api=api: hwnd_pid(_api, hwnd)
+    if listed and resolve is not None:
+        for hwnd, title, cls in listed:
+            if cls not in {_AHK_CLASS, _AHK_GUI_CLASS}:
+                continue
+            if not title.casefold().startswith(LAUNCHER_TITLE_PREFIX.casefold()):
+                continue
+            pid = int(resolve(int(hwnd)) or 0)
+            if pid:
+                found.add(pid)
+    scan = command_line_pids or (
+        list_sc_tool_launcher_command_line_pids if sys.platform == "win32" else (lambda: [])
+    )
+    for pid in scan():
+        if pid:
+            found.add(int(pid))
+    return sorted(found)
+
+
+def list_sc_tool_launcher_command_line_pids() -> list[int]:
+    """Windows PIDs whose command line includes ScToolLauncher.ahk."""
+    if sys.platform != "win32":
+        return []
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # CIM is available without admin; filter in Python so main.ahk cannot match.
+    ps = (
+        "Get-CimInstance Win32_Process -Filter \"Name like 'AutoHotkey%'\" "
+        "| ForEach-Object { '{0}`t{1}' -f $_.ProcessId, $_.CommandLine }"
+    )
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=flags,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if done.returncode != 0:
+        return []
+    pids: list[int] = []
+    for line in done.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        raw_pid, cmdline = line.split("\t", 1)
+        if not command_line_is_sc_tool_launcher(cmdline):
+            continue
+        try:
+            pids.append(int(raw_pid.strip()))
+        except ValueError:
+            continue
+    return pids
+
+
+def kill_pid(pid: int) -> None:
+    """End one process. Only used for verified ScToolLauncher.ahk PIDs."""
+    if sys.platform != "win32":
+        return
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(
+        ["taskkill", "/PID", str(pid), "/F"],
+        capture_output=True,
+        creationflags=flags,
+        check=False,
+    )
+
+
+def stop_windows_launcher(
+    *,
+    user32: Any | None = None,
+    windows: list[tuple[int, str, str]] | None = None,
+    pid_for_hwnd: Callable[[int], int] | None = None,
+    command_line_pids: Callable[[], list[int]] | None = None,
+    kill: Callable[[int], None] | None = None,
+) -> None:
+    """Stop running ScToolLauncher.ahk processes only — never main.ahk or other scripts."""
+    scan = command_line_pids
+    if scan is None and windows is not None:
+        # Deterministic when tests pass window lists without a command-line scan.
+        scan = lambda: []
+    pids = find_sc_tool_launcher_pids(
+        user32=user32,
+        windows=windows,
+        pid_for_hwnd=pid_for_hwnd,
+        command_line_pids=scan,
+    )
+    end = kill or kill_pid
+    for pid in pids:
+        try:
+            end(pid)
+        except Exception:
+            log.exception("Could not stop ScToolLauncher.ahk pid %s", pid)
