@@ -531,12 +531,162 @@ def test_launcher_controls_use_the_dark_scheme():
         label = tk.Label(frame, text="Tool")
         entry = tk.Entry(frame)
         button = tk.Button(frame, text="Cancel")
+        radio = tk.Radiobutton(frame, text="Off", value="Off")
+        listbox = tk.Listbox(frame)
         apply_color_scheme(root, scheme)
         assert label.cget("bg") == scheme.bg
         assert label.cget("fg") == scheme.fg
         assert entry.cget("bg") == scheme.field
         assert entry.cget("fg") == scheme.fg
         assert button.cget("bg") == scheme.button
+        assert radio.cget("bg") == scheme.bg
+        assert radio.cget("fg") == scheme.fg
+        assert radio.cget("selectcolor") == scheme.field
+        assert int(radio.cget("highlightthickness")) == 0
+        assert listbox.cget("bg") == scheme.field
+        assert listbox.cget("fg") == scheme.fg
+        assert int(listbox.cget("highlightthickness")) == 0
+    finally:
+        root.destroy()
+
+
+def test_choice_fields_use_inline_radios_or_listbox_not_combobox():
+    """XWayland drops clicks on ttk.Combobox popdowns under -topmost dialogs."""
+    from pathlib import Path
+
+    from workshortcuts.sclauncher import _classic_colors, color_scheme
+    from workshortcuts.scfields import input_specs
+
+    source = Path(__file__).resolve().parents[1] / "workshortcuts" / "sclauncher.py"
+    text = source.read_text(encoding="utf-8")
+    assert "ttk.Combobox(" not in text
+    assert "WorkShortcuts.TCombobox" not in text
+    assert 'spec.kind == "choice"' in text
+    assert "tk.Radiobutton(" in text
+    assert 'selectmode="browse"' in text
+    assert "len(spec.choices) <= 6" in text
+
+    asp = next(spec for spec in input_specs(frozenset({"AspKeys"})) if spec.key == "asp_keys")
+    assert asp.kind == "choice"
+    assert len(asp.choices) <= 6
+    assert asp.choices == ("Off", "Audit only", "Rotate with repair", "Rotate keys only")
+
+    pup = next(
+        spec
+        for spec in input_specs(
+            frozenset({"ProductList"}),
+            "All on host|AskToolbar|MediaArena|AppSuitePdf|WaveBrowser|OneLaunch|FakePdfConverter|BrowserAssistant",
+        )
+        if spec.key == "pup_family"
+    )
+    assert pup.kind == "choice"
+    assert len(pup.choices) > 6
+
+    scheme = color_scheme(dark=True)
+    radio = _classic_colors("Radiobutton", scheme, top=False)
+    assert radio["bg"] == scheme.bg
+    assert radio["fg"] == scheme.fg
+    assert radio["selectcolor"] == scheme.field
+    assert radio["activebackground"] == scheme.bg
+    assert radio["activeforeground"] == scheme.fg
+    assert radio["highlightthickness"] == 0
+    listbox = _classic_colors("Listbox", scheme, top=False)
+    assert listbox["bg"] == scheme.field
+    assert listbox["fg"] == scheme.fg
+    assert listbox["selectbackground"] == scheme.select
+    assert listbox["highlightthickness"] == 0
+
+
+def test_choice_field_widgets_bind_the_string_var():
+    import pytest
+
+    if _TKINTER_STUBBED:
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import ScTool, _build_fields
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        parent = tk.Frame(root)
+        summary = tk.Label(parent)
+        field_vars: dict[str, tk.StringVar] = {}
+        field_checks: dict[str, tk.BooleanVar] = {}
+        field_texts: dict[str, tk.Text] = {}
+        short = ScTool(
+            name="NemesIIS repair",
+            category="Hardening",
+            folder="",
+            client="",
+            summary="",
+            fetch="Contents",
+            path="NemesIIS",
+            script="Repair-NemesIIS.ps1",
+            owner="",
+            repo="",
+            url="",
+            ua_prefix="NemesIIS",
+            ua_ver="1.3.0",
+            temp_name="",
+            out_file="",
+            exe_args="",
+            default_args="",
+            body="",
+            clipboard_note="",
+            flags=frozenset({"AspKeys", "CheckOnly", "AutoReboot"}),
+            timeout_scan=0,
+            timeout_update=0,
+        )
+        _build_fields(short, parent, field_vars, field_checks, field_texts, summary, root)
+        assert "asp_keys" in field_vars
+        radios = []
+        for child in parent.winfo_children():
+            if child.winfo_class() == "Frame":
+                radios.extend(c for c in child.winfo_children() if c.winfo_class() == "Radiobutton")
+        assert len(radios) == 4
+        assert not any(w.winfo_class() == "TCombobox" for w in parent.winfo_children())
+        field_vars["asp_keys"].set("Audit only")
+        assert field_vars["asp_keys"].get() == "Audit only"
+
+        for child in parent.winfo_children():
+            child.destroy()
+        field_vars.clear()
+        long_list = "|".join(f"Item{i}" for i in range(8))
+        long_tool = ScTool(
+            name="PUP cleanup",
+            category="Hardening",
+            folder="",
+            client="",
+            summary="",
+            fetch="Contents",
+            path="PupCleanup",
+            script="Remove-PUP.ps1",
+            owner="",
+            repo="",
+            url="",
+            ua_prefix="PupCleanup",
+            ua_ver="1.0.0",
+            temp_name="",
+            out_file="",
+            exe_args="",
+            default_args="",
+            body="",
+            clipboard_note="",
+            flags=frozenset({"ProductList"}),
+            timeout_scan=0,
+            timeout_update=0,
+            product_list=long_list,
+        )
+        _build_fields(long_tool, parent, field_vars, field_checks, field_texts, summary, root)
+        boxes = [w for w in parent.winfo_children() if w.winfo_class() == "Listbox"]
+        assert len(boxes) == 1
+        assert boxes[0].cget("selectmode") == "browse"
+        assert int(boxes[0].cget("height")) == 6
+        boxes[0].selection_clear(0, "end")
+        boxes[0].selection_set(2)
+        boxes[0].event_generate("<<ListboxSelect>>")
+        assert field_vars["pup_family"].get() == "Item2"
     finally:
         root.destroy()
 
@@ -605,6 +755,10 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     ).splitlines()[3]
     assert "-InterimMitigate" in mitigate_cmd
     assert "-ConvertExplicitKeysToAutoGen" in mitigate_cmd
+    off_cmd = build_snippet(repair, scan=False, fields={"asp_keys": "Off"}).splitlines()[3]
+    assert "-AuditAspKeysOnly" not in off_cmd
+    assert "-RotateAspKeys" not in off_cmd
+    assert "-RotateAspKeysOnly" not in off_cmd
     audit_cmd = build_snippet(repair, scan=True, fields={"asp_keys": "Audit only"}).splitlines()[3]
     assert "-AuditAspKeysOnly" in audit_cmd
     assert " -CheckOnly" not in f" {audit_cmd}"
@@ -619,6 +773,12 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert " -CheckOnly" not in f" {rotate_only_cmd}"
     asp_specs = input_specs(repair.flags)
     assert any(spec.key == "asp_keys" for spec in asp_specs)
+    assert next(spec for spec in asp_specs if spec.key == "asp_keys").choices == (
+        "Off",
+        "Audit only",
+        "Rotate with repair",
+        "Rotate keys only",
+    )
     opt_keys = {key for key, _label in option_specs(repair)}
     assert "InterimMitigate" in opt_keys
     assert "ConvertExplicitKeys" in opt_keys
