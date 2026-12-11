@@ -533,13 +533,49 @@ def _build_fields(
         var = tk.StringVar(value=initial)
         field_vars[spec.key] = var
         if spec.kind == "choice":
-            ttk.Combobox(
-                parent,
-                textvariable=var,
-                values=spec.choices,
-                state="readonly",
-                width=_BUTTON_CHARS - 2,
-            ).pack(fill="x", pady=(0, 2))
+            # Prefer inline radios / listbox over ttk.Combobox: XWayland drops
+            # clicks on the Combobox override-redirect popdown when this dialog
+            # is -topmost / -type dialog (Omarchy/Hyprland).
+            if len(spec.choices) <= 6:
+                choice_box = tk.Frame(parent)
+                choice_box.pack(fill="x", pady=(0, 2))
+                for choice in spec.choices:
+                    tk.Radiobutton(
+                        choice_box,
+                        text=fit_button_label(choice),
+                        width=_BUTTON_CHARS,
+                        variable=var,
+                        value=choice,
+                        anchor="w",
+                        justify="left",
+                        highlightthickness=0,
+                    ).pack(anchor="w", fill="x")
+            else:
+                box = tk.Listbox(
+                    parent,
+                    selectmode="browse",
+                    height=min(len(spec.choices), 6),
+                    exportselection=False,
+                    highlightthickness=0,
+                )
+                for choice in spec.choices:
+                    box.insert("end", choice)
+                try:
+                    index = list(spec.choices).index(initial)
+                except ValueError:
+                    index = 0
+                if spec.choices:
+                    box.selection_set(index)
+                    box.see(index)
+                    var.set(spec.choices[index])
+
+                def sync(_event=None, box=box, var=var) -> None:
+                    selected = box.curselection()
+                    if selected:
+                        var.set(box.get(selected[0]))
+
+                box.bind("<<ListboxSelect>>", sync)
+                box.pack(fill="x", pady=(0, 2))
         else:
             tk.Entry(
                 parent,
@@ -727,19 +763,6 @@ def _style_for(widget: tk.Misc, scheme: ColorScheme) -> None:
         background=[("selected", scheme.select)],
         foreground=[("selected", scheme.select_fg)],
     )
-    style.configure(
-        "WorkShortcuts.TCombobox",
-        fieldbackground=scheme.field,
-        background=scheme.button,
-        foreground=scheme.fg,
-        arrowcolor=scheme.fg,
-        bordercolor=scheme.button,
-    )
-    style.map(
-        "WorkShortcuts.TCombobox",
-        fieldbackground=[("readonly", scheme.field)],
-        foreground=[("readonly", scheme.fg)],
-    )
 
 
 def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
@@ -747,11 +770,6 @@ def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
     if kind == "Treeview":
         try:
             widget.configure(style="WorkShortcuts.Treeview")
-        except tk.TclError:
-            pass
-    elif kind == "TCombobox":
-        try:
-            widget.configure(style="WorkShortcuts.TCombobox")
         except tk.TclError:
             pass
     else:
@@ -765,7 +783,7 @@ def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
         _paint(child, scheme)
 
 
-def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, str]:
+def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, object]:
     if top or kind in ("Frame", "Labelframe", "Toplevel", "WorkShortcutsDialog"):
         return {"bg": scheme.bg}
     if kind == "Label":
@@ -785,6 +803,7 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, s
             "selectbackground": scheme.select,
             "selectforeground": scheme.select_fg,
             "highlightbackground": scheme.button,
+            "highlightthickness": 0,
         }
     if kind == "Entry":
         return {
@@ -795,7 +814,7 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, s
         }
     if kind == "Text":
         return {"bg": scheme.field, "fg": scheme.fg, "insertbackground": scheme.fg}
-    if kind == "Checkbutton":
+    if kind in ("Checkbutton", "Radiobutton"):
         return {
             "bg": scheme.bg,
             "fg": scheme.fg,
@@ -803,6 +822,7 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, s
             "activebackground": scheme.bg,
             "activeforeground": scheme.fg,
             "highlightbackground": scheme.bg,
+            "highlightthickness": 0,
         }
     if kind == "Scrollbar":
         return {"bg": scheme.button, "troughcolor": scheme.trough, "activebackground": scheme.select}
@@ -1168,9 +1188,11 @@ def pick_tool(
         win.update_idletasks()
         # Lock both axes. pack_propagate stops the children from sizing the frame,
         # and a frame's default width is 0, which hid the whole column.
+        # Extra vertical slack covers short choice radios (e.g. NemesIIS asp_keys)
+        # plus option checkboxes and the action buttons without clipping.
         right.configure(
             width=max(right.winfo_reqwidth(), 360),
-            height=max(tallest, right.winfo_reqheight()) + 8,
+            height=max(tallest, right.winfo_reqheight()) + 16,
         )
         right.pack_propagate(False)
 
