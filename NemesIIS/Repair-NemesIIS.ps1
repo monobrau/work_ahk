@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.1'
+$ScriptVersion = '1.3.2'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -2297,6 +2297,53 @@ function Save-NrForensicArtifacts {
     return [pscustomobject]@{ Copied = $copied; MarkerHits = $markerHits }
 }
 
+function Test-NrStrongCompromiseIndicators {
+    # High-confidence NemesIIS compromise signals only. Generic Check REVIEW leads (new service,
+    # MSI in Windows\Temp, non-svc_iis password reset, etc.) must NOT return Strong=$true.
+    param(
+        [object[]]$Rows = @(),
+        [int]$MarkerHits = 0
+    )
+    $reasons = New-Object System.Collections.Generic.List[string]
+    if ($MarkerHits -gt 0) {
+        [void]$reasons.Add(('markerHits={0}' -f $MarkerHits))
+    }
+
+    # Check-name prefixes (CSV Check column) that are high-confidence when Type=Finding.
+    # Accounts check requires svc_iis in the detail (not generic password resets).
+    $rules = @(
+        @{ CheckMatch = '(?i)^Compiled ASP\.NET markers'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^Suspicious processes under w3wp\.exe'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^NemesIIS file IOCs under site roots'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^NemesIIS persistence'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^IIS/HTTPERR log patterns'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^IIS requests with long paths and no User-Agent'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^Unexpected IIS native modules'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^Event logs not cleared'; DetailMatch = $null },
+        @{ CheckMatch = '(?i)^New local accounts \(svc_iis'; DetailMatch = '(?i)svc_iis' }
+    )
+
+    foreach ($row in @($Rows)) {
+        if (-not $row) { continue }
+        if ([string]$row.Status -ne 'REVIEW') { continue }
+        if ([string]$row.Type -and [string]$row.Type -ne 'Finding') { continue }
+        $check = [string]$row.Check
+        $detail = [string]$row.Detail
+        foreach ($rule in $rules) {
+            if ($check -notmatch $rule.CheckMatch) { continue }
+            if ($rule.DetailMatch -and ($detail -notmatch $rule.DetailMatch)) { continue }
+            [void]$reasons.Add($check)
+            break
+        }
+    }
+
+    $uniq = @($reasons | Select-Object -Unique)
+    return [pscustomobject]@{
+        Strong = ($uniq.Count -gt 0)
+        Reasons = $uniq
+    }
+}
+
 function Invoke-NrCompromisePreflight {
     # On IIS hosts: run compromise check before patching/rebooting. Preserve forensic artifacts
     # when indicators hit (and always when -SaveEvidence). Strong IOCs block reboot + key rotation.
@@ -2328,32 +2375,28 @@ function Invoke-NrCompromisePreflight {
     }
     $result.Ran = $true
     $result.ExitCode = $code
-    $strong = ($code -eq 1)
-    # Elevate to strong when compiled markers / persistence-like findings exist in report
+
+    # Never treat a generic Check REVIEW / exit 1 as strong compromise.
+    $rows = @()
     try {
         $csv = Get-ChildItem -LiteralPath $folder -Filter 'NemesIIS-*.csv' -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($csv) {
             $rows = @(Import-Csv -LiteralPath $csv.FullName -ErrorAction SilentlyContinue)
-            $strongNames = @(
-                'persistence', 'file IOC', 'file IOCs', 'compiled ASP.NET', 'WEB~1.CON',
-                'WinHost', 'netsvc', 'o_', 'webshell', 'aspnet_webadmin', 'iis2bleed pattern'
-            )
-            foreach ($row in $rows) {
-                if ($row.Status -ne 'REVIEW') { continue }
-                $blob = ('{0} {1} {2}' -f $row.Check, $row.Type, $row.Detail)
-                foreach ($n in $strongNames) {
-                    if ($blob -match [regex]::Escape($n) -or $blob -match $n) { $strong = $true; break }
-                }
-            }
         }
     } catch { }
+
+    $gate = Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0
+    $strong = [bool]$gate.Strong
 
     if ($ForceEvidence -or $strong -or $code -eq 1) {
         Write-NrLog 'Preserving high-signal forensic artifacts (Temporary ASP.NET Files, IIS/HTTPERR logs)...'
         $art = Save-NrForensicArtifacts -Folder $folder
         Write-NrLog ("Forensic artifacts copied={0} markerHits={1}" -f $art.Copied, $art.MarkerHits)
-        if ($art.MarkerHits -gt 0) { $strong = $true }
+        if ($art.MarkerHits -gt 0) {
+            $gate = Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits ([int]$art.MarkerHits)
+            $strong = [bool]$gate.Strong
+        }
     }
 
     $result.StrongIndicators = [bool]$strong
@@ -2373,6 +2416,10 @@ function Invoke-NrCompromisePreflight {
     }
     elseif ($code -eq 2) { $result.Summary = 'INCOMPLETE' }
     elseif ($code -eq 0) { $result.Summary = 'NO_EVIDENCE_FOUND' }
+    elseif ($code -eq 1) {
+        Write-NrLog ("[WARN] Compromise check returned REVIEW leads without high-confidence NemesIIS IOCs. Review the CSV under {0}; auto-reboot and key rotation are NOT blocked." -f $folder) 'WARN'
+        $result.Summary = "REVIEW (exit $code; no strong IOC)"
+    }
     else { $result.Summary = "REVIEW (exit $code)" }
     $script:NrCompromiseSummary = $result.Summary
     return $result

@@ -27,12 +27,21 @@ BeforeAll {
         'Get-NrSha256Fingerprint', 'Get-NrRandomHex', 'Get-NrStaticKeyHex', 'Get-NrMachineKeyByteLengths',
         'Format-NrAspKeyFinding', 'Test-NrPatchesReadyForAspKeyRotation', 'Test-NrAspKeyRotationAllowed',
         'Get-NrMachineKeyFindingsFromFile', 'New-NrAclLockedFolder', 'Update-NrMachineKeyXmlFile',
-        'Get-NrAspKeyRoleGuidance') {
+        'Get-NrAspKeyRoleGuidance', 'Test-NrStrongCompromiseIndicators') {
         $block = [regex]::Match($scriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
         if (-not $block) { throw "Failed to extract function $fnName" }
         . ([scriptblock]::Create($block))
     }
     $script:OobTable = & ([scriptblock]::Create(([regex]::Match($scriptContent, '(?ms)\$OobFixTable = (@\(.*?^\))').Groups[1].Value)))
+
+    # Extract Check-NemesIIS helpers used to suppress benign Windows/AD noise
+    $script:CheckPath = Join-Path $PSScriptRoot 'Check-NemesIIS.ps1'
+    $checkContent = Get-Content -LiteralPath $script:CheckPath -Raw
+    foreach ($fnName in 'Test-IsMachineAccountName', 'Test-IsBenignScheduledTask', 'Test-IsBenignHiddenProgramDataPath') {
+        $block = [regex]::Match($checkContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+        if (-not $block) { throw "Failed to extract Check helper $fnName" }
+        . ([scriptblock]::Create($block))
+    }
 
     # Mock Write-NrLog for all tests
     function Write-NrLog { param($Message, $Level) }
@@ -856,7 +865,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.1'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.2'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -969,7 +978,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $g[0] | Should -Match 'shared key rotation'
     }
 
-    It 'v1.3.1 preflights and interim mitigate are present' {
+    It 'v1.3.2 preflights and interim mitigate are present' {
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'Test-NrEnterSingleInstance'
         $c | Should -Match 'Test-NrFreeDiskSpaceForCu'
@@ -981,6 +990,152 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Invoke-NrCompromisePreflight'
         $c | Should -Match 'Save-NrForensicArtifacts'
         $c | Should -Match 'Get-NrExposureTriage'
+        $c | Should -Match 'Test-NrStrongCompromiseIndicators'
+    }
+}
+
+Describe 'Strong compromise indicators (ISOLATE AND REBUILD gate)' {
+    It 'Generic REVIEW leads do NOT mark Strong (service/task/MSI/non-svc_iis account)' {
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'Scheduled tasks and services created since the cutoff'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = "service 'Wazuh' was installed. Runs: C:\Program Files\ossec-agent\wazuh-agent.exe"
+            },
+            [pscustomobject]@{
+                Check = 'o_* files and new executables in Windows\Temp or hidden ProgramData folders'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = 'New executable or script in Windows\Temp: C:\WINDOWS\Temp\wazuh-agent-4.14.11-1.msi  created 2026-12-10'
+            },
+            [pscustomobject]@{
+                Check = 'New local accounts (svc_iis*) and new Administrators / Remote Desktop Users members'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = "Account 'bob' had its password set on 2026-12-10: a new account, or a password reset."
+            }
+        )
+        $r = Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0
+        $r.Strong | Should -Be $false
+        $r.Reasons.Count | Should -Be 0
+    }
+
+    It 'markerHits > 0 IS strong and blocks isolate path' {
+        $r = Test-NrStrongCompromiseIndicators -Rows @() -MarkerHits 2
+        $r.Strong | Should -Be $true
+        ($r.Reasons -join ' ') | Should -Match 'markerHits'
+    }
+
+    It 'svc_iis account finding IS strong' {
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'New local accounts (svc_iis*) and new Administrators / Remote Desktop Users members'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = "Account 'svc_iis_backdoor' exists (enabled: True, password set: 2026-12-09)."
+            }
+        )
+        $r = Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0
+        $r.Strong | Should -Be $true
+    }
+
+    It 'NemesIIS file IOC finding IS strong' {
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'NemesIIS file IOCs under site roots (o_??????.txt, nmx_/nem_*, zz_probe, settings_prod_*, _vti_*)'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = 'IOC file (mtime ignored): C:\inetpub\wwwroot\o_abcd12.txt  created 2026-12-09'
+            }
+        )
+        (Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0).Strong | Should -Be $true
+    }
+
+    It 'Compiled ASP.NET marker finding IS strong' {
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'Compiled ASP.NET markers (#ExternalSource breakout, U+2028/2029, Shared Sub New + Response)'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = 'Shared Sub New + HttpContext.Current.Response in C:\Windows\Microsoft.NET\...\App_Web_x.dll'
+            }
+        )
+        (Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0).Strong | Should -Be $true
+    }
+
+    It 'w3wp.exe child shell finding IS strong' {
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'Suspicious processes under w3wp.exe (compilers, shells, recon) or machine-key command lines'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = 'w3wp/suspicious process: 2026-12-09  C:\Windows\System32\cmd.exe  (shell child of w3wp)'
+            }
+        )
+        (Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0).Strong | Should -Be $true
+    }
+
+    It 'NemesIIS persistence finding IS strong' {
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'NemesIIS persistence (WinHost/WindowsTask/EdgeUpdate tasks, Run keys, folders)'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = "Persistence/staging folder present: C:\ProgramData\WinHost"
+            }
+        )
+        (Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0).Strong | Should -Be $true
+    }
+
+    It 'Preflight does not set strong from exit code 1 alone (source contract)' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        # Must NOT treat Check exit 1 / generic REVIEW as automatic StrongIndicators
+        $c | Should -Not -Match '(?m)\$strong\s*=\s*\(\$code\s*-eq\s*1\)'
+        $c | Should -Match 'Test-NrStrongCompromiseIndicators'
+        $c | Should -Match 'REVIEW leads without high-confidence'
+        $c | Should -Match 'ISOLATE AND REBUILD'
+        # Rotation and reboot still gate on NrStrongCompromise
+        $c | Should -Match '(?s)if \(\$script:NrStrongCompromise\).*ISOLATE AND REBUILD'
+        $c | Should -Match '(?s)if \(\$script:NrStrongCompromise\).*automatic reboot blocked'
+    }
+}
+
+Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
+    It 'Filters computer accounts ending in $' {
+        Test-IsMachineAccountName -Name 'TINY$' | Should -Be $true
+        Test-IsMachineAccountName -Name 'DELLIO2$' | Should -Be $true
+        Test-IsMachineAccountName -Name 'BLINGUS$' | Should -Be $true
+        Test-IsMachineAccountName -Name 'svc_iis' | Should -Be $false
+        Test-IsMachineAccountName -Name 'bob' | Should -Be $false
+    }
+
+    It 'Treats legitimate EdgeUpdate / Explorer / Defender tasks as benign' {
+        Test-IsBenignScheduledTask -TaskName '\CreateExplorerShellUnelevatedTask' `
+            -Run 'C:\WINDOWS\Explorer.EXE /NoUACCheck' | Should -Be $true
+        Test-IsBenignScheduledTask -TaskName '\MicrosoftEdgeUpdateTaskMachineCore{ABC-123}' `
+            -Run 'C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe /c' | Should -Be $true
+        Test-IsBenignScheduledTask -TaskName '\MicrosoftEdgeUpdateTaskMachineUA{DEF-456}' `
+            -Run 'C:\Program Files\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe /ua' | Should -Be $true
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\Windows Defender\Windows Defender Scheduled Scan' `
+            -Run 'C:\Program Files\Windows Defender\MpCmdRun.exe Scan' | Should -Be $true
+        # Event 4698 noise: Defender task path alone (no executable yet) is also benign
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\Windows Defender\Windows Defender Scheduled Scan' `
+            -Run '' | Should -Be $true
+    }
+
+    It 'Still flags spoofed EdgeUpdate task pointing outside Microsoft EdgeUpdate' {
+        Test-IsBenignScheduledTask -TaskName '\MicrosoftEdgeUpdateTaskMachineCore{EVIL}' `
+            -Run 'C:\Windows\Temp\evil.exe' | Should -Be $false
+        Test-IsBenignScheduledTask -TaskName '\MicrosoftEdgeUpdateTaskMachineUA{EVIL}' `
+            -Run 'C:\ProgramData\netsvc\update.exe /ua' | Should -Be $false
+    }
+
+    It 'Excludes Group Policy History from hidden ProgramData FOUND paths' {
+        Test-IsBenignHiddenProgramDataPath -Path 'C:\ProgramData\Microsoft\Group Policy\History' | Should -Be $true
+        Test-IsBenignHiddenProgramDataPath -Path 'C:\ProgramData\Microsoft\Group Policy\History\S-1-5-21-1' | Should -Be $true
+        Test-IsBenignHiddenProgramDataPath -Path 'C:\ProgramData\WinHost' | Should -Be $false
+        Test-IsBenignHiddenProgramDataPath -Path 'C:\ProgramData\evil' | Should -Be $false
+    }
+
+    It 'Check script wires the benign filters into account/task/ProgramData checks' {
+        $c = Get-Content -LiteralPath $script:CheckPath -Raw
+        $c | Should -Match 'Test-IsMachineAccountName'
+        $c | Should -Match 'Test-IsBenignScheduledTask'
+        $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
+        $c | Should -Match 'suite v1\.3\.2'
     }
 }
 
