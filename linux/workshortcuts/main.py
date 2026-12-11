@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Local console: evdev + uinput + wl-copy; dialogs on local Xwayland (not xrdp).
     evdev_listener: EvdevListener | None = None
+    evdev_handler: RuleHandler | None = None
+    x11_handler: RuleHandler | None = None
     try:
         local_x11 = find_local_xwayland()
         if local_x11:
@@ -148,6 +150,18 @@ def main(argv: list[str] | None = None) -> int:
 
     _notify("Work Shortcuts Ready", f"Loaded from {LINUX_ROOT}")
     log.info("Work Shortcuts daemon starting (config=%s)", args.config)
+
+    # Keeper Fill's tray asks for SC Tool Launcher by touching a request file.
+    toggle_handler = evdev_handler or x11_handler
+    if toggle_handler is not None:
+        from .launcher_toggle import watch_linux_toggle_requests
+
+        threading.Thread(
+            target=watch_linux_toggle_requests,
+            args=(toggle_handler, stop),
+            name="sc-launcher-toggle",
+            daemon=True,
+        ).start()
 
     threads: list[threading.Thread] = []
     if x11_listener is not None:

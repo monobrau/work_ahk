@@ -1371,6 +1371,7 @@ class KeeperApp:
             self._update_now = menu.addAction("Update now", self.update_now)
             self._update_now.setVisible(False)
             self._apply_update_schedule()
+        menu.addAction("SC Tool Launcher", self.toggle_sc_tool_launcher)
         menu.addAction("Work Shortcuts settings", lambda: QDesktopServices.openUrl(QUrl(SETTINGS_URL)))
         menu.addAction("Hide tray icon", self.app.quit)
         menu.addAction("Quit", self.quit_everything)
@@ -1428,6 +1429,16 @@ class KeeperApp:
             self.panel.hide()
             return
         self.show_panel()
+
+    def toggle_sc_tool_launcher(self) -> None:
+        """Show or hide SC Tool Launcher, matching Ctrl+Alt+Shift+S on this OS."""
+        try:
+            from .launcher_toggle import toggle_sc_tool_launcher as toggle
+
+            toggle(notify=lambda title, body: self._show_notice(title, body, None))
+        except Exception as exc:
+            log.exception("SC Tool Launcher tray toggle failed")
+            self._show_notice("SC Tool Launcher", f"Could not toggle the launcher ({exc}).", None)
 
     def show_record(self, record: dict[str, Any]) -> None:
         if self.panel.editing:

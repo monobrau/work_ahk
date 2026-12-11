@@ -28,6 +28,7 @@ from .sclauncher import (
     UnsupportedTool,
     build_snippet,
     dismiss_omarchy_note,
+    hide_open_launcher,
     omarchy_note_pending,
     parse_catalog,
     sc_tool_launcher_script,
@@ -413,6 +414,12 @@ class RuleHandler:
             self.config.get_path("general_folder"), fallbacks, session=self.session
         ):
             self.dialogs.message("Folder Not Found", "Could not find General folder.", "warning")
+
+    def toggle_sc_tool_launcher(self) -> None:
+        """Show or hide the Linux picker. Same result as Ctrl+Alt+Shift+S."""
+        if hide_open_launcher():
+            return
+        self._hk_open_sc_tool_launcher()
 
     def _hk_open_sc_tool_launcher(self) -> None:
         """Ctrl+Alt+Shift+S. Windows leaves this chord to ScToolLauncher.ahk."""
