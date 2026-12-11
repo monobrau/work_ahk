@@ -6,7 +6,8 @@ Git never prompts: no terminal prompt, and Git Credential Manager is told not to
 (it would on every check otherwise).
 
 On Omarchy, where ``git`` may be missing and the GitHub CLI is installed, the tarball is
-downloaded with ``gh`` instead.
+downloaded with ``gh`` instead. When neither ``git`` nor ``gh`` is available, installed
+copies use plain HTTPS against GitHub's public API.
 """
 
 from __future__ import annotations
@@ -22,7 +23,9 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +35,7 @@ from .paths import REPO_ROOT
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _FETCH_TIMEOUT_S = 90
 _PULL_TIMEOUT_S = 120
+_HTTPS_USER_AGENT = "WorkShortcuts-Updater"
 # apply() refuses any other origin. Tests replace this with the temporary remote.
 PINNED_ORIGINS = (
     "https://github.com/monobrau/work_ahk",
@@ -535,6 +539,109 @@ def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
     return UpdateStatus(behind, ahead, tip, subjects)
 
 
+def _https_api_url(owner: str, repo: str, *rest: str) -> str:
+    return "https://api.github.com/" + _api(owner, repo, *rest)
+
+
+def _https_error_message(exc: BaseException) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        lowered = (body + " " + (exc.reason or "")).lower()
+        if exc.code in (403, 429) and ("rate limit" in lowered or "abuse" in lowered or exc.code == 429):
+            return "GitHub rate limit reached. Try again later."
+        if exc.code == 404:
+            return "Could not find that repository on GitHub."
+        return f"GitHub returned HTTP {exc.code}."
+    if isinstance(exc, urllib.error.URLError):
+        detail = str(getattr(exc, "reason", "") or exc).lower()
+        if "timed out" in detail or "timeout" in detail:
+            return "Could not reach GitHub (timed out)."
+        return "Could not reach GitHub (offline or network error)."
+    if isinstance(exc, TimeoutError):
+        return "Could not reach GitHub (timed out)."
+    return "Could not reach GitHub."
+
+
+def _https_request(url: str, timeout: int, accept: str = "application/vnd.github+json") -> bytes:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _HTTPS_USER_AGENT,
+            "Accept": accept,
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise UpdateError(_https_error_message(exc)) from exc
+
+
+def _https_json(url: str, timeout: int = _FETCH_TIMEOUT_S) -> object:
+    try:
+        return json.loads(_https_request(url, timeout=timeout).decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        raise UpdateError("GitHub did not return the repository") from exc
+
+
+def _compare_status_from_payload(tip: str, record_sha: str, compared: object) -> UpdateStatus:
+    if tip == record_sha:
+        return UpdateStatus(0, 0, tip, ())
+    if not isinstance(compared, dict):
+        raise UpdateError("GitHub did not return the comparison")
+    behind = int(compared.get("ahead_by") or 0)
+    ahead = int(compared.get("behind_by") or 0)
+    commits = [item for item in compared.get("commits", []) if isinstance(item, dict)]
+    subjects = tuple(
+        str(item.get("commit", {}).get("message", "")).splitlines()[0]
+        for item in reversed(commits[-5:])
+        if str(item.get("commit", {}).get("message", "")).splitlines()
+    )
+    return UpdateStatus(behind, ahead, tip, subjects)
+
+
+def _https_release_status(record: dict[str, str]) -> UpdateStatus:
+    names = _github_owner_repo(record["origin"])
+    if names is None:
+        raise UpdateError("This install's origin is not a GitHub repository.")
+    owner, repo = names
+    branch = _tracking_branch(record)
+    commit = _https_json(_https_api_url(owner, repo, "commits", branch))
+    if not isinstance(commit, dict) or not commit.get("sha"):
+        raise UpdateError("GitHub did not return the upstream commit")
+    tip = str(commit["sha"])
+    if tip == record["sha"]:
+        return UpdateStatus(0, 0, tip, ())
+    compared = _https_json(
+        f"{_https_api_url(owner, repo, 'compare')}/{record['sha']}...{urllib.parse.quote(branch, safe='')}"
+    )
+    return _compare_status_from_payload(tip, record["sha"], compared)
+
+
+def _https_tarball(owner: str, repo: str, tip: str) -> bytes:
+    blob = _https_request(
+        _https_api_url(owner, repo, "tarball", tip),
+        timeout=_PULL_TIMEOUT_S,
+        accept="application/octet-stream",
+    )
+    if not blob:
+        raise UpdateError("GitHub did not return the archive")
+    return blob
+
+
+def _release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path | None]:
+    """Status for an installed copy: git mirror when available, else gh, else plain HTTPS."""
+    if shutil.which("git"):
+        return _git_release_status(record)
+    if _gh_executable():
+        return _gh_release_status(record), None
+    return _https_release_status(record), None
+
+
 def extract_release(blob: bytes, dest: Path) -> None:
     """Unpack a GitHub tarball or a git archive into an empty directory.
 
@@ -604,10 +711,12 @@ def _release_archive(record: dict[str, str], tip: str, mirror: Path | None) -> b
     names = _github_owner_repo(record["origin"])
     if names is None:
         raise UpdateError("This install's origin is not a GitHub repository.")
-    blob = _gh("api", "--silent", _api(names[0], names[1], "tarball", tip), binary=True, timeout=_PULL_TIMEOUT_S)
-    if not isinstance(blob, bytes) or not blob:
-        raise UpdateError("GitHub CLI did not return the archive")
-    return blob
+    if _gh_executable():
+        blob = _gh("api", "--silent", _api(names[0], names[1], "tarball", tip), binary=True, timeout=_PULL_TIMEOUT_S)
+        if not isinstance(blob, bytes) or not blob:
+            raise UpdateError("GitHub CLI did not return the archive")
+        return blob
+    return _https_tarball(names[0], names[1], tip)
 
 
 def _require_install_origin(record: dict[str, str]) -> None:
@@ -619,10 +728,7 @@ def _release_check() -> UpdateStatus:
     record = _read_install_record()
     _require_install_origin(record)
     branch = _tracking_branch(record)
-    if shutil.which("git"):
-        status, _mirror_path = _git_release_status(record)
-    else:
-        status = _gh_release_status(record)
+    status, _mirror_path = _release_status(record)
     if record.get("branch") != branch:
         _write_install_record({**record, "branch": branch})
     return status
@@ -681,11 +787,7 @@ def _release_apply() -> list[str]:
     record = _read_install_record()
     _require_install_origin(record)
     branch = _tracking_branch(record)
-    mirror: Path | None = None
-    if shutil.which("git"):
-        status, mirror = _git_release_status(record)
-    else:
-        status = _gh_release_status(record)
+    status, mirror = _release_status(record)
     if status.ahead:
         raise UpdateError("Could not update: this copy has commits the remote lacks.")
     if not status.behind:
