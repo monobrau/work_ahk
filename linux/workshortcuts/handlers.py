@@ -417,6 +417,10 @@ class RuleHandler:
 
     def toggle_sc_tool_launcher(self) -> None:
         """Show or hide the Linux picker. Same result as Ctrl+Alt+Shift+S."""
+        from .launcher_toggle import is_launcher_enabled
+
+        if not is_launcher_enabled():
+            return
         if hide_open_launcher():
             return
         self._hk_open_sc_tool_launcher()
@@ -424,6 +428,10 @@ class RuleHandler:
     def _hk_open_sc_tool_launcher(self) -> None:
         """Ctrl+Alt+Shift+S. Windows leaves this chord to ScToolLauncher.ahk."""
         if sys.platform == "win32":
+            return
+        from .launcher_toggle import is_launcher_enabled
+
+        if not is_launcher_enabled():
             return
         script = sc_tool_launcher_script(self.config.get_path("sc_tool_launcher"))
         if script is None:

@@ -21,6 +21,14 @@ DefaultRef := "main"
 MaxLength := "200000"
 ; Huntress account key comes from HUNTRESS_ACCOUNT_KEY. local-defaults.ini can override.
 LocalDefaultsPath := A_ScriptDir "\local-defaults.ini"
+; Keeper Fill tray "SC Tool Launcher enabled" writes this beside config.ini (outside app\).
+LauncherEnabledPath := EnvGet("LOCALAPPDATA") "\WorkShortcuts\sc_tool_launcher_enabled"
+if FileExist(LauncherEnabledPath) {
+    enabledRaw := Trim(FileRead(LauncherEnabledPath))
+    if (enabledRaw = "0" || enabledRaw = "false" || enabledRaw = "False" || enabledRaw = "FALSE"
+        || enabledRaw = "no" || enabledRaw = "off")
+        ExitApp
+}
 
 ; Fetch: Contents (api.github.com + Accept raw) | Raw (raw.githubusercontent.com?v=)
 ;        Inline (Body is the snippet; no GitHub download)

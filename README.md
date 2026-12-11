@@ -164,7 +164,7 @@ More you can do:
 
 **Safety checks:** if another window takes focus while typing, typing stops and a notification says so. If a value has a character the keyboard path cannot type, nothing is typed at all, so you never get a partial password. After 5 idle minutes the open record is dropped and the panel hides.
 
-**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, **SC Tool Launcher** (same show/hide as `Ctrl+Alt+Shift+S`), a link to the Work Shortcuts settings page, **Restart Keeper Fill**, **Quit**, and the update items below. Quit and Restart affect Keeper Fill only. Work Shortcuts has its own tray menu on Windows and its own systemd service on Linux.
+**The tray menu** has search, new record, show panel, **Sign in to Keeper**, **Keeper setup…**, **SC Tool Launcher enabled** (remembered; untick to stop the launcher and ignore `Ctrl+Alt+Shift+S`), **SC Tool Launcher** (same show/hide as `Ctrl+Alt+Shift+S`; greyed out when disabled), a link to the Work Shortcuts settings page, **Restart Keeper Fill**, **Quit**, and the update items below. Quit and Restart affect Keeper Fill only. Work Shortcuts has its own tray menu on Windows and its own systemd service on Linux.
 
 ### Keeping it up to date
 

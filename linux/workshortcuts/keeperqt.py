@@ -1391,7 +1391,14 @@ class KeeperApp:
             self._update_now = menu.addAction("Update now", self.update_now)
             self._update_now.setVisible(False)
             self._apply_update_schedule()
-        menu.addAction("SC Tool Launcher", self.toggle_sc_tool_launcher)
+        enabled = menu.addAction("SC Tool Launcher enabled")
+        enabled.setCheckable(True)
+        enabled.toggled.connect(self._set_sc_tool_launcher_enabled)
+        self._sc_launcher_enabled_action = enabled
+        open_launcher = menu.addAction("SC Tool Launcher", self.toggle_sc_tool_launcher)
+        self._sc_launcher_action = open_launcher
+        self._refresh_sc_tool_launcher_menu()
+        menu.aboutToShow.connect(self._refresh_sc_tool_launcher_menu)
         menu.addAction("Work Shortcuts settings", lambda: QDesktopServices.openUrl(QUrl(SETTINGS_URL)))
         menu.addAction("Hide tray icon", self.app.quit)
         menu.addAction("Quit", self.quit_everything)
@@ -1453,12 +1460,44 @@ class KeeperApp:
     def toggle_sc_tool_launcher(self) -> None:
         """Show or hide SC Tool Launcher, matching Ctrl+Alt+Shift+S on this OS."""
         try:
-            from .launcher_toggle import toggle_sc_tool_launcher as toggle
+            from .launcher_toggle import is_launcher_enabled, toggle_sc_tool_launcher as toggle
 
+            if not is_launcher_enabled():
+                return
             toggle(notify=lambda title, body: self._show_notice(title, body, None))
         except Exception as exc:
             log.exception("SC Tool Launcher tray toggle failed")
             self._show_notice("SC Tool Launcher", f"Could not toggle the launcher ({exc}).", None)
+
+    def _sc_tool_launcher_enabled(self) -> bool:
+        from .launcher_toggle import is_launcher_enabled
+
+        return is_launcher_enabled()
+
+    def _set_sc_tool_launcher_enabled(self, on: bool) -> None:
+        try:
+            from .launcher_toggle import set_sc_tool_launcher_enabled
+
+            set_sc_tool_launcher_enabled(
+                on,
+                notify=lambda title, body: self._show_notice(title, body, None),
+            )
+        except Exception as exc:
+            log.exception("SC Tool Launcher enable/disable failed")
+            self._show_notice("SC Tool Launcher", f"Could not change launcher state ({exc}).", None)
+        self._refresh_sc_tool_launcher_menu()
+
+    def _refresh_sc_tool_launcher_menu(self) -> None:
+        """Sync the checkmark and grey out open/hide when the launcher is disabled."""
+        enabled = self._sc_tool_launcher_enabled()
+        action = getattr(self, "_sc_launcher_enabled_action", None)
+        if action is not None:
+            action.blockSignals(True)
+            action.setChecked(enabled)
+            action.blockSignals(False)
+        open_action = getattr(self, "_sc_launcher_action", None)
+        if open_action is not None:
+            open_action.setEnabled(enabled)
 
     def show_record(self, record: dict[str, Any]) -> None:
         if self.panel.editing:
