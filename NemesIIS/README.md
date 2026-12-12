@@ -23,7 +23,7 @@ The summary also surfaces **CVE-2026-145705 (`iis2bleed`)** (HTTP/2 request smug
 Elevated PowerShell on the server. The window stays open:
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.4'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -NoExit
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.5'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -NoExit
 ```
 
 ## ScreenConnect
@@ -32,7 +32,7 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.4'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.5'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
 ```
 
 Or use ScToolLauncher (**Untested** → NemesIIS compromise check). The launcher downloads the script from GitHub `main`.
@@ -43,24 +43,30 @@ Written by JV.
 
 # NemesIIS repair
 
-`Repair-NemesIIS.ps1` **v1.3.4** installs both NemesIIS fixes on any Windows PC or server, with or without IIS:
+`Repair-NemesIIS.ps1` **v1.3.5** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** (Proxmox).
 
 1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first, then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
-2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW`. Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.
+2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW` unless a reboot is already pending (then `ResultCode=3` / `PendingRestart`, because the on-disk DLL stays pre-reboot until restart). Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.
 
-| Windows | Out-of-band KB | Patched build |
-| --- | --- | --- |
-| Server 2025 | 5143580 (Hotpatch 5143588) | 26100.34034 |
-| Server 2022 | 5143584 | 20348.6019 |
-| Server 2019, Windows 10 1809 | 5143582 | 17763.9625 |
-| Server 2016, Windows 10 1607 | 5143581 | 14393.9784 |
-| Windows 11 24H2, 25H2, 26H2 | 5143579 (Hotpatch 5143587) | 26100/26200/26300.10251 |
-| Windows 11 26H1 | 5143578 | 28000.3782 |
-| Windows 10 21H2, 22H2 | 5143583 | 19044/19045.7943 |
+| Windows | Out-of-band KB | Patched build | SSU prerequisite (when needed) |
+| --- | --- | --- | --- |
+| Server 2025 | 5143580 (Hotpatch 5143588) | 26100.34034 | — |
+| Server 2022 | 5143584 | 20348.6019 | — |
+| Server 2019, Windows 10 1809 | 5143582 | 17763.9625 | KB5005112 / CBS stack >= 10.0.17763.2108 (avoids `0x80240017` on older 17763.737 stacks) |
+| Server 2016, Windows 10 1607 | 5143581 | 14393.9784 | KB5134638 (Dec 2026 SSU; also July 2025 CU KB5062560 / UBR 8246+ for some standalone installs) |
+| Windows 11 24H2, 25H2, 26H2 | 5143579 (Hotpatch 5143587) | 26100/26200/26300.10251 | — |
+| Windows 11 26H1 | 5143578 | 28000.3782 | — |
+| Windows 10 21H2, 22H2 | 5143583 | 19044/19045.7943 | — |
+
+SSU prerequisite checks are **OS-scoped**: Server 2016 SSU messages only appear on build 14393; Server 2019 SSU messages only on build 17763. Newer LCUs that already bundle a current-enough servicing stack are detected via CBS `Package_for_ServicingStack` revision (and `Get-HotFix`), so the SSU is not reinstalled unnecessarily.
 
 Server 2012 / 2012 R2 have no Microsoft fix for either CVE (only third-party 0patch micropatches). The script reports them and changes nothing. Windows 11 23H2 is not in the out-of-band list either.
 
-Both fixes take effect only after a restart. Without `-Reboot` the script never restarts. With `-Reboot` it restarts only a public-facing IIS machine (server or workstation) that needs a restart; everything else is patched and left for its normal restart. Public-facing means an IIS log written in the last 7 days has a request from a public IP address. Behind a reverse proxy or load balancer the logs only show private addresses, so pass `-PublicFacing` (or `-Internal`) to skip the log check. The restart is the whole computer, scheduled 60 seconds out; `shutdown /a` cancels it.
+Both fixes take effect only after a restart. Without `-Reboot` the script never restarts (exit `3` when a restart is still needed). With `-Reboot` it restarts only a public-facing IIS machine (server or workstation) that needs a restart; everything else is patched and left for its normal restart. Public-facing means an IIS log written in the last 7 days has a request from a public IP address. Behind a reverse proxy or load balancer the logs only show private addresses, so pass `-PublicFacing` (or `-Internal`) to skip the log check. The restart is the whole computer, scheduled within a random window; `shutdown /a` cancels it.
+
+**Follow-up `-Reboot`:** If an earlier `Repair-NemesIIS` run (without `-Reboot`) staged a reboot-requiring patch, it writes `%ProgramData%\NemesIIS-Repair\pending-reboot.json` (boot time + KBs). A later run with `-Reboot` on the same boot recognizes that marker and may schedule the restart. Unrelated pre-existing pending restarts (no marker) are still refused ("not caused by this script").
+
+**`-CheckOnly` SUMMARY:** missing OOB patches print `Missing` (not `Failed`); missing .NET CVE-2026-142748 prints `Missing` / needs update (not `No fix for this Windows` when a fix exists). When the Dec 8/10 OOB is already staged (`PendingRestart`), CVE-2026-145705 (`iis2bleed`) reports staged / pending restart rather than "NOT confirmed patched".
 
 ### Evidence, IOCs, and `ISOLATE AND REBUILD`
 
@@ -103,7 +109,7 @@ Backups go to `%ProgramData%\NemesIIS-Repair\KeyBackups-<host>-<time>` with the 
 Elevated PowerShell on the server. The window stays open (CheckOnly, no install):
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.4'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.5'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
 ```
 
 ## ScreenConnect
@@ -112,7 +118,7 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.4'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
+$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.5'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
 ```
 
 See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, Interim iis2bleed mitigate → `-InterimMitigate`, Convert explicit machineKey to AutoGen → `-ConvertExplicitKeysToAutoGen`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.

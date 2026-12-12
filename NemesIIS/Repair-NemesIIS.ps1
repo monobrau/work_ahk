@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.4'
+$ScriptVersion = '1.3.5'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -340,6 +340,14 @@ $Server2016SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msd
 $Server2016July2025CuKb = '5062560'
 $Server2016July2025CuUbr = 8246
 
+# Server 2019 / Windows 10 1809 SSU prerequisite for Dec 2026 LCU KB5143582 on older builds
+# (e.g. 17763.737 with CBS stack 10.0.17763.733 fails KB5143582 with 0x80240017 until SSU is current).
+# KB5005112 (Aug 2021) ships stack 10.0.17763.2111; accept any CBS servicing stack >= 10.0.17763.2108
+# so newer LCUs that bundle a newer SSU do not force a reinstall.
+$Server2019SsuKb = '5005112'
+$Server2019SsuMinRev = 2108
+$Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
+
 # --------------------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------------------
@@ -521,7 +529,8 @@ function Get-NrRebootDecision {
         [bool]$IgnoreSharePoint = $false,
         [int]$RebootWindowMinutes,
         [int]$ServicingWaitMinutes,
-        [string]$PartialFailureNote = ''
+        [string]$PartialFailureNote = '',
+        [bool]$PriorScriptPendingReboot = $false
     )
     
     $decision = 'No'
@@ -545,8 +554,8 @@ function Get-NrRebootDecision {
     elseif ($InstallTimedOut) {
         $reason = 'installer timed out or was killed; install did not complete'
     }
-    # Gate 5: Fresh install from this run?
-    elseif (-not $ThisRunInstalledWithReboot) {
+    # Gate 5: Fresh install from this run, or a prior Repair-NemesIIS run this boot left a marker?
+    elseif (-not $ThisRunInstalledWithReboot -and -not $PriorScriptPendingReboot) {
         $reason = 'restart pending from before this run; not caused by this script'
     }
     # Gate 6: All installations failed?
@@ -1148,7 +1157,10 @@ function Install-NrCatalogFix {
         }
         
         $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
-        Write-NrLog ("Exit code: 0x{0:X8}" -f $code)
+        $codeNote = ''
+        if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $codeNote = ' (3010, reboot required)' }
+        elseif ($code -eq 0x80070BC2L) { $codeNote = ' (0x80070BC2, reboot required)' }
+        Write-NrLog ("Exit code: 0x{0:X8}{1}" -f $code, $codeNote)
         
         # Requirement c: verify KB landed
         $success = $false
@@ -1180,11 +1192,14 @@ function Install-NrCatalogFix {
                     return $fail
                 }
                 $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
-                Write-NrLog ("Retry exit code: 0x{0:X8}" -f $code)
+                $retryNote = ''
+                if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $retryNote = ' (3010, reboot required)' }
+                elseif ($code -eq 0x80070BC2L) { $retryNote = ' (0x80070BC2, reboot required)' }
+                Write-NrLog ("Retry exit code: 0x{0:X8}{1}" -f $code, $retryNote)
                 if ($code -eq 0) { $success = $true; $rebootReq = $false }
                 elseif ($code -eq 3010 -or $code -eq 0x80070BC2L) { $success = $true; $rebootReq = $true }
                 elseif ($code -eq 0x00240006) { $success = $true; $rebootReq = $false }
-                elseif ($code -eq 0x80240017L -and $Kb -eq $Server2016SsuKb) {
+                elseif ($code -eq 0x80240017L -and (Test-NrIsSsuPrerequisiteKb -Kb $Kb)) {
                     Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE on retry (already installed or superseded)." -f $Kb) 'WARN'
                     return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
                 }
@@ -1199,7 +1214,7 @@ function Install-NrCatalogFix {
                 return $fail
             }
             0x80240017L {
-                if ($Kb -eq $Server2016SsuKb) {
+                if (Test-NrIsSsuPrerequisiteKb -Kb $Kb) {
                     Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE (0x80240017); treating as already installed or superseded by a newer SSU." -f $Kb) 'WARN'
                     return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
                 }
@@ -2351,12 +2366,123 @@ function Test-NrServer2016Ssu {
     return [pscustomobject]@{ Needed = (-not $installed); Installed = $installed; Kb = $kb; Source = $source }
 }
 
+function Test-NrServer2019Ssu {
+    # Server 2019 / Win10 1809 servicing stack KB5005112 (or CBS stack >= 10.0.17763.2108)
+    # before KB5143582 / Dec 2026 LCU when missing. Older stacks (e.g. 10.0.17763.733) return
+    # 0x80240017 WU_E_NOT_APPLICABLE for standalone Catalog installs of KB5143582.
+    param($Os, $Record)
+    if ([int]$Os.Build -ne 17763) {
+        return [pscustomobject]@{ Needed = $false; Installed = $true; Kb = $Server2019SsuKb; Source = 'n/a' }
+    }
+    $kb = $Server2019SsuKb
+    $installed = $false
+    $source = 'missing'
+    if ($Record -and $Record.Kbs -and $Record.Kbs.Contains($kb)) {
+        $installed = $true
+        $source = 'Get-HotFix/WU-history'
+    }
+    if (-not $installed) {
+        $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+        if (Test-Path -LiteralPath $cbs) {
+            try {
+                $pkgs = @(Get-ChildItem -LiteralPath $cbs -ErrorAction SilentlyContinue |
+                    Where-Object { $_.PSChildName -match ("KB{0}|Package_for_ServicingStack" -f $kb) })
+                foreach ($pkg in $pkgs) {
+                    if ($pkg.PSChildName -match ("KB{0}" -f $kb)) {
+                        $installed = $true
+                        $source = 'CBS-Packages'
+                        break
+                    }
+                    # Servicing stack package identity: ...~~10.0.17763.<rev>
+                    if ($pkg.PSChildName -match 'Package_for_ServicingStack.*?~~10\.0\.17763\.(\d+)') {
+                        $rev = [int]$Matches[1]
+                        if ($rev -ge $Server2019SsuMinRev) {
+                            $installed = $true
+                            $source = ('CBS-ServicingStack-rev{0}' -f $rev)
+                            break
+                        }
+                    }
+                }
+            } catch { }
+        }
+    }
+    return [pscustomobject]@{ Needed = (-not $installed); Installed = $installed; Kb = $kb; Source = $source }
+}
+
+function Test-NrIsSsuPrerequisiteKb {
+    param([string]$Kb)
+    return ($Kb -eq $Server2016SsuKb -or $Kb -eq $Server2019SsuKb)
+}
+
+function Get-NrLastBootTime {
+    try {
+        return [datetime](Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+    }
+    catch {
+        try { return [datetime](Get-WmiObject -Class Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { return $null }
+    }
+}
+
+function Set-NrPendingRebootMarker {
+    param([string[]]$Kbs = @())
+    try {
+        if (-not (Test-Path -LiteralPath $WorkDir)) {
+            New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+        }
+        $boot = Get-NrLastBootTime
+        $path = Join-Path $WorkDir 'pending-reboot.json'
+        $payload = [ordered]@{
+            Version        = [string]$ScriptVersion
+            LastBootUpTime = $(if ($boot) { $boot.ToUniversalTime().ToString('o') } else { '' })
+            WrittenAt      = (Get-Date).ToUniversalTime().ToString('o')
+            ComputerName   = [string]$env:COMPUTERNAME
+            Kbs            = @($Kbs | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        }
+        ($payload | ConvertTo-Json -Compress) | Set-Content -LiteralPath $path -Encoding Ascii -Force
+        Write-NrLog ("Wrote pending-reboot marker ({0})." -f $path)
+    }
+    catch {
+        Write-NrLog ("Could not write pending-reboot marker: {0}" -f $_.Exception.Message) 'WARN'
+    }
+}
+
+function Test-NrPendingRebootMarker {
+    # True when a prior Repair-NemesIIS run this boot staged a reboot-requiring patch.
+    $path = Join-Path $WorkDir 'pending-reboot.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    try {
+        $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
+        $j = $raw | ConvertFrom-Json
+        $boot = Get-NrLastBootTime
+        if (-not $boot -or -not $j.LastBootUpTime) { return $false }
+        $markerBoot = [datetime]::Parse([string]$j.LastBootUpTime, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        $bootUtc = $boot.ToUniversalTime()
+        $markerUtc = $markerBoot.ToUniversalTime()
+        if ([math]::Abs(($bootUtc - $markerUtc).TotalSeconds) -lt 2) { return $true }
+        # Stale marker from a previous boot -- clear it.
+        Clear-NrPendingRebootMarker
+        return $false
+    }
+    catch {
+        return $false
+    }
+}
+
+function Clear-NrPendingRebootMarker {
+    $path = Join-Path $WorkDir 'pending-reboot.json'
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-NrCatalogKbSimple {
     param([string]$Kb, $Os)
     Write-NrLog ("Installing prerequisite KB{0} from Microsoft Update Catalog..." -f $Kb)
     try {
         $fallback = $null
         if ($Kb -eq $Server2016SsuKb -and $Os.Arch -eq 'x64') { $fallback = $Server2016SsuDirectX64Url }
+        elseif ($Kb -eq $Server2019SsuKb -and $Os.Arch -eq 'x64') { $fallback = $Server2019SsuDirectX64Url }
         $res = Install-NrCatalogFix -Kb $Kb -Os $Os -FallbackUrl $fallback
         return $res
     }
@@ -2585,7 +2711,7 @@ function Invoke-NrCompromisePreflight {
     elseif ($code -eq 2) { $result.Summary = 'INCOMPLETE' }
     elseif ($code -eq 0) { $result.Summary = 'NO_EVIDENCE_FOUND' }
     elseif ($code -eq 1) {
-        Write-NrLog ("[WARN] Compromise check returned REVIEW leads without high-confidence NemesIIS IOCs. Review the CSV under {0}; auto-reboot and key rotation are NOT blocked." -f $folder) 'WARN'
+        Write-NrLog ("Compromise check returned REVIEW leads without high-confidence NemesIIS IOCs. Review the CSV under {0}; auto-reboot and key rotation are NOT blocked." -f $folder) 'WARN'
         $result.Summary = "REVIEW (exit $code; no strong IOC)"
     }
     else { $result.Summary = "REVIEW (exit $code)" }
@@ -2700,9 +2826,14 @@ function Get-NrExposureTriage {
 }
 
 function Get-NrIis2BleedSummary {
-    param($Os)
+    param($Os, [string]$OobStatus = '')
     if ([int]$Os.Build -eq 14393) {
         return 'CVE-2026-145705 (iis2bleed): Server 2016 not affected'
+    }
+    $http = Get-NrHttp2MitigateState
+    $httpNote = ("EnableHttp2Tls={0};EnableHttp2Cleartext={1};EnableHttp3={2}" -f $http.EnableHttp2Tls, $http.EnableHttp2Cleartext, $http.EnableHttp3)
+    if ($OobStatus -eq 'PendingRestart') {
+        return ("CVE-2026-145705 (iis2bleed): Dec 8/10 cumulative update staged (PendingRestart) ({0})" -f $httpNote)
     }
     $record = Get-NrUpdateRecord
     $covered = $false
@@ -2710,9 +2841,7 @@ function Get-NrIis2BleedSummary {
     foreach ($kb in @('5143580', '5143584', '5143582', '5143579', '5143578', '5143583', '5137282', '5137287', '5137284')) {
         if ($record.Kbs.Contains($kb)) { $covered = $true; break }
     }
-    $http = Get-NrHttp2MitigateState
-    $httpNote = ("EnableHttp2Tls={0};EnableHttp2Cleartext={1};EnableHttp3={2}" -f $http.EnableHttp2Tls, $http.EnableHttp2Cleartext, $http.EnableHttp3)
-    if ($covered) {
+    if ($covered -or $OobStatus -eq 'Active') {
         return ("CVE-2026-145705 (iis2bleed): covered by Dec 2026 CU ({0})" -f $httpNote)
     }
     return ("CVE-2026-145705 (iis2bleed): NOT confirmed patched -- install Dec 8/10 cumulative update ({0})" -f $httpNote)
@@ -2734,11 +2863,12 @@ function Test-NrSystemWebDllFloors {
     elseif ($fw -eq '48') { $minV4 = [version]'4.8.4813.0' }
     elseif ($fw -eq '472') { $minV4 = [version]'4.7.4152.0' }
     elseif ($fw -eq 'older') {
-        # .NET 4.6.x / 4.7.0 / 4.7.1 (release < 461808). Server 2016 ships 4.6.2 with
-        # System.Web.dll 4.6.x and can never reach 4.7.4152.0; do not NEEDS_REVIEW against that floor.
+        # .NET 4.6.x / 4.7.0 / 4.7.1 (release < 461808). Server 2016 ships Release 394802
+        # (4.6.2); after KB5143581, System.Web.dll may report 4.7.4152.0 while Release stays
+        # 394802. Do not NEEDS_REVIEW against a pinned 4.7.4152.0 floor for this release band.
         $minV4 = $null
         $v4FloorUnpinned = $true
-        Write-NrLog 'System.Web.dll is on .NET 4.6.x/4.7.0/4.7.1 (release < 461808); no pinned 4.7.4152.0 floor applies. KB/UBR verification is authoritative.'
+        Write-NrLog ("System.Web.dll is on .NET Framework Release {0} (4.6.2-4.7.1); release < 461808 leaves the 4.7.4152.0 floor unpinned. After KB5143581/Dec 2026 LCU, System.Web.dll may report 4.7.4152.0 while Release stays {0}. KB/UBR verification is authoritative." -f $release)
     }
     $minV2 = $null
     if ($net35) {
@@ -2868,7 +2998,7 @@ Write-NrLog ("IIS installed={0} running={1} ASP.NET={2}" -f $iis.Installed, $iis
 $triage = Get-NrExposureTriage
 foreach ($n in @($triage.Notes)) { Write-NrLog ("Exposure triage: {0}" -f $n) 'WARN' }
 
-$iis2bleedSummary = Get-NrIis2BleedSummary -Os $os
+$iis2bleedSummary = Get-NrIis2BleedSummary -Os $os -OobStatus ''
 Write-NrLog $iis2bleedSummary
 
 # -CheckOnly with IIS present always includes a read-only ASP.NET key audit
@@ -3009,7 +3139,7 @@ $stepOob = if ($didPreflight) { 2 } else { 1 }
 $stepDotnet = if ($didPreflight) { 3 } else { 2 }
 $stepRestart = if ($didPreflight) { 4 } else { 3 }
 
-# Disk-space + Server 2016 SSU preflights before downloading/installing
+# Disk-space + OS-scoped SSU preflights before downloading/installing
 $record = Get-NrUpdateRecord
 if (-not $CheckOnly) {
     $disk = Test-NrFreeDiskSpaceForCu -Os $os
@@ -3021,23 +3151,47 @@ if (-not $CheckOnly) {
     else {
         Write-NrLog ("Disk-space preflight OK: ~{0} GB free (need ~{1} GB)." -f $disk.FreeGb, $disk.NeedGb)
     }
-    $ssu = Test-NrServer2016Ssu -Os $os -Record $record
-    if ($ssu.Installed) {
-        Write-NrLog ("Server 2016 SSU KB{0} already present ({1})." -f $ssu.Kb, $ssu.Source)
-    }
-    elseif ($ssu.Needed) {
-        Write-NrLog ("Server 2016 servicing stack KB{0} is missing; installing before KB5143581 / Dec 2026 LCU work." -f $ssu.Kb) 'WARN'
-        $ssuRes = Install-NrCatalogKbSimple -Kb $ssu.Kb -Os $os
-        if ($ssuRes.Installed -or $ssuRes.RebootRequired -or $ssuRes.NotApplicable) {
-            if ($ssuRes.RebootRequired) {
-                $restartNeeded = $true
-                $thisRunInstalledWithReboot = $true
-            }
-            $record = Get-NrUpdateRecord
+    # Only log/install SSU prerequisites on the OS they apply to (no n/a spam on other builds).
+    if ([int]$os.Build -eq 14393) {
+        $ssu = Test-NrServer2016Ssu -Os $os -Record $record
+        if ($ssu.Installed) {
+            Write-NrLog ("Server 2016 SSU KB{0} already present ({1})." -f $ssu.Kb, $ssu.Source)
         }
-        elseif (-not $ssuRes.Completed -or $ssuRes.Failed) {
-            Write-NrLog ("SSU KB{0} install failed; KB5143581 / Dec 2026 LCU may not apply cleanly." -f $ssu.Kb) 'ERROR'
-            $failed = $true
+        elseif ($ssu.Needed) {
+            Write-NrLog ("Server 2016 servicing stack KB{0} is missing; installing before KB5143581 / Dec 2026 LCU work." -f $ssu.Kb) 'WARN'
+            $ssuRes = Install-NrCatalogKbSimple -Kb $ssu.Kb -Os $os
+            if ($ssuRes.Installed -or $ssuRes.RebootRequired -or $ssuRes.NotApplicable) {
+                if ($ssuRes.RebootRequired) {
+                    $restartNeeded = $true
+                    $thisRunInstalledWithReboot = $true
+                }
+                $record = Get-NrUpdateRecord
+            }
+            elseif (-not $ssuRes.Completed -or $ssuRes.Failed) {
+                Write-NrLog ("SSU KB{0} install failed; KB5143581 / Dec 2026 LCU may not apply cleanly." -f $ssu.Kb) 'ERROR'
+                $failed = $true
+            }
+        }
+    }
+    if ([int]$os.Build -eq 17763) {
+        $ssu19 = Test-NrServer2019Ssu -Os $os -Record $record
+        if ($ssu19.Installed) {
+            Write-NrLog ("Server 2019 SSU KB{0} already present ({1})." -f $ssu19.Kb, $ssu19.Source)
+        }
+        elseif ($ssu19.Needed) {
+            Write-NrLog ("Server 2019 servicing stack KB{0} is missing (need CBS stack >= 10.0.17763.{1}); installing before KB5143582 / Dec 2026 LCU work." -f $ssu19.Kb, $Server2019SsuMinRev) 'WARN'
+            $ssuRes = Install-NrCatalogKbSimple -Kb $ssu19.Kb -Os $os
+            if ($ssuRes.Installed -or $ssuRes.RebootRequired -or $ssuRes.NotApplicable) {
+                if ($ssuRes.RebootRequired) {
+                    $restartNeeded = $true
+                    $thisRunInstalledWithReboot = $true
+                }
+                $record = Get-NrUpdateRecord
+            }
+            elseif (-not $ssuRes.Completed -or $ssuRes.Failed) {
+                Write-NrLog ("SSU KB{0} install failed; KB5143582 / Dec 2026 LCU may return 0x80240017 until the servicing stack is current." -f $ssu19.Kb) 'ERROR'
+                $failed = $true
+            }
         }
     }
 }
@@ -3293,6 +3447,26 @@ if ($failed) {
     }
 }
 
+# Record / honor lightweight pending-reboot marker so a follow-up -Reboot run this boot
+# can schedule the restart that an earlier Repair-NemesIIS run (without -Reboot) staged.
+$priorScriptPendingReboot = $false
+if (-not $CheckOnly) {
+    if ($thisRunInstalledWithReboot) {
+        $markerKbs = @()
+        if ($oobRow -and ($oobKbInstalled -or $oobStatus -eq 'PendingRestart')) { $markerKbs += $oobRow.Kb }
+        if ($dotnetKbInstalled) { $markerKbs += 'dotnet' }
+        Set-NrPendingRebootMarker -Kbs $markerKbs
+    }
+    elseif (Test-NrPendingRebootMarker) {
+        $priorScriptPendingReboot = $true
+        Write-NrLog 'Pending-reboot marker from an earlier Repair-NemesIIS run this boot is present; -Reboot may schedule the restart.'
+        if ($restartNeeded -eq $false -and (Test-NrRestartPending)) { $restartNeeded = $true }
+    }
+}
+
+# Refresh iis2bleed summary with final OOB status (PendingRestart vs missing).
+$iis2bleedSummary = Get-NrIis2BleedSummary -Os $os -OobStatus $oobStatus
+
 # Call the decision function (bug fix #1: clean if/elseif chain)
 if ($script:NrStrongCompromise) {
     $rebootResult = [pscustomobject]@{
@@ -3309,6 +3483,7 @@ else {
         -RebootRequested $Reboot `
         -InstallTimedOut $installTimedOut `
         -ThisRunInstalledWithReboot $thisRunInstalledWithReboot `
+        -PriorScriptPendingReboot $priorScriptPendingReboot `
         -Failed $failed `
         -OobKbInstalled $oobKbInstalled `
         -DotnetKbInstalled $dotnetKbInstalled `
@@ -3376,7 +3551,7 @@ Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Buil
 $oobLine = switch ($oobStatus) {
     'Active' { 'Installed' }
     'PendingRestart' { 'Installed (PendingRestart)' }
-    'Missing' { 'Failed' }
+    'Missing' { if ($CheckOnly) { 'Missing' } else { 'Failed' } }
     'Failed' { 'Failed' }
     'NoFix' { "No fix for this Windows" }
 }
@@ -3384,8 +3559,12 @@ Write-Host ("{0}: {1}" -f $OobFixCve, $oobLine)
 
 # .NET update status
 $dotnetLine = if ($dotnetNeedsReview) { 'NEEDS_REVIEW (KB/WU vs System.Web.dll disagree or below floor)' }
-elseif ($dotnetCode -eq 0 -or $dotnetCode -eq 3) { 'Installed' }
-elseif ($dotnetCode -eq 2) { 'No fix for this Windows' }
+elseif ($dotnetCode -eq 3) { 'Installed (PendingRestart)' }
+elseif ($dotnetCode -eq 0) { 'Installed' }
+elseif ($dotnetCode -eq 2) {
+    if ($oobStatus -eq 'NoFix') { 'No fix for this Windows' }
+    else { 'Missing' }
+}
 else { 'Failed' }
 Write-Host ("CVE-2026-142748: {0}" -f $dotnetLine)
 Write-Host ("System.Web.dll: {0}" -f $systemWebSummary)
@@ -3421,7 +3600,7 @@ $resultLine = ('RESULT: exit={0} oob={1} dotnet={2} systemweb={3} restart={4} ke
     $finalCode, $oobStatus, $(if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { $dotnetCode }), `
     $(if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { 'OK' }), `
     $(if ($doReboot) { 'SCHEDULED' } elseif ($restartNeeded) { 'NEEDED' } else { 'NO' }), `
-    $aspKeysSummary, $script:NrCompromiseSummary, $(if ($iis2bleedSummary -match 'not affected|covered') { 'OK' } else { 'CHECK' }))
+    $aspKeysSummary, $script:NrCompromiseSummary, $(if ($iis2bleedSummary -match 'not affected|covered|PendingRestart|staged') { 'OK' } else { 'CHECK' }))
 Write-Host $resultLine
 if ($logPath) {
     Write-Host "Full log: $logPath"

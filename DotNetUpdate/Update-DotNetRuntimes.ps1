@@ -65,7 +65,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.4'
+$ScriptVersion = '1.3.5'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -659,7 +659,9 @@ function Test-SystemWebSecurityFloor {
     $minV2 = if ($needV2) { Get-SystemWebMinimumVersion -State $State -Line 'v2' } else { $null }
     $v4FloorUnpinned = ($needV4 -and -not $minV4 -and $State.Fw -eq 'older')
     if ($v4FloorUnpinned) {
-        Write-DnLog 'System.Web.dll is on .NET 4.6.x/4.7.0/4.7.1 (release < 461808); no pinned 4.7.4152.0 floor applies. KB/UBR verification is authoritative for CVE-2026-142748 on this release.'
+        # Server 2016 ships Release 394802 (.NET 4.6.2). After KB5143581 / Dec 2026 LCU,
+        # System.Web.dll may report 4.7.4152.0 while the Release registry value stays 394802.
+        Write-DnLog ("System.Web.dll is on .NET Framework Release {0} ({1}); release < 461808 leaves the 4.7.4152.0 floor unpinned. After KB5143581/Dec 2026 LCU, System.Web.dll may report 4.7.4152.0 while Release stays {0}. KB/UBR verification is authoritative for CVE-2026-142748." -f $State.Release, $State.FwLabel)
     }
 
     Write-DnLog ("System.Web.dll inventory: {0} copy(ies); floors v4>={1} v2>={2}" -f `
@@ -896,7 +898,10 @@ function Install-FrameworkCatalogFix {
                 return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
             }
             $code = [int64]$p.ExitCode -band 0xFFFFFFFFL
-            Write-DnLog ("wusa exit code: 0x{0:X8}" -f $code)
+            $codeNote = ''
+            if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $codeNote = ' (3010, reboot required)' }
+            elseif ($code -eq 0x80070BC2L) { $codeNote = ' (0x80070BC2, reboot required)' }
+            Write-DnLog ("wusa exit code: 0x{0:X8}{1}" -f $code, $codeNote)
             switch ($code) {
                 0 { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
                 3010 { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
@@ -1019,14 +1024,35 @@ function Invoke-DotNetFrameworkUpdate {
         $missing = $kbMissing
     }
 
-    $wu = Find-FrameworkWuUpdates -MissingKbs @($missing | ForEach-Object { [string]$_.Kb })
-    $offered = @(if ($wu) { $wu.Updates })
-    foreach ($u in $offered) {
-        Write-DnLog ("Windows Update offers: {0}" -f $u.Title)
+    # -CheckOnly: skip the live WU search when CVE-2026-142748 is already verified patched by
+    # KB/UBR (and file versions when a floor is pinned). Searching all .NET Framework updates can
+    # take several minutes on already-patched hosts (observed ~6 min on Server 2016).
+    $skipWuSearch = $false
+    if ($CheckOnly -and $missing.Count -eq 0 -and -not $needsReview) {
+        $skipWuSearch = $true
+        Write-DnLog ("Skipping Windows Update search in -CheckOnly: {0} already verified patched by KB/UBR." -f $FrameworkFixCve)
+    }
+
+    $wu = $null
+    $offered = @()
+    if (-not $skipWuSearch) {
+        $wu = Find-FrameworkWuUpdates -MissingKbs @($missing | ForEach-Object { [string]$_.Kb })
+        $offered = @(if ($wu) { $wu.Updates })
+        foreach ($u in $offered) {
+            Write-DnLog ("Windows Update offers: {0}" -f $u.Title)
+        }
     }
 
     if ($CheckOnly) {
         if ($needsReview) {
+            # Pre-reboot: KB/WU says installed but System.Web.dll is still the old on-disk copy.
+            if ($PendingWindowsReboot) {
+                $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
+                Write-DnLog ("{0}: System.Web.dll still below floor because a reboot is pending ({1}); treating as PendingRestart (ResultCode=3), not NEEDS_REVIEW." -f $FrameworkFixCve, $below) 'WARN'
+                Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE (REBOOT PENDING)' `
+                    -Detail ("{0} security update is installed/staged; System.Web.dll updates after reboot. ResultCode=3 (PendingRestart)." -f $FrameworkFixCve)
+                return 3
+            }
             try { $global:DotNetUpdateNeedsReview = $true } catch { }
             $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
             Write-DnVerdict -Status 'NEEDS_REVIEW' `
@@ -1116,6 +1142,15 @@ function Invoke-DotNetFrameworkUpdate {
     if ($reboot) { Write-DnLog 'PENDING_REBOOT' 'WARN' }
 
     if ($needsReview) {
+        # On Server 2019/2022/2025, a clean .NET KB/WU install leaves System.Web.dll at the
+        # pre-reboot version until restart. That is PendingRestart (3), not NEEDS_REVIEW (2).
+        if ($reboot -or $PendingWindowsReboot) {
+            $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
+            Write-DnLog ("{0}: System.Web.dll still below floor because a reboot is pending ({1}); treating as PendingRestart (ResultCode=3), not NEEDS_REVIEW." -f $FrameworkFixCve, $below) 'WARN'
+            Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED (PENDING REBOOT)' `
+                -Detail ("{0} security update is installed/staged; System.Web.dll updates after reboot.{1}" -f $FrameworkFixCve, $rebootText)
+            return 3
+        }
         try { $global:DotNetUpdateNeedsReview = $true } catch { }
         $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
         Write-DnVerdict -Status 'NEEDS_REVIEW' `
