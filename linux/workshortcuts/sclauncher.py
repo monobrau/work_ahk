@@ -914,7 +914,39 @@ class RightColumn:
     checks: tk.Frame
     buttons: tk.Frame
     canvas: tk.Canvas
+    scrollbar: tk.Scrollbar
     refresh_scroll: Callable[[], None]
+
+
+def needed_right_column_height(column: RightColumn) -> int:
+    """Pixels required so the current options, summary, and buttons fit without scrolling."""
+    column.refresh_scroll()
+    bbox = column.canvas.bbox("all")
+    content_h = max(int(bbox[3] - bbox[1]) if bbox is not None else 0, 1)
+    # Canvas does not request height from create_window content; size it explicitly
+    # so the parent can report a truthful reqheight for open-time measurement.
+    column.canvas.configure(height=content_h)
+    parent = column.buttons.master
+    parent.update_idletasks()
+    return max(int(parent.winfo_reqheight()), 1)
+
+
+def lock_right_column_size(
+    right: tk.Frame,
+    column: RightColumn,
+    *,
+    content_height: int,
+    peer_height: int,
+    max_height: int,
+) -> int:
+    """Lock width/height so options fit on open, match the left pane, and stay on-screen."""
+    height = min(max(int(content_height), int(peer_height), 1), max(int(max_height), 1))
+    right.configure(width=max(int(right.winfo_reqwidth()), int(right.winfo_width()), 360), height=height)
+    right.pack_propagate(False)
+    # Drop the measurement height so the canvas expands/shrinks with the host.
+    column.canvas.configure(height=1)
+    column.refresh_scroll()
+    return height
 
 
 def build_right_column(parent: tk.Misc) -> RightColumn:
@@ -932,7 +964,6 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     host.pack(fill="both", expand=True)
     canvas = tk.Canvas(host, highlightthickness=0, borderwidth=0)
     scroll = tk.Scrollbar(host, orient="vertical", command=canvas.yview)
-    scroll.pack(side="right", fill="y")
     canvas.pack(side="left", fill="both", expand=True)
     canvas.configure(yscrollcommand=scroll.set)
 
@@ -946,6 +977,13 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
             canvas.configure(scrollregion=bbox)
         width = max(canvas.winfo_width(), 1)
         canvas.itemconfigure(window_id, width=width)
+        content_h = int(bbox[3] - bbox[1]) if bbox is not None else 0
+        view_h = max(int(canvas.winfo_height()), 1)
+        if content_h <= view_h + 1:
+            if scroll.winfo_ismapped():
+                scroll.pack_forget()
+        elif not scroll.winfo_ismapped():
+            scroll.pack(side="right", fill="y", before=canvas)
 
     inner.bind("<Configure>", refresh_scroll)
     canvas.bind("<Configure>", refresh_scroll)
@@ -974,6 +1012,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         checks=checks,
         buttons=buttons,
         canvas=canvas,
+        scrollbar=scroll,
         refresh_scroll=lambda: refresh_scroll(),
     )
 
@@ -1329,17 +1368,28 @@ def pick_tool(
         show_selection()
 
     def lock_right_column() -> None:
-        # Lock width so the column does not collapse (default frame width is 0).
-        # Height tracks the left tree via fill=both; options scroll above the
-        # bottom-pinned action buttons instead of sizing the window to every tool.
+        # Size to the tallest tool so options rarely need a scrollbar on open,
+        # while keeping action buttons pinned and the canvas as a shrink fallback.
+        # Width is locked so the column does not collapse (default frame width is 0).
+        right.pack_propagate(True)
+        tallest = 0
+        for tool in tools:
+            show_selection(tool=tool)
+            win.update_idletasks()
+            tallest = max(tallest, needed_right_column_height(column))
         show_selection()
         win.update_idletasks()
-        right.configure(
-            width=max(right.winfo_reqwidth(), 360),
-            height=max(left.winfo_reqheight(), left.winfo_height(), 1),
+        tallest = max(tallest, needed_right_column_height(column))
+        peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
+        overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
+        max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        lock_right_column_size(
+            right,
+            column,
+            content_height=tallest,
+            peer_height=peer,
+            max_height=max_h,
         )
-        right.pack_propagate(False)
-        column.refresh_scroll()
 
     refill()
     query.trace_add("write", refill)
