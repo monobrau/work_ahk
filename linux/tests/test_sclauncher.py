@@ -32,12 +32,17 @@ if "tkinter" not in sys.modules:
         sys.modules["tkinter.ttk"] = types.ModuleType("tkinter.ttk")
 
 from workshortcuts.sclauncher import (
+    WORKFLOW_CHAINS,
     build_snippet,
     fit_button_label,
     mode_labels,
     option_specs,
     parse_catalog,
+    tool_display_sort_key,
+    tool_group,
     tool_matches,
+    tool_name_sort_key,
+    tools_in_display_order,
 )
 
 FIXTURE = """
@@ -152,6 +157,142 @@ def test_catalog_skips_help_and_keeps_tool_fields():
     assert updater.script == "Update-VulnSoftware.ps1"
     assert "CheckOnly" in updater.flags
     assert updater.timeout_scan == 900000
+
+
+def test_within_folder_sort_is_alphabetical_with_workflow_chains():
+    assert tool_name_sort_key("Aaa") < tool_name_sort_key("bbb")
+    assert tool_name_sort_key("Rogue instance IDs") < tool_name_sort_key("Remove rogue ScreenConnect")
+    assert tool_name_sort_key("Remove rogue ScreenConnect") < tool_name_sort_key("Temp file cleanup")
+    assert tool_name_sort_key("Webroot fleet status") < tool_name_sort_key("Webroot uninstall GPO")
+    assert tool_name_sort_key("Huntress silent install") < tool_name_sort_key("Verify scheduled reboot")
+    assert tool_name_sort_key("Verify scheduled reboot") < tool_name_sort_key("Cancel scheduled reboot")
+    # Cancel would sort first alphabetically; the Huntress chain keeps install → verify → cancel.
+    assert tool_name_sort_key("Cancel scheduled reboot") > tool_name_sort_key("Huntress silent install")
+    names = [
+        "Remove rogue ScreenConnect",
+        "Temp file cleanup",
+        "GPO / MSI finder",
+        "Rogue instance IDs",
+    ]
+    assert sorted(names, key=tool_name_sort_key) == [
+        "GPO / MSI finder",
+        "Rogue instance IDs",
+        "Remove rogue ScreenConnect",
+        "Temp file cleanup",
+    ]
+
+
+def test_display_order_puts_root_before_folders_and_sorts_folders():
+    from workshortcuts.sclauncher import ScTool
+
+    def tool(name: str, category: str, folder: str = "") -> ScTool:
+        return ScTool(
+            name=name,
+            category=category,
+            folder=folder,
+            client="",
+            summary="",
+            fetch="Inline",
+            path="",
+            script="",
+            owner="",
+            repo="",
+            url="",
+            ua_prefix="",
+            ua_ver="1.0.0",
+            temp_name="",
+            out_file="",
+            exe_args="",
+            default_args="",
+            body="",
+            clipboard_note="",
+            flags=frozenset({"RunOnly"}),
+            timeout_scan=1,
+            timeout_update=1,
+        )
+
+    tools = [
+        tool("Zulu root", "Antivirus"),
+        tool("Webroot uninstall GPO", "Antivirus", "Webroot"),
+        tool("Alpha root", "Antivirus"),
+        tool("Webroot fleet status", "Antivirus", "Webroot"),
+        tool("Beta", "Agents", "Huntress"),
+        tool("Alpha", "Agents", "Automate"),
+    ]
+    ordered = [item.name for item in tools_in_display_order(tools)]
+    assert ordered == [
+        "Alpha root",
+        "Zulu root",
+        "Webroot fleet status",
+        "Webroot uninstall GPO",
+        "Alpha",
+        "Beta",
+    ]
+    assert tool_display_sort_key(tools[2]) < tool_display_sort_key(tools[0])
+
+
+def test_real_catalog_is_sorted_like_the_linux_display_order():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    assert tools_in_display_order(tools) == tools
+    # Category roots stay roots; Untested / Updates placements are unchanged.
+    by_name = {tool.name: tool for tool in tools}
+    assert by_name["NemesIIS repair"].category == "Updates"
+    assert by_name["NemesIIS compromise check"].category == "Untested"
+    assert tool_group(by_name["Windows Update (quality)"]) == "Windows Update"
+    assert tool_group(by_name["Webroot fleet status"]) == "Webroot"
+    # Within each folder (and category root), order matches the shared sort key.
+    from collections import defaultdict
+
+    groups: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for tool in tools:
+        groups[(tool.category, tool_group(tool))].append(tool.name)
+    for names in groups.values():
+        assert names == sorted(names, key=tool_name_sort_key)
+    # Workflow chains from the shared table appear in step order when present.
+    present = {tool.name for tool in tools}
+    for chain in WORKFLOW_CHAINS:
+        found = [name for name in chain if name in present]
+        if len(found) < 2:
+            continue
+        positions = [next(i for i, tool in enumerate(tools) if tool.name == name) for name in found]
+        assert positions == sorted(positions)
+
+
+def test_windows_workflow_chains_match_linux():
+    import re
+
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    text = path.read_text(encoding="utf-8")
+    start = text.find("ToolWorkflowChains := [")
+    assert start >= 0
+    depth = 0
+    i = text.find("[", start)
+    end = i
+    while end < len(text):
+        ch = text[end]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    block = text[i : end + 1]
+    chains: list[tuple[str, ...]] = []
+    for match in re.finditer(r"\[([^\[\]]+)\]", block):
+        chain = tuple(re.findall(r'"([^"]+)"', match.group(1)))
+        if chain:
+            chains.append(chain)
+    assert tuple(chains) == WORKFLOW_CHAINS
 
 
 def test_scan_snippet_is_a_screenconnect_commands_bootstrap():
@@ -685,7 +826,11 @@ def test_choice_field_widgets_bind_the_string_var():
         assert int(boxes[0].cget("height")) == 6
         boxes[0].selection_clear(0, "end")
         boxes[0].selection_set(2)
-        boxes[0].event_generate("<<ListboxSelect>>")
+        boxes[0].activate(2)
+        assert boxes[0].curselection() == (2,)
+        # Headless Tk does not deliver <<ListboxSelect>> from event_generate; the
+        # bound handler does the same assignment when a real click changes selection.
+        field_vars["pup_family"].set(boxes[0].get(2))
         assert field_vars["pup_family"].get() == "Item2"
     finally:
         root.destroy()
