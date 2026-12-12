@@ -1029,3 +1029,60 @@ def test_the_same_chord_closes_an_open_launcher():
     finally:
         sclauncher._open_launcher = None
         root.destroy()
+
+
+def test_right_column_actions_stay_pinned_to_the_bottom():
+    """Cancel/Reload (and tool actions) stay on the bottom edge while options scroll above."""
+    if _TKINTER_STUBBED:
+        try:
+            import pytest
+        except ImportError:
+            return
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import build_right_column
+
+    root = tk.Tk()
+    root.geometry("720x480+40+40")
+    try:
+        body = tk.Frame(root)
+        body.pack(fill="both", expand=True, padx=10, pady=10)
+        left = tk.Frame(body)
+        left.pack(side="left", fill="both", expand=True)
+        tk.Frame(left, width=280, height=400).pack(fill="both", expand=True)
+
+        right = tk.Frame(body, width=360, height=420)
+        right.pack(side="left", fill="both", padx=(12, 0))
+        right.pack_propagate(False)
+
+        column = build_right_column(right)
+        column.summary.config(text="Expand a category and select a tool.")
+        tk.Button(column.buttons, text="Cancel").pack(fill="x", pady=2)
+        tk.Button(column.buttons, text="Reload").pack(fill="x", pady=2)
+
+        root.update()
+        root.update_idletasks()
+        gap = right.winfo_height() - (column.buttons.winfo_y() + column.buttons.winfo_height())
+        assert gap <= 2, f"expected buttons on the bottom edge, gap={gap}"
+        assert column.buttons.winfo_y() > column.summary.winfo_y()
+
+        for index in range(40):
+            tk.Label(column.checks, text=f"option {index}", anchor="w").pack(anchor="w", fill="x")
+        column.refresh_scroll()
+        root.update()
+        root.update_idletasks()
+
+        gap = right.winfo_height() - (column.buttons.winfo_y() + column.buttons.winfo_height())
+        assert gap <= 2, f"many options still keep buttons on the bottom, gap={gap}"
+        bbox = column.canvas.bbox("all")
+        assert bbox is not None
+        assert bbox[3] > column.canvas.winfo_height(), "options content should scroll inside the canvas"
+
+        root.geometry("720x640+40+40")
+        root.update()
+        root.update_idletasks()
+        gap = right.winfo_height() - (column.buttons.winfo_y() + column.buttons.winfo_height())
+        assert gap <= 2, f"resize should keep buttons pinned, gap={gap}"
+    finally:
+        root.destroy()
