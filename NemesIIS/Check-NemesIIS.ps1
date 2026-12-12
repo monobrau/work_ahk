@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.6).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.7).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -164,16 +164,22 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 # 32-bit PowerShell (common under ScreenConnect) sees SysWOW64 in place of System32, so it would
 # miss applicationHost.config and the real Tasks folder. Rerun the same script in 64-bit PowerShell.
+# Stage under %ProgramData%\NemesIIS-Repair\Staging (not %TEMP%/Windows\Temp): SYSTEM's TEMP is
+# C:\Windows\Temp, and the 64-bit child would otherwise flag its own relaunch wrapper.
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     $ps64 = Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Test-Path -LiteralPath $ps64)) {
         throw 'Run this script from 64-bit PowerShell. 32-bit PowerShell cannot see the IIS configuration or all of System32.'
     }
     $id = [guid]::NewGuid().ToString('N')
+    $stageDir = Join-Path $env:ProgramData 'NemesIIS-Repair\Staging'
+    if (-not (Test-Path -LiteralPath $stageDir)) {
+        New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    }
     $self = $PSCommandPath
     $tmp = @()
     if (-not $self) {
-        $self = Join-Path $env:TEMP "Check-NemesIIS-$id.ps1"
+        $self = Join-Path $stageDir "Check-NemesIIS-$id.ps1"
         [IO.File]::WriteAllText($self, $MyInvocation.MyCommand.ScriptBlock.ToString(), (New-Object System.Text.UTF8Encoding $true))
         $tmp += $self
     }
@@ -190,12 +196,18 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     if ($Exit -and -not $PSBoundParameters.ContainsKey('NoPause')) { $cmd += ' -NoPause' }
     $cmd += '; exit $LASTEXITCODE'
     # -File, not -EncodedCommand: an encoded command writes Write-Host output a second time as CLIXML on stderr.
-    $wrapper = Join-Path $env:TEMP "Check-NemesIIS-run-$id.ps1"
+    $wrapper = Join-Path $stageDir "Check-NemesIIS-run-$id.ps1"
     [IO.File]::WriteAllText($wrapper, $cmd, (New-Object System.Text.UTF8Encoding $true))
     $tmp += $wrapper
-    & $ps64 -NoProfile -ExecutionPolicy Bypass -File $wrapper
-    $code = $LASTEXITCODE
-    foreach ($f in $tmp) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    # Child excludes its own staging wrapper path if any leftover matches Windows\Temp heuristics.
+    $env:NEMESIIS_CHECK_RELAUNCH_WRAPPER = $wrapper
+    try {
+        & $ps64 -NoProfile -ExecutionPolicy Bypass -File $wrapper
+        $code = $LASTEXITCODE
+    } finally {
+        Remove-Item -Path Env:\NEMESIIS_CHECK_RELAUNCH_WRAPPER -ErrorAction SilentlyContinue
+        foreach ($f in $tmp) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    }
     Complete-NemesIISRun $code
     return
 }
@@ -315,9 +327,66 @@ function Test-IsMachineAccountName {
     return ($Name -match '\$$')
 }
 
+function Get-ScheduledTaskRunFromXml {
+    # Returns Exec command line(s), '(no program action)' when XML has no Exec, or '' on parse failure.
+    param([string]$XmlText)
+    if (-not $XmlText) { return '' }
+    try {
+        [xml]$tx = $XmlText
+        $execs = @($tx.Task.Actions.Exec | Where-Object { $_ } | ForEach-Object {
+            ("$($_.Command) $($_.Arguments)").Trim()
+        })
+        if ($execs.Count) { return ($execs -join ' ; ') }
+        return '(no program action)'
+    } catch {
+        return ''
+    }
+}
+
+function Get-ScheduledTaskRunFromName {
+    # Resolve the current on-disk action for a task path like \Microsoft\Windows\TPM\Tpm-Maintenance.
+    # Returns '' when the task file is missing or unreadable (caller must keep that reviewable).
+    param([string]$TaskName)
+    if (-not $TaskName) { return '' }
+    $rel = ([string]$TaskName).TrimStart('\') -replace '/', '\'
+    $path = Join-Path (Join-Path $env:windir 'System32\Tasks') $rel
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        return (Get-ScheduledTaskRunFromXml -XmlText (Get-Content -LiteralPath $path -Raw -ErrorAction Stop))
+    } catch {
+        return ''
+    }
+}
+
+function Test-IsWindowsSystemTaskRun {
+    # True when a scheduled-task action still points at Windows / Defender / Microsoft system paths.
+    # Used to keep Windows Update re-registered \Microsoft\Windows\* tasks from becoming REVIEW.
+    # Empty/unknown -Run stays false so registration-only events remain reviewable until resolved.
+    param([string]$Run)
+    if (-not $Run) { return $false }
+    if ($Run -eq '(no program action)') { return $true }
+    $expanded = [Environment]::ExpandEnvironmentVariables([string]$Run)
+    if ($expanded -match '(?i)(%SystemRoot%|%windir%|[A-Za-z]:\\Windows)\\(System32|SysWOW64|SysNative|WinSxS)\\') {
+        return $true
+    }
+    if ($expanded -match '(?i)\\Windows\\(System32|SysWOW64|SysNative|WinSxS)\\') {
+        return $true
+    }
+    if ($expanded -match '(?i)\\Program Files( \(x86\))?\\Windows Defender\\') {
+        return $true
+    }
+    if ($expanded -match '(?i)\\ProgramData\\Microsoft\\Windows Defender\\') {
+        return $true
+    }
+    if ($expanded -match '(?i)\\Program Files( \(x86\))?\\Microsoft\\') {
+        return $true
+    }
+    return $false
+}
+
 function Test-IsBenignScheduledTask {
     # Known-good Microsoft tasks when their executable matches the legitimate binary.
-    # Spoofed EdgeUpdate tasks that point elsewhere must remain findings.
+    # Spoofed EdgeUpdate / \Microsoft\Windows\* tasks that point elsewhere must remain findings.
     param(
         [string]$TaskName,
         [string]$Run = ''
@@ -346,7 +415,36 @@ function Test-IsBenignScheduledTask {
         return $true
     }
 
+    # Built-in tasks under \Microsoft\Windows\* are often deleted+recreated by Windows Update
+    # servicing (file CreationTime becomes "new" while XML RegistrationDate stays 2010-2015).
+    # Treat them as benign only when the action is known and still targets a Windows/Microsoft
+    # system path. Empty/unresolved -Run stays reviewable (registration event may be the only
+    # remaining evidence of a spoofed task that was deleted before the file scan).
+    if ($name -match '(?i)^\\?Microsoft\\Windows\\') {
+        return (Test-IsWindowsSystemTaskRun -Run $run)
+    }
+
     return $false
+}
+
+function Get-ProcessCreationAuditingState {
+    # Locale-independent Process Creation subcategory GUID (Detailed Tracking).
+    # Returns On / Off / Unknown. Works on Windows Server 2016-2025 when auditpol is present.
+    param()
+    $guid = '{0CCE922B-69AE-11D9-BED3-505054503030}'
+    try {
+        $lines = @(& auditpol.exe /get /subcategory:$guid /r 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            $lines = @(& auditpol.exe /get /subcategory:$guid 2>&1)
+        }
+        $text = ($lines | ForEach-Object { [string]$_ }) -join "`n"
+        if (-not $text) { return 'Unknown' }
+        if ($text -match '(?i)No Auditing') { return 'Off' }
+        if ($text -match '(?i)Success') { return 'On' }
+        return 'Unknown'
+    } catch {
+        return 'Unknown'
+    }
 }
 
 function Test-IsBenignHiddenProgramDataPath {
@@ -440,7 +538,9 @@ Invoke-Check 'New local accounts (svc_iis*) and new Administrators / Remote Desk
                 $c.Info.Add("Machine account '$($u.Name)' password set on $($u.PasswordLastSet) (routine AD computer password rotation; ignored).")
                 continue
             }
-            $c.Findings.Add("Account '$($u.Name)' had its password set on $($u.PasswordLastSet): a new account, or a password reset.")
+            # Routine admin resets / provisioning password changes on existing accounts are Info.
+            # Newly created accounts are still REVIEW via Security 4720 below (and svc_iis* above).
+            $c.Info.Add("Account '$($u.Name)' password was set on $($u.PasswordLastSet) (existing-account password change; not flagged as REVIEW).")
         }
     }
 
@@ -606,7 +706,15 @@ Invoke-Check 'Scheduled tasks and services created since the cutoff' {
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
         if ($reported.ContainsKey($d.TaskName)) { continue }
-        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run '') {
+        # Resolve action from event TaskContent and/or on-disk task before treating as benign.
+        $run = ''
+        if ($d.ContainsKey('TaskContent') -and $d.TaskContent) {
+            $run = Get-ScheduledTaskRunFromXml -XmlText $d.TaskContent
+        }
+        if (-not $run) {
+            $run = Get-ScheduledTaskRunFromName -TaskName $d.TaskName
+        }
+        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run $run) {
             $c.Info.Add("$($e.TimeCreated): known-good task $($d.TaskName) registered (ignored).")
             $reported[$d.TaskName] = 1
             continue
@@ -618,7 +726,8 @@ Invoke-Check 'Scheduled tasks and services created since the cutoff' {
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
         if ($reported.ContainsKey($d.TaskName)) { continue }
-        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run '') {
+        $run = Get-ScheduledTaskRunFromName -TaskName $d.TaskName
+        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run $run) {
             $c.Info.Add("$($e.TimeCreated): known-good task $($d.TaskName) registered (ignored).")
             $reported[$d.TaskName] = 1
             continue
@@ -666,8 +775,13 @@ Invoke-Check 'New or changed .aspx / .ashx / .asmx files in website folders' {
 # --------------------------------------------------------------------------------------
 Invoke-Check 'o_* files and new executables in Windows\Temp or hidden ProgramData folders' {
     param($c)
+    $relaunchWrapper = $env:NEMESIIS_CHECK_RELAUNCH_WRAPPER
+    $ownTempNameRe = '(?i)^Check-NemesIIS(-run)?-[0-9a-f]{32}\.ps1$'
     foreach ($i in Get-TreeItems (Join-Path $env:windir 'Temp')) {
         if ($i -isnot [System.IO.FileInfo]) { continue }
+        # Ignore this run's 32->64-bit relaunch wrapper if it landed under Windows\Temp.
+        if ($relaunchWrapper -and ($i.FullName -ieq $relaunchWrapper)) { continue }
+        if ($i.Name -match $ownTempNameRe) { continue }
         if ($i.Name -match '^o_[A-Za-z0-9]{4,}') {
             $c.Findings.Add("o_ file: $($i.FullName)  created $($i.CreationTime), $($i.Length) bytes")
         } elseif ($ExecExt -contains $i.Extension -and (Test-IsNew $i)) {
@@ -724,36 +838,51 @@ Invoke-Check 'Suspicious processes under w3wp.exe (compilers, shells, recon) or 
         else { $c.Findings.Add("w3wp/suspicious process: $msg") }
     }
 
-    # Windows process-creation auditing (Security 4688)
+    # Windows process-creation auditing: prefer auditpol current policy over "any 4688 since cutoff".
+    $auditState = Get-ProcessCreationAuditingState
     $probe = Get-Events -LogName 'Security' -Id 4688 -Start $Since -Max 1
-    if ($probe.Ok -and $probe.Events.Count) {
+    $have4688 = ($probe.Ok -and $probe.Events.Count)
+    if ($auditState -eq 'On' -or $have4688) {
         $sources++
-        Test-LogCoverage 'Security' $c
-        $r = Get-Events -LogName 'Security' -Id 4688 -Start $Since
-        foreach ($e in $r.Events) {
-            $d = Get-EvData $e
-            $image = if ($d.NewProcessName) { $d.NewProcessName } else { '' }
-            $cmd = if ($d.ContainsKey('CommandLine')) { [string]$d.CommandLine } else { '' }
-            $isChild = $image -match $childRe
-            $hasKey = $cmd -match $keyRe
-            if (-not $isChild -and -not $hasKey) { continue }
-            if (-not $d.ContainsKey('ParentProcessName')) {
-                if ($isChild -or $hasKey) {
-                    $c.Info.Add("$($e.TimeCreated): $image ran, but this Windows version does not record the parent process.")
-                    $c.Gaps.Add('This Windows version does not record parent processes in event 4688.')
-                }
-                continue
-            }
-            $parentOk = $d.ParentProcessName -match '\\w3wp\.exe$'
-            if ($parentOk -and $isChild) {
-                & $addHit $e.TimeCreated $image $cmd 'Security 4688' 'child of w3wp.exe'
-            } elseif ($hasKey) {
-                # Flag key-material references even when the parent is not w3wp (theft tooling).
-                & $addHit $e.TimeCreated $image $cmd 'Security 4688' 'command line references machineKey/validationKey/AutoGenKeys'
-            }
+        if ($auditState -eq 'On') {
+            $c.Info.Add('Process Creation auditing is currently enabled (auditpol).')
+        } elseif ($auditState -eq 'Off') {
+            $c.Info.Add('Process Creation auditing reports Off (auditpol), but Security 4688 events exist since the cutoff; reviewing those events.')
+        } else {
+            $c.Info.Add('Could not read Process Creation auditing via auditpol; using Security 4688 events since the cutoff.')
         }
+        if ($have4688) {
+            Test-LogCoverage 'Security' $c
+            $r = Get-Events -LogName 'Security' -Id 4688 -Start $Since
+            foreach ($e in $r.Events) {
+                $d = Get-EvData $e
+                $image = if ($d.NewProcessName) { $d.NewProcessName } else { '' }
+                $cmd = if ($d.ContainsKey('CommandLine')) { [string]$d.CommandLine } else { '' }
+                $isChild = $image -match $childRe
+                $hasKey = $cmd -match $keyRe
+                if (-not $isChild -and -not $hasKey) { continue }
+                if (-not $d.ContainsKey('ParentProcessName')) {
+                    if ($isChild -or $hasKey) {
+                        $c.Info.Add("$($e.TimeCreated): $image ran, but this Windows version does not record the parent process.")
+                        $c.Gaps.Add('This Windows version does not record parent processes in event 4688.')
+                    }
+                    continue
+                }
+                $parentOk = $d.ParentProcessName -match '\\w3wp\.exe$'
+                if ($parentOk -and $isChild) {
+                    & $addHit $e.TimeCreated $image $cmd 'Security 4688' 'child of w3wp.exe'
+                } elseif ($hasKey) {
+                    # Flag key-material references even when the parent is not w3wp (theft tooling).
+                    & $addHit $e.TimeCreated $image $cmd 'Security 4688' 'command line references machineKey/validationKey/AutoGenKeys'
+                }
+            }
+        } elseif ($auditState -eq 'On') {
+            $c.Info.Add('Process Creation auditing is enabled, but no Security 4688 events were found since the cutoff.')
+        }
+    } elseif ($auditState -eq 'Off') {
+        $pending.Add('Process Creation auditing is currently disabled (auditpol Detailed Tracking / Process Creation). Enable it to capture Security 4688.')
     } else {
-        $pending.Add('No process-creation events (Security 4688) since the cutoff. Process-creation auditing appears to be off.')
+        $pending.Add('No process-creation events (Security 4688) since the cutoff, and auditpol Process Creation state could not be confirmed.')
     }
 
     # Sysmon (event 1), if installed

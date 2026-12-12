@@ -144,12 +144,30 @@ def test_autogen_paths_use_tolist_toarray():
     assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
 
 
-def test_suite_version_is_1_3_6():
+def test_suite_version_is_1_3_7():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.3.6'" in repair
-    assert "suite v1.3.6" in check
-    assert "$ScriptVersion = '1.3.6'" in DOTNET_UPDATE.read_text(encoding="ascii")
+    assert "$ScriptVersion = '1.3.7'" in repair
+    assert "suite v1.3.7" in check
+    assert "$ScriptVersion = '1.3.7'" in DOTNET_UPDATE.read_text(encoding="ascii")
+
+
+def test_screenconnect_bootstrap_uses_downloadfile_not_iex():
+    sc = (NEMESIIS / "ScreenConnect-Commands.ps1").read_text(encoding="ascii")
+    assert "DownloadFile(" in sc
+    assert "SysNative\\WindowsPowerShell\\v1.0\\powershell.exe" in sc
+    assert "-File $f" in sc
+    assert "scriptblock]::Create" not in sc
+    assert "DownloadString(" not in sc
+
+
+def test_check_relaunch_stages_under_programdata():
+    check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "NemesIIS-Repair\\Staging" in check
+    assert "NEMESIIS_CHECK_RELAUNCH_WRAPPER" in check
+    assert "Get-ProcessCreationAuditingState" in check
+    assert "existing-account password change; not flagged as REVIEW" in check
+    assert "Test-IsWindowsSystemTaskRun" in check
 
 
 def test_server_2019_ssu_prerequisite_present():

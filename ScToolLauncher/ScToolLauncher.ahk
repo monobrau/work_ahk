@@ -270,12 +270,12 @@ Tools := [
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.3.6",
+        "UaVer", "1.3.7",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
         "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
         "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair v1.3.6 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+        "ClipboardNote", "NOTE: NemesIIS repair v1.3.7 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
     ),
     Map(
         "Category", "Updates",
@@ -916,6 +916,22 @@ HP Support Assistant AppX
     ),
     Map(
         "Category", "Forensics",
+        "Name", "NemesIIS compromise check",
+        "Summary", "Read-only NemesIIS (CVE-2026-142748) check for IIS servers, script by JV. Looks for cleared event logs, svc_iis and new admin or Remote Desktop accounts, Defender exclusions, PowerShell copies, new tasks and services, new .aspx/.ashx/.asmx files, o_* and hidden ProgramData drops, w3wp.exe starting csc/vbc, long IIS requests with no User-Agent, and a missing .NET Framework patch. CSV to C:\Users\Public\NemesIIS-Check.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
+        "Fetch", "Contents",
+        "Path", "NemesIIS",
+        "Script", "Check-NemesIIS.ps1",
+        "UaPrefix", "NemesIIS-bootstrap",
+        "UaVer", "1.3.7",
+        "TimeoutScan", 1800000,
+        "TimeoutUpdate", 1800000,
+        "Flags", "ScanOnly NoExit AlwaysNote",
+        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run NemesIIS repair / the .NET updater for that.",
+        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
+    ),
+    Map(
+        "Category", "Forensics",
         "Name", "PUP remnant cleanup",
         "Summary", "Dry-run the catalog (Ask Toolbar, MediaArena, AppSuite PDF, Wave, OneLaunch, fake PDF installers, Browser Assistant) and report what is on the host. Clean up deletes all matched remnants. Chromium/Firefox prefs are reported only. Family dropdown limits to one catalog id.",
         "Affects", "
@@ -1089,22 +1105,6 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Flags", "ScreenConnectGpo AlwaysNote",
         "Note", "Run elevated as Domain Admin on the client DC or RSAT box. Use the MSI from your ScreenConnect instance. Dry-run first. Pilot an OU before a domain link.",
         "ClipboardNote", "NOTE: Run on a DC/RSAT box as Domain Admin. Dry-run first. The MSI path is on that machine. Workstations install at the next gpupdate when the client service is missing."
-    ),
-    Map(
-        "Category", "Untested",
-        "Name", "NemesIIS compromise check",
-        "Summary", "Read-only NemesIIS (CVE-2026-142748) check for IIS servers, script by JV. Looks for cleared event logs, svc_iis and new admin or Remote Desktop accounts, Defender exclusions, PowerShell copies, new tasks and services, new .aspx/.ashx/.asmx files, o_* and hidden ProgramData drops, w3wp.exe starting csc/vbc, long IIS requests with no User-Agent, and a missing .NET Framework patch. CSV to C:\Users\Public\NemesIIS-Check.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
-        "Fetch", "Contents",
-        "Path", "NemesIIS",
-        "Script", "Check-NemesIIS.ps1",
-        "UaPrefix", "NemesIIS-bootstrap",
-        "UaVer", "1.3.6",
-        "TimeoutScan", 1800000,
-        "TimeoutUpdate", 1800000,
-        "Flags", "ScanOnly NoExit AlwaysNote",
-        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run the .NET updater for that.",
-        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
     ),
     Map(
         "Category", "Untested",
@@ -3333,9 +3333,10 @@ BuildSnippet(tool, isScan, isCommands) {
             else
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" script
             ; NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
-            ; (no PS5 relaunch / User-Agent / UTF-8 headers — scripts stay 7-bit ASCII).
+            ; DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
+            ; scriptblock::Create(DownloadString) under SysWOW64\powershell.exe).
             if (path = "NemesIIS") {
-                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('" url "')))" switches
+                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'NemesIIS-Repair'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d '" script "'; (New-Object Net.WebClient).DownloadFile('" url "',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f" switches
             } else {
                 uaPrefix := ToolGet(tool, "UaPrefix", "")
                 if (uaPrefix = "")
