@@ -914,7 +914,65 @@ class RightColumn:
     checks: tk.Frame
     buttons: tk.Frame
     canvas: tk.Canvas
+    scrollbar: tk.Scrollbar
+    host: tk.Frame
     refresh_scroll: Callable[[], None]
+
+
+def _pack_pady_total(widget: tk.Misc) -> int:
+    """Top+bottom pady from pack_info. A bare value means that many pixels on each side."""
+    pady = widget.pack_info().get("pady", 0)
+    if isinstance(pady, (tuple, list)):
+        return int(pady[0]) + int(pady[1])
+    if isinstance(pady, str):
+        parts = pady.split()
+        if len(parts) == 2:
+            return int(float(parts[0])) + int(float(parts[1]))
+        return int(float(parts[0])) * 2
+    return int(pady) * 2
+
+
+def needed_right_column_height(column: RightColumn) -> int:
+    """Pixels required so the current options, summary, and buttons fit without scrolling.
+
+    Does not mutate canvas height: Canvas ignores create_window content for reqheight, so
+    this sums options chrome + content bbox + bottom-pinned buttons instead.
+    """
+    column.refresh_scroll()
+    bbox = column.canvas.bbox("all")
+    content_h = max(int(bbox[3] - bbox[1]) if bbox is not None else 0, 1)
+    options = column.summary.master
+    top = 0
+    for child in options.pack_slaves():
+        if child is column.host:
+            break
+        top += int(child.winfo_reqheight()) + _pack_pady_total(child)
+    return top + content_h + int(column.buttons.winfo_reqheight()) + _pack_pady_total(column.buttons)
+
+
+def canvas_meets_action_buttons(column: RightColumn, *, slack: int = 2) -> bool:
+    """True when the options canvas reaches the action buttons (no dead gap above them)."""
+    gap = int(column.buttons.winfo_rooty()) - (
+        int(column.canvas.winfo_rooty()) + int(column.canvas.winfo_height())
+    )
+    return gap <= _pack_pady_total(column.buttons) + slack
+
+
+def lock_right_column_size(
+    right: tk.Frame,
+    column: RightColumn,
+    *,
+    content_height: int,
+    peer_height: int,
+    max_height: int,
+) -> int:
+    """Lock width/height so options fit on open, match the left pane, and stay on-screen."""
+    height = min(max(int(content_height), int(peer_height), 1), max(int(max_height), 1))
+    right.configure(width=max(int(right.winfo_reqwidth()), int(right.winfo_width()), 360), height=height)
+    right.pack_propagate(False)
+    right.update_idletasks()
+    column.refresh_scroll()
+    return height
 
 
 def build_right_column(parent: tk.Misc) -> RightColumn:
@@ -930,10 +988,11 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
 
     host = tk.Frame(options)
     host.pack(fill="both", expand=True)
+    host.grid_rowconfigure(0, weight=1)
+    host.grid_columnconfigure(0, weight=1)
     canvas = tk.Canvas(host, highlightthickness=0, borderwidth=0)
     scroll = tk.Scrollbar(host, orient="vertical", command=canvas.yview)
-    scroll.pack(side="right", fill="y")
-    canvas.pack(side="left", fill="both", expand=True)
+    canvas.grid(row=0, column=0, sticky="nsew")
     canvas.configure(yscrollcommand=scroll.set)
 
     inner = tk.Frame(canvas)
@@ -946,9 +1005,17 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
             canvas.configure(scrollregion=bbox)
         width = max(canvas.winfo_width(), 1)
         canvas.itemconfigure(window_id, width=width)
+        content_h = int(bbox[3] - bbox[1]) if bbox is not None else 0
+        view_h = max(int(canvas.winfo_height()), 1)
+        if content_h <= view_h + 1:
+            if scroll.winfo_ismapped():
+                scroll.grid_remove()
+        else:
+            scroll.grid(row=0, column=1, sticky="ns")
 
     inner.bind("<Configure>", refresh_scroll)
     canvas.bind("<Configure>", refresh_scroll)
+    host.bind("<Configure>", refresh_scroll)
 
     def _on_mousewheel(event: tk.Event) -> str | None:
         delta = getattr(event, "delta", 0)
@@ -974,6 +1041,8 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         checks=checks,
         buttons=buttons,
         canvas=canvas,
+        scrollbar=scroll,
+        host=host,
         refresh_scroll=lambda: refresh_scroll(),
     )
 
@@ -1134,7 +1203,7 @@ def pick_tool(
     left = tk.Frame(body)
     left.pack(side="left", fill="both", expand=True)
     right = tk.Frame(body)
-    right.pack(side="left", fill="both", padx=(12, 0))
+    right.pack(side="left", fill="both", expand=True, padx=(12, 0))
 
     tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
     query = tk.StringVar()
@@ -1329,16 +1398,51 @@ def pick_tool(
         show_selection()
 
     def lock_right_column() -> None:
-        # Lock width so the column does not collapse (default frame width is 0).
-        # Height tracks the left tree via fill=both; options scroll above the
-        # bottom-pinned action buttons instead of sizing the window to every tool.
+        # Size to the tallest tool so options rarely need a scrollbar on open,
+        # while keeping action buttons pinned and the canvas as a shrink fallback.
+        # Width is locked so the column does not collapse (default frame width is 0).
+        right.pack_propagate(True)
+        tallest = 0
+        for tool in tools:
+            show_selection(tool=tool)
+            win.update_idletasks()
+            tallest = max(tallest, needed_right_column_height(column))
         show_selection()
         win.update_idletasks()
-        right.configure(
-            width=max(right.winfo_reqwidth(), 360),
-            height=max(left.winfo_reqheight(), left.winfo_height(), 1),
+        tallest = max(tallest, needed_right_column_height(column))
+        peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
+        overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
+        max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        lock_right_column_size(
+            right,
+            column,
+            content_height=tallest,
+            peer_height=peer,
+            max_height=max_h,
         )
-        right.pack_propagate(False)
+
+    def sync_tree_rows(_event: object = None) -> None:
+        # ttk.Treeview keeps a fixed row count; grow/shrink it so the white list
+        # fills the left pane instead of leaving a gray dead band underneath.
+        avail = max(int(frame.winfo_height()), 1)
+        row_h = 20
+        try:
+            bbox = tree.bbox(tree.get_children("")[0]) if tree.get_children("") else None
+            if bbox and int(bbox[3]) > 0:
+                row_h = max(int(bbox[3]), 12)
+        except tk.TclError:
+            pass
+        rows = max(8, avail // row_h)
+        if int(tree.cget("height")) != rows:
+            tree.configure(height=rows)
+
+    def sync_column_fill(_event: object = None) -> None:
+        # Keep the locked right pane matched to the body so left/right share a bottom
+        # edge after window resize, and the options canvas always meets the buttons.
+        body_h = max(int(body.winfo_height()), 1)
+        if body_h > 1 and int(right.winfo_height()) != body_h:
+            right.configure(height=body_h)
+        sync_tree_rows()
         column.refresh_scroll()
 
     refill()
@@ -1347,12 +1451,18 @@ def pick_tool(
     tree.bind("<Double-Button-1>", lambda _event: choose(btn_scan.winfo_ismapped()) if selected() else None)
     win.protocol("WM_DELETE_WINDOW", win.destroy)
     win.bind("<Escape>", lambda _event: win.destroy())
+    body.bind("<Configure>", sync_column_fill)
+    frame.bind("<Configure>", sync_tree_rows)
     tree.focus_set()
     lock_right_column()
     _place_on_active_monitor(win, display, xauthority)
     apply_color_scheme(win, scheme)
+    win.update_idletasks()
+    sync_column_fill()
+    column.refresh_scroll()
     win.deiconify()
     win.focus_force()
+    win.after_idle(sync_column_fill)
     try:
         win.wait_window()
     finally:
