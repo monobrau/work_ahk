@@ -876,7 +876,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.4'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.5'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1146,7 +1146,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Test-IsMachineAccountName'
         $c | Should -Match 'Test-IsBenignScheduledTask'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
-        $c | Should -Match 'suite v1\.3\.4'
+        $c | Should -Match 'suite v1\.3\.5'
     }
 }
 
@@ -1256,7 +1256,7 @@ $FrameworkFixTable = @(
             $r = Test-NrSystemWebDllFloors -Os $os
             $r.NeedsReview | Should -Be $false
             $r.BelowFloor.Count | Should -Be 0
-            ($script:NrLogLines -join "`n") | Should -Match 'no pinned 4\.7\.4152\.0 floor'
+            ($script:NrLogLines -join "`n") | Should -Match '4\.7\.4152\.0 floor unpinned|no pinned 4\.7\.4152\.0 floor'
         }
         finally {
             $env:windir = $prevWindir
@@ -1439,7 +1439,7 @@ function Get-SystemWebDllInventory { @() }
         $r.AllRelevantPatched | Should -Be $false
         $r.HasRelevantDlls | Should -Be $false
         $r.MinimumV4 | Should -Be $null
-        ($script:DnLogLines -join "`n") | Should -Match 'no pinned 4\.7\.4152\.0 floor'
+        ($script:DnLogLines -join "`n") | Should -Match '4\.7\.4152\.0 floor unpinned|no pinned 4\.7\.4152\.0 floor'
         ($script:DnLogLines -join "`n") | Should -Match 'KB/UBR verification is authoritative'
         $script:DotNetContent | Should -Match 'V4FloorUnpinned'
         $script:DotNetContent | Should -Match '(?s)if \(\$filePatched -and -not \$fileCheck\.V4FloorUnpinned -and \$kbMissing\.Count -gt 0\)'
@@ -1529,7 +1529,188 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.4'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.5'''
+    }
+}
+
+Describe 'Suite v1.3.5 Proxmox live-test fixes' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
+
+        $script:Server2016SsuKb = '5134638'
+        $script:Server2016SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu'
+        $script:Server2016July2025CuKb = '5062560'
+        $script:Server2016July2025CuUbr = 8246
+        $script:Server2019SsuKb = '5005112'
+        $script:Server2019SsuMinRev = 2108
+        $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
+        $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
+        New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
+        $script:ScriptVersion = '1.3.5'
+
+        foreach ($fnName in @(
+                'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
+                'Get-NrIis2BleedSummary', 'Get-NrRebootDecision',
+                'Set-NrPendingRebootMarker', 'Test-NrPendingRebootMarker', 'Clear-NrPendingRebootMarker',
+                'Get-NrLastBootTime'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+
+        # Stubs so Pester Mock can bind (commands must exist before Mock).
+        function Get-NrUpdateRecord {
+            $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            [pscustomobject]@{ Kbs = $kbs; LatestCuMonth = '' }
+        }
+        function Get-NrHttp2MitigateState {
+            [pscustomobject]@{ EnableHttp2Tls = 1; EnableHttp2Cleartext = 1; EnableHttp3 = 1 }
+        }
+        function Test-NrExcludedRole { $false }
+        function Test-NrWindowsUpdateBusy { $false }
+
+        Mock Test-NrExcludedRole { $false }
+        Mock Test-NrWindowsUpdateBusy { $false }
+        Mock Get-NrUpdateRecord {
+            $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            [pscustomobject]@{ Kbs = $kbs; LatestCuMonth = '' }
+        }
+        Mock Get-NrHttp2MitigateState {
+            [pscustomobject]@{ EnableHttp2Tls = 1; EnableHttp2Cleartext = 1; EnableHttp3 = 1 }
+        }
+    }
+
+    It 'Detects Server 2019 SSU via CBS servicing stack revision >= 2108 without Get-HotFix' {
+        $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $record = [pscustomobject]@{ Kbs = $kbs }
+        $os = [pscustomobject]@{ Build = 17763 }
+
+        Mock Test-Path { param($LiteralPath) $LiteralPath -match 'Component Based Servicing\\Packages' }
+        Mock Get-ChildItem {
+            param($LiteralPath, $ErrorAction)
+            ,[pscustomobject]@{ PSChildName = 'Package_for_ServicingStack_XX~~amd64~~10.0.17763.2111' }
+        }
+        $ssu = Test-NrServer2019Ssu -Os $os -Record $record
+        $ssu.Installed | Should -Be $true
+        $ssu.Needed | Should -Be $false
+        $ssu.Source | Should -Match 'CBS-ServicingStack'
+        $ssu.Kb | Should -Be '5005112'
+    }
+
+    It 'Reports Server 2019 SSU missing when stack revision is below 2108' {
+        $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $record = [pscustomobject]@{ Kbs = $kbs }
+        $os = [pscustomobject]@{ Build = 17763 }
+
+        Mock Test-Path { param($LiteralPath) $LiteralPath -match 'Component Based Servicing\\Packages' }
+        Mock Get-ChildItem {
+            param($LiteralPath, $ErrorAction)
+            ,[pscustomobject]@{ PSChildName = 'Package_for_ServicingStack~~amd64~~10.0.17763.733' }
+        }
+        $ssu = Test-NrServer2019Ssu -Os $os -Record $record
+        $ssu.Installed | Should -Be $false
+        $ssu.Needed | Should -Be $true
+        $ssu.Source | Should -Be 'missing'
+    }
+
+    It 'Server 2019 SSU helper is n/a on non-17763 builds' {
+        $os = [pscustomobject]@{ Build = 20348 }
+        $ssu = Test-NrServer2019Ssu -Os $os -Record ([pscustomobject]@{ Kbs = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)) })
+        $ssu.Needed | Should -Be $false
+        $ssu.Source | Should -Be 'n/a'
+    }
+
+    It 'Does not log Server 2016 SSU already present (n/a) outside build 14393' {
+        $script:RepairContent | Should -Match '(?s)if \(\[int\]\$os\.Build -eq 14393\).*Test-NrServer2016Ssu'
+        $script:RepairContent | Should -Match '(?s)if \(\[int\]\$os\.Build -eq 17763\).*Test-NrServer2019Ssu'
+        # Preflight must gate each SSU helper on its OS build (no unconditional call / n/a spam).
+        $pre = [regex]::Match($script:RepairContent, '(?s)# Disk-space \+ .*?# ---- 1\. Out-of-band').Value
+        $pre | Should -Match 'if \(\[int\]\$os\.Build -eq 14393\)'
+        $pre | Should -Match 'if \(\[int\]\$os\.Build -eq 17763\)'
+        $pre | Should -Match 'Test-NrServer2016Ssu'
+        $pre | Should -Match 'Test-NrServer2019Ssu'
+        # Outside the 14393 block, the 2016 "already present" log must not run unconditionally.
+        ($pre -split 'if \(\[int\]\$os\.Build -eq 14393\)')[0] | Should -Not -Match 'Test-NrServer2016Ssu'
+    }
+
+    It 'Gate 5 allows -Reboot when PriorScriptPendingReboot marker matches this boot' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $false `
+            -PriorScriptPendingReboot $true `
+            -Failed $false `
+            -OobKbInstalled $false `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        $result.Decision | Should -Be 'Yes'
+    }
+
+    It 'Gate 5 still refuses unrelated pre-existing pending restart' {
+        $result = Get-NrRebootDecision `
+            -RestartNeeded $true `
+            -CheckOnlyMode $false `
+            -RebootRequested $true `
+            -InstallTimedOut $false `
+            -ThisRunInstalledWithReboot $false `
+            -PriorScriptPendingReboot $false `
+            -Failed $false `
+            -OobKbInstalled $false `
+            -DotnetKbInstalled $false `
+            -ExposureResult 'Public' `
+            -RebootWindowMinutes 15 `
+            -ServicingWaitMinutes 20
+        $result.Decision | Should -Be 'No'
+        $result.Reason | Should -Match 'not caused by this script'
+    }
+
+    It 'Pending-reboot marker survives same boot and clears after boot time changes' {
+        Mock Get-NrLastBootTime { [datetime]'2026-12-11T10:00:00Z' }
+        Set-NrPendingRebootMarker -Kbs @('5143582', '5137290')
+        Test-NrPendingRebootMarker | Should -Be $true
+
+        Mock Get-NrLastBootTime { [datetime]'2026-12-11T18:00:00Z' }
+        Test-NrPendingRebootMarker | Should -Be $false
+        Clear-NrPendingRebootMarker
+        Test-NrPendingRebootMarker | Should -Be $false
+    }
+
+    It 'DotNetUpdate returns PendingRestart (3) when KB installed and reboot pending with DLL still below floor' {
+        $script:DotNetContent | Should -Match 'treating as PendingRestart \(ResultCode=3\)'
+        $script:DotNetContent | Should -Match '(?s)if \(\$needsReview\).*\$reboot|\$PendingWindowsReboot'
+        $script:DotNetContent | Should -Match 'Skipping Windows Update search in -CheckOnly'
+    }
+
+    It 'SUMMARY CheckOnly maps oob Missing to Missing not Failed' {
+        $script:RepairContent | Should -Match "(?s)'Missing'\s*\{\s*if \(\`$CheckOnly\)\s*\{\s*'Missing'"
+        $script:RepairContent | Should -Match "(?s)\`$dotnetCode -eq 2\).*'Missing'"
+        $script:RepairContent | Should -Not -Match "\('\[WARN\] Compromise check returned REVIEW"
+        $script:RepairContent | Should -Match 'Compromise check returned REVIEW leads without high-confidence'
+        $script:RepairContent | Should -Match '\(3010, reboot required\)'
+    }
+
+    It 'iis2bleed summary reports staged PendingRestart when OOB is PendingRestart' {
+        $script:RepairContent | Should -Match 'Get-NrIis2BleedSummary'
+        $os = [pscustomobject]@{ Build = 17763 }
+        $line = Get-NrIis2BleedSummary -Os $os -OobStatus 'PendingRestart'
+        $line | Should -Match 'PendingRestart|staged'
+        $line | Should -Not -Match 'NOT confirmed patched'
+    }
+
+    It 'Suite version is 1.3.5 across Repair, Check, DotNetUpdate, ScreenConnect bootstrap' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.5'"
+        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.5'"
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.5'
+        $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
+        $sc | Should -Match '1\.3\.5'
+        $sc | Should -Not -Match 'bootstrap/1\.3\.4'
     }
 }
 

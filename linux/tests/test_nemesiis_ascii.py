@@ -144,9 +144,64 @@ def test_autogen_paths_use_tolist_toarray():
     assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
 
 
-def test_suite_version_is_1_3_4():
+def test_suite_version_is_1_3_5():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.3.4'" in repair
-    assert "suite v1.3.4" in check
-    assert "$ScriptVersion = '1.3.4'" in DOTNET_UPDATE.read_text(encoding="ascii")
+    assert "$ScriptVersion = '1.3.5'" in repair
+    assert "suite v1.3.5" in check
+    assert "$ScriptVersion = '1.3.5'" in DOTNET_UPDATE.read_text(encoding="ascii")
+
+
+def test_server_2019_ssu_prerequisite_present():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "Test-NrServer2019Ssu" in repair
+    assert "KB5005112" in repair or "5005112" in repair
+    assert "17763.2108" in repair or "2108" in repair
+    assert "Server2019SsuKb" in repair
+    # SSU prerequisite logs must be OS-scoped (no n/a spam on other builds)
+    assert re.search(
+        r"if\s*\(\s*\[int\]\$os\.Build\s*-eq\s*14393\s*\)",
+        repair,
+    ), "Server 2016 SSU checks must only run on build 14393"
+    assert re.search(
+        r"if\s*\(\s*\[int\]\$os\.Build\s*-eq\s*17763\s*\)",
+        repair,
+    ), "Server 2019 SSU checks must only run on build 17763"
+
+
+def test_pending_reboot_marker_and_dotnet_pending_restart():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    dotnet = DOTNET_UPDATE.read_text(encoding="ascii")
+    assert "pending-reboot.json" in repair
+    assert "Set-NrPendingRebootMarker" in repair or "Write-NrPendingRebootMarker" in repair
+    assert "Test-NrPendingRebootMarker" in repair or "Get-NrPendingRebootMarker" in repair
+    assert "PriorScriptPendingReboot" in repair
+    # Pre-reboot DLL below floor must be PendingRestart (3), not NEEDS_REVIEW (2)
+    assert re.search(
+        r"PENDING.?REBOOT|PendingRestart|ResultCode=3",
+        dotnet,
+        flags=re.I,
+    )
+    assert "treating as PendingRestart" in dotnet or "PENDING REBOOT" in dotnet
+
+
+def test_checkonly_skips_wu_when_dotnet_cve_patched():
+    dotnet = DOTNET_UPDATE.read_text(encoding="ascii")
+    assert re.search(
+        r"Skipping Windows Update search in -CheckOnly",
+        dotnet,
+    ), "CheckOnly must skip live WU search when CVE already verified patched"
+
+
+def test_summary_and_log_wording_fixes():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    # CheckOnly Missing (not Failed); reserve Failed for install failure
+    assert "if ($CheckOnly) { 'Missing' }" in repair
+    assert "else { 'Failed' }" in repair
+    # Double [WARN] prefix removed from compromise REVIEW line
+    assert '("[WARN] Compromise check returned REVIEW' not in repair
+    assert "Compromise check returned REVIEW leads" in repair
+    # 0x00000BC2 labeled as 3010 reboot required
+    assert "(3010, reboot required)" in repair
+    # iis2bleed staged / pending restart wording
+    assert "staged (PendingRestart)" in repair
