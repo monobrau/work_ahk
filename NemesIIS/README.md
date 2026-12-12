@@ -129,7 +129,7 @@ Elevated PowerShell on the server. The window stays open (CheckOnly, no install)
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -CheckOnly -Exit
 ```
 
-See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, Interim iis2bleed mitigate → `-InterimMitigate`, Convert explicit machineKey to AutoGen → `-ConvertExplicitKeysToAutoGen`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.
+See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Updates** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, Interim iis2bleed mitigate → `-InterimMitigate`, Convert explicit machineKey to AutoGen → `-ConvertExplicitKeysToAutoGen`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.
 
 ## Hardening (December 2026)
 
