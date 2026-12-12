@@ -44,7 +44,7 @@ BeforeAll {
     # Extract Check-NemesIIS helpers used to suppress benign Windows/AD noise
     $script:CheckPath = Join-Path $PSScriptRoot 'Check-NemesIIS.ps1'
     $checkContent = Get-Content -LiteralPath $script:CheckPath -Raw
-    foreach ($fnName in 'Test-IsMachineAccountName', 'Test-IsWindowsSystemTaskRun', 'Test-IsBenignScheduledTask', 'Test-IsBenignHiddenProgramDataPath', 'Get-ProcessCreationAuditingState') {
+    foreach ($fnName in 'Test-IsMachineAccountName', 'Get-ScheduledTaskRunFromXml', 'Get-ScheduledTaskRunFromName', 'Test-IsWindowsSystemTaskRun', 'Test-IsBenignScheduledTask', 'Test-IsBenignHiddenProgramDataPath', 'Get-ProcessCreationAuditingState') {
         $block = [regex]::Match($checkContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
         if (-not $block) { throw "Failed to extract Check helper $fnName" }
         . ([scriptblock]::Create($block))
@@ -1203,10 +1203,50 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
             Test-IsBenignScheduledTask -TaskName $case.Name -Run $case.Run |
                 Should -Be $true -Because $case.Name
         }
-        # 4698 / TaskScheduler 106 re-registration noise under \Microsoft\Windows\ (empty Run)
-        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\TPM\Tpm-Maintenance' -Run '' |
-            Should -Be $true
         Test-IsWindowsSystemTaskRun -Run '(no program action)' | Should -Be $true
+    }
+
+    It 'Keeps unresolved \Microsoft\Windows\* registration events reviewable (empty Run)' {
+        # Empty/unresolved action must NOT auto-ignore: a deleted spoofed task may leave only 4698/106.
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\TPM\Tpm-Maintenance' -Run '' |
+            Should -Be $false
+        Test-IsWindowsSystemTaskRun -Run '' | Should -Be $false
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\Evil\Dropper' -Run '' |
+            Should -Be $false
+        # Defender scheduled-scan remains the path-only exception.
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\Windows Defender\Windows Defender Scheduled Scan' `
+            -Run '' | Should -Be $true
+    }
+
+    It 'Parses Exec actions from task XML for registration-event resolution' {
+        $xml = @'
+<?xml version="1.0" encoding="UTF-16"?>
+<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Actions Context="Author">
+    <Exec>
+      <Command>%SystemRoot%\System32\Tpmvscmgrsvc.exe</Command>
+      <Arguments>-maintenance</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+'@
+        $run = Get-ScheduledTaskRunFromXml -XmlText $xml
+        $run | Should -Match 'Tpmvscmgrsvc\.exe'
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\TPM\Tpm-Maintenance' -Run $run |
+            Should -Be $true
+        $evil = @'
+<?xml version="1.0" encoding="UTF-16"?>
+<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Windows\Temp\evil.exe</Command>
+    </Exec>
+  </Actions>
+</Task>
+'@
+        $evilRun = Get-ScheduledTaskRunFromXml -XmlText $evil
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\TPM\Tpm-Maintenance' -Run $evilRun |
+            Should -Be $false
     }
 
     It 'Still flags spoofed EdgeUpdate or \Microsoft\Windows\* tasks pointing outside system paths' {
@@ -1233,9 +1273,14 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Test-IsMachineAccountName'
         $c | Should -Match 'Test-IsBenignScheduledTask'
         $c | Should -Match 'Test-IsWindowsSystemTaskRun'
+        $c | Should -Match 'Get-ScheduledTaskRunFromXml'
+        $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
         $c | Should -Match 'suite v1\.3\.7'
+        # Registration loops must resolve Run before calling the benign filter.
+        $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
+        $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
     }
 }
 

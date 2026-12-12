@@ -327,11 +327,43 @@ function Test-IsMachineAccountName {
     return ($Name -match '\$$')
 }
 
+function Get-ScheduledTaskRunFromXml {
+    # Returns Exec command line(s), '(no program action)' when XML has no Exec, or '' on parse failure.
+    param([string]$XmlText)
+    if (-not $XmlText) { return '' }
+    try {
+        [xml]$tx = $XmlText
+        $execs = @($tx.Task.Actions.Exec | Where-Object { $_ } | ForEach-Object {
+            ("$($_.Command) $($_.Arguments)").Trim()
+        })
+        if ($execs.Count) { return ($execs -join ' ; ') }
+        return '(no program action)'
+    } catch {
+        return ''
+    }
+}
+
+function Get-ScheduledTaskRunFromName {
+    # Resolve the current on-disk action for a task path like \Microsoft\Windows\TPM\Tpm-Maintenance.
+    # Returns '' when the task file is missing or unreadable (caller must keep that reviewable).
+    param([string]$TaskName)
+    if (-not $TaskName) { return '' }
+    $rel = ([string]$TaskName).TrimStart('\') -replace '/', '\'
+    $path = Join-Path (Join-Path $env:windir 'System32\Tasks') $rel
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        return (Get-ScheduledTaskRunFromXml -XmlText (Get-Content -LiteralPath $path -Raw -ErrorAction Stop))
+    } catch {
+        return ''
+    }
+}
+
 function Test-IsWindowsSystemTaskRun {
     # True when a scheduled-task action still points at Windows / Defender / Microsoft system paths.
     # Used to keep Windows Update re-registered \Microsoft\Windows\* tasks from becoming REVIEW.
+    # Empty/unknown -Run stays false so registration-only events remain reviewable until resolved.
     param([string]$Run)
-    if (-not $Run) { return $true }
+    if (-not $Run) { return $false }
     if ($Run -eq '(no program action)') { return $true }
     $expanded = [Environment]::ExpandEnvironmentVariables([string]$Run)
     if ($expanded -match '(?i)(%SystemRoot%|%windir%|[A-Za-z]:\\Windows)\\(System32|SysWOW64|SysNative|WinSxS)\\') {
@@ -385,9 +417,9 @@ function Test-IsBenignScheduledTask {
 
     # Built-in tasks under \Microsoft\Windows\* are often deleted+recreated by Windows Update
     # servicing (file CreationTime becomes "new" while XML RegistrationDate stays 2010-2015).
-    # Treat them as benign only when the action still targets a Windows/Microsoft system path.
-    # Empty -Run covers Security 4698 / TaskScheduler 106 re-registration noise for this tree;
-    # a spoofed task whose Exec points outside system paths still returns $false.
+    # Treat them as benign only when the action is known and still targets a Windows/Microsoft
+    # system path. Empty/unresolved -Run stays reviewable (registration event may be the only
+    # remaining evidence of a spoofed task that was deleted before the file scan).
     if ($name -match '(?i)^\\?Microsoft\\Windows\\') {
         return (Test-IsWindowsSystemTaskRun -Run $run)
     }
@@ -674,7 +706,15 @@ Invoke-Check 'Scheduled tasks and services created since the cutoff' {
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
         if ($reported.ContainsKey($d.TaskName)) { continue }
-        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run '') {
+        # Resolve action from event TaskContent and/or on-disk task before treating as benign.
+        $run = ''
+        if ($d.ContainsKey('TaskContent') -and $d.TaskContent) {
+            $run = Get-ScheduledTaskRunFromXml -XmlText $d.TaskContent
+        }
+        if (-not $run) {
+            $run = Get-ScheduledTaskRunFromName -TaskName $d.TaskName
+        }
+        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run $run) {
             $c.Info.Add("$($e.TimeCreated): known-good task $($d.TaskName) registered (ignored).")
             $reported[$d.TaskName] = 1
             continue
@@ -686,7 +726,8 @@ Invoke-Check 'Scheduled tasks and services created since the cutoff' {
     foreach ($e in $r.Events) {
         $d = Get-EvData $e
         if ($reported.ContainsKey($d.TaskName)) { continue }
-        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run '') {
+        $run = Get-ScheduledTaskRunFromName -TaskName $d.TaskName
+        if (Test-IsBenignScheduledTask -TaskName $d.TaskName -Run $run) {
             $c.Info.Add("$($e.TimeCreated): known-good task $($d.TaskName) registered (ignored).")
             $reported[$d.TaskName] = 1
             continue
