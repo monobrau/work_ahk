@@ -742,11 +742,11 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "AspKeys" in repair.flags
     assert "InterimMitigate" in repair.flags
     assert "ConvertExplicitKeys" in repair.flags
-    assert repair.ua_ver == "1.3.6"
+    assert repair.ua_ver == "1.3.7"
     short_prefix = (
         "[Net.ServicePointManager]::SecurityProtocol="
         "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
-        "& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('"
+        "$d=Join-Path $env:ProgramData 'NemesIIS-Repair'; "
     )
     plain_cmd = build_snippet(repair, scan=False).splitlines()[3]
     assert plain_cmd.startswith(short_prefix)
@@ -754,18 +754,25 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
         "https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1"
         in plain_cmd
     )
+    assert "DownloadFile(" in plain_cmd
+    assert "SysNative\\WindowsPowerShell\\v1.0\\powershell.exe" in plain_cmd
+    assert "-File $f" in plain_cmd
+    assert "scriptblock]::Create" not in plain_cmd
+    assert "DownloadString(" not in plain_cmd
     assert "$wc.Encoding" not in plain_cmd
     assert "User-Agent" not in plain_cmd
     assert "ProgressPreference" not in plain_cmd
     check = tools["NemesIIS compromise check"]
     assert check.category == "Untested"
-    assert check.ua_ver == "1.3.6"
+    assert check.ua_ver == "1.3.7"
     check_cmd = build_snippet(check, scan=True).splitlines()[3]
     assert check_cmd.startswith(short_prefix)
     assert (
         "https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1"
         in check_cmd
     )
+    assert "DownloadFile(" in check_cmd
+    assert "scriptblock]::Create" not in check_cmd
     assert "$wc.Encoding" not in check_cmd
     assert check_cmd.rstrip().endswith("-Exit")
     assert "-SaveEvidence" not in plain_cmd

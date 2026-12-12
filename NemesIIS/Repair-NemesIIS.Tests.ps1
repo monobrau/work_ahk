@@ -44,7 +44,7 @@ BeforeAll {
     # Extract Check-NemesIIS helpers used to suppress benign Windows/AD noise
     $script:CheckPath = Join-Path $PSScriptRoot 'Check-NemesIIS.ps1'
     $checkContent = Get-Content -LiteralPath $script:CheckPath -Raw
-    foreach ($fnName in 'Test-IsMachineAccountName', 'Test-IsBenignScheduledTask', 'Test-IsBenignHiddenProgramDataPath') {
+    foreach ($fnName in 'Test-IsMachineAccountName', 'Test-IsWindowsSystemTaskRun', 'Test-IsBenignScheduledTask', 'Test-IsBenignHiddenProgramDataPath', 'Get-ProcessCreationAuditingState') {
         $block = [regex]::Match($checkContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
         if (-not $block) { throw "Failed to extract Check helper $fnName" }
         . ([scriptblock]::Create($block))
@@ -937,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.6'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.7'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1188,11 +1188,37 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
             -Run '' | Should -Be $true
     }
 
-    It 'Still flags spoofed EdgeUpdate task pointing outside Microsoft EdgeUpdate' {
+    It 'Treats WU-serviced built-in \Microsoft\Windows\* system tasks as benign' {
+        # Live VM 156 false positives: TPM / PI / PCRPF / BrokerInfrastructure recreated by servicing.
+        $cases = @(
+            @{ Name = '\Microsoft\Windows\TPM\Tpm-HASCertRetr'; Run = '%SystemRoot%\System32\Tpmvscmgrsvc.exe' },
+            @{ Name = '\Microsoft\Windows\TPM\Tpm-Maintenance'; Run = 'C:\Windows\System32\Tpmvscmgrsvc.exe' },
+            @{ Name = '\Microsoft\Windows\PI\Secure-Boot-Update'; Run = '%SystemRoot%\System32\SecureBootEncodeUEFI.exe' },
+            @{ Name = '\Microsoft\Windows\PI\SecureBootEncodeUEFI'; Run = 'C:\Windows\System32\SecureBootEncodeUEFI.exe' },
+            @{ Name = '\Microsoft\Windows\PI\Sqm-Tasks'; Run = '%SystemRoot%\System32\rundll32.exe' },
+            @{ Name = '\Microsoft\Windows\PCRPF\PCR Prediction Framework Firmware Update Task'; Run = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe' },
+            @{ Name = '\Microsoft\Windows\BrokerInfrastructure\BgTaskRegistrationMaintenanceTask'; Run = '%SystemRoot%\System32\rundll32.exe BthTelemetry.dll' }
+        )
+        foreach ($case in $cases) {
+            Test-IsBenignScheduledTask -TaskName $case.Name -Run $case.Run |
+                Should -Be $true -Because $case.Name
+        }
+        # 4698 / TaskScheduler 106 re-registration noise under \Microsoft\Windows\ (empty Run)
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\TPM\Tpm-Maintenance' -Run '' |
+            Should -Be $true
+        Test-IsWindowsSystemTaskRun -Run '(no program action)' | Should -Be $true
+    }
+
+    It 'Still flags spoofed EdgeUpdate or \Microsoft\Windows\* tasks pointing outside system paths' {
         Test-IsBenignScheduledTask -TaskName '\MicrosoftEdgeUpdateTaskMachineCore{EVIL}' `
             -Run 'C:\Windows\Temp\evil.exe' | Should -Be $false
         Test-IsBenignScheduledTask -TaskName '\MicrosoftEdgeUpdateTaskMachineUA{EVIL}' `
             -Run 'C:\ProgramData\netsvc\update.exe /ua' | Should -Be $false
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\TPM\Tpm-Maintenance' `
+            -Run 'C:\Windows\Temp\evil.exe' | Should -Be $false
+        Test-IsBenignScheduledTask -TaskName '\Microsoft\Windows\Evil\Dropper' `
+            -Run 'C:\Users\Public\payload.ps1' | Should -Be $false
+        Test-IsWindowsSystemTaskRun -Run 'C:\ProgramData\netsvc\update.exe' | Should -Be $false
     }
 
     It 'Excludes Group Policy History from hidden ProgramData FOUND paths' {
@@ -1206,8 +1232,51 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c = Get-Content -LiteralPath $script:CheckPath -Raw
         $c | Should -Match 'Test-IsMachineAccountName'
         $c | Should -Match 'Test-IsBenignScheduledTask'
+        $c | Should -Match 'Test-IsWindowsSystemTaskRun'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
-        $c | Should -Match 'suite v1\.3\.6'
+        $c | Should -Match 'Get-ProcessCreationAuditingState'
+        $c | Should -Match 'suite v1\.3\.7'
+    }
+}
+
+Describe 'Check-NemesIIS v1.3.7 live-test fixes (VM 156)' {
+    BeforeAll {
+        $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:ScCommands = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
+    }
+
+    It 'Stages 32-bit relaunch wrappers under ProgramData NemesIIS-Repair Staging, not TEMP' {
+        $script:CheckContent | Should -Match "Join-Path \`$env:ProgramData 'NemesIIS-Repair\\Staging'"
+        $script:CheckContent | Should -Match 'Check-NemesIIS-run-\$id\.ps1'
+        $script:CheckContent | Should -Not -Match "Join-Path \`$env:TEMP `"Check-NemesIIS-run-"
+        $script:RepairContent | Should -Match "Join-Path \`$env:ProgramData 'NemesIIS-Repair\\Staging'"
+        $script:RepairContent | Should -Not -Match "Join-Path \`$env:TEMP `"Repair-NemesIIS-run-"
+    }
+
+    It 'Excludes own relaunch wrapper from Windows\\Temp executable findings' {
+        $script:CheckContent | Should -Match 'NEMESIIS_CHECK_RELAUNCH_WRAPPER'
+        $script:CheckContent | Should -Match 'Check-NemesIIS\(-run\)\?\-\[0-9a-f\]\{32\}'
+    }
+
+    It 'Treats existing-account password resets as Info, not REVIEW Findings' {
+        $script:CheckContent | Should -Match 'existing-account password change; not flagged as REVIEW'
+        $script:CheckContent | Should -Not -Match "a new account, or a password reset\."
+    }
+
+    It 'Checks Process Creation auditing via auditpol GUID, not only 4688 presence' {
+        $script:CheckContent | Should -Match '0CCE922B-69AE-11D9-BED3-505054503030'
+        $script:CheckContent | Should -Match 'Get-ProcessCreationAuditingState'
+        $script:CheckContent | Should -Match 'Process Creation auditing is currently disabled'
+        $script:CheckContent | Should -Match 'Process Creation auditing is currently enabled'
+    }
+
+    It 'ScreenConnect bootstrap uses DownloadFile + 64-bit -File (no scriptblock DownloadString)' {
+        $script:ScCommands | Should -Match 'DownloadFile\('
+        $script:ScCommands | Should -Match 'SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe'
+        $script:ScCommands | Should -Match '-File \$f'
+        $script:ScCommands | Should -Not -Match 'scriptblock\]::Create'
+        $script:ScCommands | Should -Not -Match 'DownloadString\('
     }
 }
 
@@ -1590,7 +1659,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.6'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.7'''
     }
 }
 
@@ -1609,7 +1678,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.6'
+        $script:ScriptVersion = '1.3.7'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -1767,14 +1836,14 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
 
 }
 
-Describe 'Suite v1.3.6 Server 2019 live-test fixes' {
+Describe 'Suite v1.3.7 Server 2019 live-test fixes' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.6'
+        $script:ScriptVersion = '1.3.7'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -1930,12 +1999,12 @@ Describe 'Suite v1.3.6 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.6 across Repair, Check, DotNetUpdate, ScreenConnect bootstrap' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.6'"
-        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.6'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.6'
+    It 'Suite version is 1.3.7 across Repair, Check, DotNetUpdate, ScreenConnect bootstrap' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.7'"
+        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.7'"
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.7'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.6'
+        $sc | Should -Match '1\.3\.7'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }

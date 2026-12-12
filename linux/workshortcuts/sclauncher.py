@@ -1229,12 +1229,21 @@ def _download_body(tool: ScTool) -> str:
     if "CacheBust" in tool.flags:
         url += f"?v={tool.ua_ver}"
     # NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
-    # (no PS5 relaunch / User-Agent / UTF-8 headers — scripts stay 7-bit ASCII).
+    # DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
+    # scriptblock::Create(DownloadString) under SysWOW64\\powershell.exe).
     if tool.path == "NemesIIS":
+        script_name = tool.script
         return (
             "[Net.ServicePointManager]::SecurityProtocol="
             "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
-            f"& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('{url}')))"
+            "$d=Join-Path $env:ProgramData 'NemesIIS-Repair'; "
+            "New-Item -ItemType Directory -Force -Path $d|Out-Null; "
+            f"$f=Join-Path $d '{script_name}'; "
+            f"(New-Object Net.WebClient).DownloadFile('{url}',$f); "
+            "$ps=Join-Path $env:windir 'SysNative\\WindowsPowerShell\\v1.0\\powershell.exe'; "
+            "if(-not(Test-Path -LiteralPath $ps))"
+            "{$ps=Join-Path $env:windir 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'}; "
+            "& $ps -NoProfile -ExecutionPolicy Bypass -File $f"
         )
     if tool.fetch == "IrmOutFile":
         temp = tool.temp_name or tool.script

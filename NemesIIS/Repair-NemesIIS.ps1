@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.6'
+$ScriptVersion = '1.3.7'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -267,6 +267,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 # 32-bit PowerShell (common under ScreenConnect) sees SysWOW64 in place of System32, so DISM,
 # wusa and the IIS configuration would be the wrong ones. Rerun the same script in 64-bit PowerShell.
+# Stage under %ProgramData%\NemesIIS-Repair\Staging (not %TEMP%/Windows\Temp).
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     $ps64 = Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Test-Path -LiteralPath $ps64)) {
@@ -275,10 +276,14 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
         return
     }
     $id = [guid]::NewGuid().ToString('N')
+    $stageDir = Join-Path $env:ProgramData 'NemesIIS-Repair\Staging'
+    if (-not (Test-Path -LiteralPath $stageDir)) {
+        New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    }
     $self = $PSCommandPath
     $tmp = @()
     if (-not $self) {
-        $self = Join-Path $env:TEMP "Repair-NemesIIS-$id.ps1"
+        $self = Join-Path $stageDir "Repair-NemesIIS-$id.ps1"
         [IO.File]::WriteAllText($self, $MyInvocation.MyCommand.ScriptBlock.ToString(), (New-Object System.Text.UTF8Encoding $true))
         $tmp += $self
     }
@@ -292,12 +297,15 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     }
     $cmd += ' -Exit; exit $LASTEXITCODE'
     # -File, not -EncodedCommand: an encoded command writes Write-Host output a second time as CLIXML on stderr.
-    $wrapper = Join-Path $env:TEMP "Repair-NemesIIS-run-$id.ps1"
+    $wrapper = Join-Path $stageDir "Repair-NemesIIS-run-$id.ps1"
     [IO.File]::WriteAllText($wrapper, $cmd, (New-Object System.Text.UTF8Encoding $true))
     $tmp += $wrapper
-    & $ps64 -NoProfile -ExecutionPolicy Bypass -File $wrapper
-    $code = $LASTEXITCODE
-    foreach ($f in $tmp) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    try {
+        & $ps64 -NoProfile -ExecutionPolicy Bypass -File $wrapper
+        $code = $LASTEXITCODE
+    } finally {
+        foreach ($f in $tmp) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    }
     Complete-NemesIISRepair $code
     return
 }

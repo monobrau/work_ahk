@@ -1100,7 +1100,7 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Path", "NemesIIS",
         "Script", "Check-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-bootstrap",
-        "UaVer", "1.3.6",
+        "UaVer", "1.3.7",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 1800000,
         "Flags", "ScanOnly NoExit AlwaysNote",
@@ -1116,12 +1116,12 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.3.6",
+        "UaVer", "1.3.7",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
         "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
         "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair v1.3.6 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+        "ClipboardNote", "NOTE: NemesIIS repair v1.3.7 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
     ),
     Map(
         "Category", "Antivirus",
@@ -3253,9 +3253,10 @@ BuildSnippet(tool, isScan, isCommands) {
             else
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" script
             ; NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
-            ; (no PS5 relaunch / User-Agent / UTF-8 headers — scripts stay 7-bit ASCII).
+            ; DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
+            ; scriptblock::Create(DownloadString) under SysWOW64\powershell.exe).
             if (path = "NemesIIS") {
-                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('" url "')))" switches
+                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'NemesIIS-Repair'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d '" script "'; (New-Object Net.WebClient).DownloadFile('" url "',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f" switches
             } else {
                 uaPrefix := ToolGet(tool, "UaPrefix", "")
                 if (uaPrefix = "")
