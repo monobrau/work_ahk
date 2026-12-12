@@ -6,8 +6,8 @@
 #!ps
 #timeout=1800000
 #maxlength=200000
-# Pin to a commit SHA for immutability: replace 'main' with full SHA (e.g. 'a1b2c3d4e5f6...')
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1'))) -Exit
 
 # NemesIIS repair v1.3.6: installs the CVE-2026-105519 out-of-band Windows update and the
 # CVE-2026-142748 .NET Framework update on any Windows PC or server. Verifies System.Web.dll
@@ -28,54 +28,54 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-# Pin to a commit SHA for immutability: replace 'main' with full SHA (e.g. 'a1b2c3d4e5f6...')
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/, and append -GitHubRef <commit-sha>.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -CheckOnly -Exit
 
 # Repair: ASP.NET key audit only (skips Windows Update / .NET patching)
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -AuditAspKeysOnly -Exit -GitHubRef $ref
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -AuditAspKeysOnly -Exit
 
 # Repair: patch, no restart
 #!ps
 #timeout=7200000
 #maxlength=200000
-# Pin to a commit SHA for immutability: replace 'main' with full SHA (e.g. 'a1b2c3d4e5f6...')
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit -GitHubRef $ref
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/, and append -GitHubRef <commit-sha>.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -Exit
 
 # Repair: patch + rotate ASP.NET keys after both patches are confirmed (no restart)
 #!ps
 #timeout=7200000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -RotateAspKeys -Exit -GitHubRef $ref
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -RotateAspKeys -Exit
 
 # Repair: rotate ASP.NET keys only (skips patching; recycles IIS app pools)
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -RotateAspKeysOnly -Exit -GitHubRef $ref
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -RotateAspKeysOnly -Exit
 
 # Repair: patch, restart only public-facing IIS machines
 #!ps
 #timeout=7200000
 #maxlength=200000
-# Pin to a commit SHA for immutability: replace 'main' with full SHA (e.g. 'a1b2c3d4e5f6...')
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Reboot -Exit -GitHubRef $ref
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/, and append -GitHubRef <commit-sha>.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -Reboot -Exit
 
 # Repair: interim iis2bleed mitigate only (disable HTTP/2+3; prefer cumulative update when possible)
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -InterimMitigate -Exit -GitHubRef $ref
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -InterimMitigate -Exit
 
 # Repair: convert explicit web.config machineKey to AutoGen (single-server IIS only)
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -ConvertExplicitKeysToAutoGen -Exit -GitHubRef $ref
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -ConvertExplicitKeysToAutoGen -Exit
 
 # Optional one-liners (append to any repair body above):
-#   ... -Exit -GitHubRef $ref -InterimMitigate
-#   ... -Exit -GitHubRef $ref -ConvertExplicitKeysToAutoGen
-#   ... -Exit -GitHubRef $ref -SaveEvidence -InterimMitigate
+#   ... -Exit -InterimMitigate
+#   ... -Exit -ConvertExplicitKeysToAutoGen
+#   ... -Exit -SaveEvidence -InterimMitigate
