@@ -144,12 +144,12 @@ def test_autogen_paths_use_tolist_toarray():
     assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
 
 
-def test_suite_version_is_1_3_5():
+def test_suite_version_is_1_3_6():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.3.5'" in repair
-    assert "suite v1.3.5" in check
-    assert "$ScriptVersion = '1.3.5'" in DOTNET_UPDATE.read_text(encoding="ascii")
+    assert "$ScriptVersion = '1.3.6'" in repair
+    assert "suite v1.3.6" in check
+    assert "$ScriptVersion = '1.3.6'" in DOTNET_UPDATE.read_text(encoding="ascii")
 
 
 def test_server_2019_ssu_prerequisite_present():
@@ -175,7 +175,11 @@ def test_pending_reboot_marker_and_dotnet_pending_restart():
     assert "pending-reboot.json" in repair
     assert "Set-NrPendingRebootMarker" in repair or "Write-NrPendingRebootMarker" in repair
     assert "Test-NrPendingRebootMarker" in repair or "Get-NrPendingRebootMarker" in repair
+    assert "Clear-NrStalePendingRebootMarker" in repair
     assert "PriorScriptPendingReboot" in repair
+    assert "Test-NrTiWorkerIdleWaitingForReboot" in repair
+    assert "Resolve-NrSystemWebReviewForSummary" in repair
+    assert "idle-waiting for reboot" in repair
     # Pre-reboot DLL below floor must be PendingRestart (3), not NEEDS_REVIEW (2)
     assert re.search(
         r"PENDING.?REBOOT|PendingRestart|ResultCode=3",

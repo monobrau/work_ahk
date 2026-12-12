@@ -8,8 +8,15 @@ BeforeAll {
     $publicAddressBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrPublicAddress\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($publicAddressBlock))
     
-    $windowsUpdateBusyBlock = [regex]::Match($scriptContent, '(?ms)(function Test-NrWindowsUpdateBusy\s*\{.*?^})').Groups[1].Value
-    . ([scriptblock]::Create($windowsUpdateBusyBlock))
+    foreach ($fnName in @(
+            'Test-NrRestartPending',
+            'Test-NrTiWorkerIdleWaitingForReboot',
+            'Test-NrWindowsUpdateBusy',
+            'Resolve-NrSystemWebReviewForSummary'
+        )) {
+        $block = [regex]::Match($scriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+        if ($block) { . ([scriptblock]::Create($block)) }
+    }
     
     $sharePointBlock = [regex]::Match($scriptContent, '(?ms)(function Get-NrSharePointExclusionReasons\s*\{.*?^})').Groups[1].Value
     . ([scriptblock]::Create($sharePointBlock))
@@ -106,15 +113,24 @@ Describe 'IPv6 ISP LAN Prefix Exclusion' {
 Describe 'Windows Update Busy Detection' {
     BeforeAll {
         Mock Start-Sleep { }
+        # Stubs so Pester Mock can bind (commands must exist before Mock).
+        if (-not (Get-Command Test-NrRestartPending -ErrorAction SilentlyContinue)) {
+            function Test-NrRestartPending { $false }
+        }
+        if (-not (Get-Command Test-NrTiWorkerIdleWaitingForReboot -ErrorAction SilentlyContinue)) {
+            function Test-NrTiWorkerIdleWaitingForReboot { param([int]$SampleMilliseconds = 0, [double]$MaxCpuDeltaSeconds = 0.25) $false }
+        }
     }
     
     It 'Detects when no update processes are running' {
         Mock Get-Process { $null }
+        Mock Test-NrRestartPending { $false }
         Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $false
     }
     
     It 'Detects when wusa is running and waits' {
         $script:callCount = 0
+        Mock Test-NrRestartPending { $false }
         Mock Get-Process {
             $script:callCount++
             if ($Name -eq 'wusa' -and $script:callCount -le 2) {
@@ -127,9 +143,54 @@ Describe 'Windows Update Busy Detection' {
     }
     
     It 'Returns true if still busy after max wait' {
+        Mock Test-NrRestartPending { $false }
         Mock Get-Process {
             if ($Name -eq 'wusa') {
                 return [PSCustomObject]@{ Name = 'wusa'; Id = 1234 }
+            }
+            return $null
+        }
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $true
+    }
+
+    It 'Treats active msiexec/dism/pkgmgr as busy even when reboot is pending' {
+        Mock Test-NrRestartPending { $true }
+        Mock Get-Process {
+            if ($Name -eq 'msiexec') {
+                return [PSCustomObject]@{ Name = 'msiexec'; Id = 55 }
+            }
+            return $null
+        }
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $true
+    }
+
+    It 'Does not block when idle TiWorker waits for pending reboot' {
+        Mock Test-NrRestartPending { $true }
+        Mock Test-NrTiWorkerIdleWaitingForReboot { $true }
+        Mock Get-Process {
+            if ($Name -eq 'TiWorker') {
+                return [PSCustomObject]@{
+                    Name = 'TiWorker'
+                    Id = 99
+                    TotalProcessorTime = [TimeSpan]::FromSeconds(1312.6)
+                }
+            }
+            return $null
+        }
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $false
+        ($script:NrLogLines -join "`n") | Should -Match 'idle.*reboot|waiting for reboot|idle-waiting'
+    }
+
+    It 'Still blocks when TiWorker is actively burning CPU' {
+        Mock Test-NrRestartPending { $true }
+        Mock Test-NrTiWorkerIdleWaitingForReboot { $false }
+        Mock Get-Process {
+            if ($Name -eq 'TiWorker') {
+                return [PSCustomObject]@{
+                    Name = 'TiWorker'
+                    Id = 99
+                    TotalProcessorTime = [TimeSpan]::FromSeconds(2000)
+                }
             }
             return $null
         }
@@ -876,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.5'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.6'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1146,7 +1207,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Test-IsMachineAccountName'
         $c | Should -Match 'Test-IsBenignScheduledTask'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
-        $c | Should -Match 'suite v1\.3\.5'
+        $c | Should -Match 'suite v1\.3\.6'
     }
 }
 
@@ -1529,7 +1590,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.5'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.6'''
     }
 }
 
@@ -1548,13 +1609,13 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.5'
+        $script:ScriptVersion = '1.3.6'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
                 'Get-NrIis2BleedSummary', 'Get-NrRebootDecision',
-                'Set-NrPendingRebootMarker', 'Test-NrPendingRebootMarker', 'Clear-NrPendingRebootMarker',
-                'Get-NrLastBootTime'
+                'Set-NrPendingRebootMarker', 'Clear-NrPendingRebootMarker', 'Clear-NrStalePendingRebootMarker',
+                'Test-NrPendingRebootMarker', 'Get-NrLastBootTime'
             )) {
             $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
             if (-not $block) { throw "Failed to extract $fnName" }
@@ -1704,13 +1765,178 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $line | Should -Not -Match 'NOT confirmed patched'
     }
 
-    It 'Suite version is 1.3.5 across Repair, Check, DotNetUpdate, ScreenConnect bootstrap' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.5'"
-        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.5'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.5'
+}
+
+Describe 'Suite v1.3.6 Server 2019 live-test fixes' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
+        $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
+        New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
+        $script:ScriptVersion = '1.3.6'
+
+        foreach ($fnName in @(
+                'Test-NrRestartPending',
+                'Test-NrTiWorkerIdleWaitingForReboot',
+                'Test-NrWindowsUpdateBusy',
+                'Resolve-NrSystemWebReviewForSummary',
+                'Get-NrRepairExitCode',
+                'Set-NrPendingRebootMarker',
+                'Clear-NrPendingRebootMarker',
+                'Clear-NrStalePendingRebootMarker',
+                'Test-NrPendingRebootMarker',
+                'Get-NrLastBootTime'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+
+        function Test-NrExcludedRole { $false }
+        Mock Test-NrExcludedRole { $false }
+        Mock Start-Sleep { }
+    }
+
+    It 'Idle TiWorker with reboot pending does not count as busy' {
+        Mock Test-NrRestartPending { $true }
+        $script:tiSample = 0
+        Mock Get-Process {
+            param($Name, $ErrorAction)
+            if ($Name -in @('wusa', 'dism', 'msiexec', 'pkgmgr')) { return $null }
+            if ($Name -eq 'TiWorker') {
+                $script:tiSample++
+                # Flat CPU across samples (idle waiting for reboot).
+                return [PSCustomObject]@{
+                    Name = 'TiWorker'
+                    Id = 4242
+                    TotalProcessorTime = [TimeSpan]::FromSeconds(1312.6)
+                }
+            }
+            return $null
+        }
+        Test-NrTiWorkerIdleWaitingForReboot -SampleMilliseconds 50 -MaxCpuDeltaSeconds 0.25 | Should -Be $true
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $false
+        ($script:NrLogLines -join "`n") | Should -Match 'idle|waiting for reboot'
+    }
+
+    It 'Active TiWorker CPU delta still counts as busy' {
+        Mock Test-NrRestartPending { $true }
+        $script:tiSample = 0
+        Mock Get-Process {
+            param($Name, $ErrorAction)
+            if ($Name -in @('wusa', 'dism', 'msiexec', 'pkgmgr')) { return $null }
+            if ($Name -eq 'TiWorker') {
+                $script:tiSample++
+                # Keep rising across every sample so nested idle checks still see active CPU.
+                $cpu = 100.0 + (5.0 * $script:tiSample)
+                return [PSCustomObject]@{
+                    Name = 'TiWorker'
+                    Id = 4242
+                    TotalProcessorTime = [TimeSpan]::FromSeconds($cpu)
+                }
+            }
+            return $null
+        }
+        Test-NrTiWorkerIdleWaitingForReboot -SampleMilliseconds 50 -MaxCpuDeltaSeconds 0.25 | Should -Be $false
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $true
+    }
+
+    It 'Active wusa/dism blocks reboot even when TiWorker is idle and reboot pending' {
+        Mock Test-NrRestartPending { $true }
+        Mock Get-Process {
+            param($Name, $ErrorAction)
+            if ($Name -eq 'wusa') {
+                return [PSCustomObject]@{ Name = 'wusa'; Id = 7 }
+            }
+            if ($Name -eq 'TiWorker') {
+                return [PSCustomObject]@{
+                    Name = 'TiWorker'
+                    Id = 4242
+                    TotalProcessorTime = [TimeSpan]::FromSeconds(1312.6)
+                }
+            }
+            return $null
+        }
+        Test-NrTiWorkerIdleWaitingForReboot -SampleMilliseconds 50 -MaxCpuDeltaSeconds 0.25 | Should -Be $false
+        Test-NrWindowsUpdateBusy -WaitMinutes 0 | Should -Be $true
+    }
+
+    It 'Pre-reboot PendingRestart summary is not NEEDS_REVIEW when DotnetCode=3' {
+        $r = Resolve-NrSystemWebReviewForSummary `
+            -DllNeedsReview $true `
+            -BelowFloorCount 4 `
+            -DotnetCode 3 `
+            -RestartNeeded $true `
+            -RebootPending $true
+        $r.DotnetNeedsReview | Should -Be $false
+        $r.SystemWebSummary | Should -Match 'PendingRestart'
+        $r.ResultSystemWeb | Should -Be 'PendingRestart'
+        $r.ResultDotnet | Should -Be '3'
+
+        $exit = Get-NrRepairExitCode `
+            -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $r.DotnetNeedsReview -OobStatus 'PendingRestart' `
+            -DotnetCode 3 -RestartNeeded $true -DoReboot $false
+        $exit | Should -Be 3
+    }
+
+    It 'Genuine System.Web disagreement without reboot pending stays NEEDS_REVIEW' {
+        $r = Resolve-NrSystemWebReviewForSummary `
+            -DllNeedsReview $true `
+            -BelowFloorCount 2 `
+            -DotnetCode 0 `
+            -RestartNeeded $false `
+            -RebootPending $false
+        $r.DotnetNeedsReview | Should -Be $true
+        $r.SystemWebSummary | Should -Match 'NEEDS_REVIEW'
+        $r.ResultSystemWeb | Should -Be 'NEEDS_REVIEW'
+
+        $exit = Get-NrRepairExitCode `
+            -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $true -OobStatus 'Active' `
+            -DotnetCode 0 -RestartNeeded $false -DoReboot $false
+        $exit | Should -Be 2
+    }
+
+    It 'RESULT line tokens prefer PendingRestart over NEEDS_REVIEW when reboot pending' {
+        $script:RepairContent | Should -Match 'Resolve-NrSystemWebReviewForSummary'
+        $script:RepairContent | Should -Match 'ResultSystemWeb'
+        $script:RepairContent | Should -Match 'PendingRestart \(\{0\} copy\(ies\) below floor until reboot\)'
+    }
+
+    It 'Clears stale pending-reboot.json when marker boot is older than current boot' {
+        Mock Get-NrLastBootTime { [datetime]'2026-12-11T10:00:00Z' }
+        Set-NrPendingRebootMarker -Kbs @('5143582')
+        Test-Path -LiteralPath (Join-Path $script:WorkDir 'pending-reboot.json') | Should -Be $true
+
+        Mock Get-NrLastBootTime { [datetime]'2026-12-12T04:00:00Z' }
+        Clear-NrStalePendingRebootMarker
+        Test-Path -LiteralPath (Join-Path $script:WorkDir 'pending-reboot.json') | Should -Be $false
+    }
+
+    It 'Clear-NrStalePendingRebootMarker is safe when delete fails (CheckOnly must not fail)' {
+        Mock Get-NrLastBootTime { [datetime]'2026-12-11T10:00:00Z' }
+        Set-NrPendingRebootMarker -Kbs @('5143582')
+        Mock Get-NrLastBootTime { [datetime]'2026-12-12T04:00:00Z' }
+        Mock Remove-Item { throw 'Access denied' }
+        { Clear-NrStalePendingRebootMarker } | Should -Not -Throw
+        # Marker may remain if delete failed; function must not throw.
+    }
+
+    It 'CheckOnly path invokes stale pending-reboot cleanup' {
+        $script:RepairContent | Should -Match 'Clear-NrStalePendingRebootMarker'
+        # Cleanup runs outside the -not `$CheckOnly write/honor block so CheckOnly clears stale markers.
+        $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
+    }
+
+    It 'Suite version is 1.3.6 across Repair, Check, DotNetUpdate, ScreenConnect bootstrap' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.6'"
+        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.6'"
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.6'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.5'
-        $sc | Should -Not -Match 'bootstrap/1\.3\.4'
+        $sc | Should -Match '1\.3\.6'
+        $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
 

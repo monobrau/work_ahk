@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.5'
+$ScriptVersion = '1.3.6'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -443,70 +443,112 @@ function Test-NrRestartPending {
     (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
 }
 
+function Test-NrTiWorkerIdleWaitingForReboot {
+    # Server 2019+ can leave TiWorker resident and nearly idle after packages are staged and
+    # CBS/WU already report RebootPending. That must not block -Reboot for 20 minutes.
+    param(
+        [int]$SampleMilliseconds = 4000,
+        [double]$MaxCpuDeltaSeconds = 0.25
+    )
+    if (-not (Test-NrRestartPending)) { return $false }
+
+    foreach ($name in @('wusa', 'dism', 'msiexec', 'pkgmgr')) {
+        if (Get-Process -Name $name -ErrorAction SilentlyContinue) { return $false }
+    }
+
+    $beforeProcs = @(Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue)
+    if ($beforeProcs.Count -eq 0) { return $false }
+
+    $beforeCpu = @{}
+    foreach ($p in $beforeProcs) {
+        try { $beforeCpu[[int]$p.Id] = [double]$p.TotalProcessorTime.TotalSeconds }
+        catch { $beforeCpu[[int]$p.Id] = 0 }
+    }
+
+    if ($SampleMilliseconds -gt 0) {
+        Start-Sleep -Milliseconds $SampleMilliseconds
+    }
+
+    $afterProcs = @(Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue)
+    if ($afterProcs.Count -eq 0) { return $false }
+
+    $maxDelta = 0.0
+    foreach ($p in $afterProcs) {
+        $id = [int]$p.Id
+        if (-not $beforeCpu.ContainsKey($id)) { return $false }
+        try { $now = [double]$p.TotalProcessorTime.TotalSeconds } catch { $now = 0 }
+        $delta = $now - [double]$beforeCpu[$id]
+        if ($delta -gt $maxDelta) { $maxDelta = $delta }
+    }
+
+    return ($maxDelta -le $MaxCpuDeltaSeconds)
+}
+
 function Test-NrWindowsUpdateBusy {
-    # Wait for Windows Update/servicing to finish (fix requirement d, bug fix #2)
+    # Wait for Windows Update/servicing to finish (fix requirement d, bug fix #2).
+    # Idle TiWorker with a pending reboot is not treated as active servicing (v1.3.6).
     param([int]$WaitMinutes = 20)
-    
-    $criticalProcesses = @('wusa', 'dism')
+
+    $criticalProcesses = @('wusa', 'dism', 'msiexec', 'pkgmgr')
     $servicingProcesses = @('TiWorker')
     $maxWaitSeconds = $WaitMinutes * 60
     $pollIntervalSeconds = 30
     $waited = 0
-    
+
     # Check once first
     $critical = @()
     foreach ($proc in $criticalProcesses) {
-        $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
-        if ($running) { $critical += $proc }
+        if (Get-Process -Name $proc -ErrorAction SilentlyContinue) { $critical += $proc }
     }
-    
-    $tiworker = Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue
     $servicing = @()
-    if ($tiworker) { $servicing += 'TiWorker' }
-    
-    $busy = $critical + $servicing
+    if (Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue) { $servicing += 'TiWorker' }
+    $busy = @($critical + $servicing)
     if ($busy.Count -eq 0) {
         return $false
     }
-    
+
+    # Only TiWorker, reboot already pending, and CPU flat -> allow -Reboot to proceed.
+    if ($critical.Count -eq 0 -and $servicing.Count -gt 0 -and (Test-NrTiWorkerIdleWaitingForReboot)) {
+        Write-NrLog 'TiWorker is idle-waiting for reboot (CBS/WU RebootPending; no active wusa/dism/msiexec/pkgmgr; near-zero CPU delta). Not blocking -Reboot.' 'WARN'
+        return $false
+    }
+
     # If WaitMinutes is 0, return busy immediately
     if ($maxWaitSeconds -eq 0) {
         Write-NrLog ("Windows Update/servicing processes running: {0}. No wait configured." -f ($busy -join ', ')) 'ERROR'
         return $true
     }
-    
+
     # Wait for processes to finish
     Write-NrLog ("Windows Update/servicing processes running: {0}. Waiting up to {1} minutes..." -f ($busy -join ', '), $WaitMinutes) 'WARN'
-    
+
     while ($waited -lt $maxWaitSeconds) {
         Start-Sleep -Seconds $pollIntervalSeconds
         $waited += $pollIntervalSeconds
-        
-        # Check again
+
         $critical = @()
         foreach ($proc in $criticalProcesses) {
-            $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
-            if ($running) { $critical += $proc }
+            if (Get-Process -Name $proc -ErrorAction SilentlyContinue) { $critical += $proc }
         }
-        
-        $tiworker = Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue
         $servicing = @()
-        if ($tiworker) { $servicing += 'TiWorker' }
-        
-        $busy = $critical + $servicing
+        if (Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue) { $servicing += 'TiWorker' }
+        $busy = @($critical + $servicing)
         if ($busy.Count -eq 0) {
             Write-NrLog ("Waited {0} seconds for Windows Update/servicing to finish." -f $waited)
             return $false
         }
+        if ($critical.Count -eq 0 -and $servicing.Count -gt 0 -and (Test-NrTiWorkerIdleWaitingForReboot)) {
+            Write-NrLog ("TiWorker became idle-waiting for reboot after {0}s; proceeding with -Reboot." -f $waited) 'WARN'
+            return $false
+        }
     }
-    
+
     # Still busy after max wait
     $stillBusy = @()
     foreach ($proc in ($criticalProcesses + $servicingProcesses)) {
-        $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
-        if ($running) { $stillBusy += $proc }
+        if (Get-Process -Name $proc -ErrorAction SilentlyContinue) { $stillBusy += $proc }
     }
-    
+
     Write-NrLog ("Windows Update/servicing still running after {0} minutes: {1}" -f $WaitMinutes, ($stillBusy -join ', ')) 'ERROR'
     return $true
 }
@@ -2446,8 +2488,52 @@ function Set-NrPendingRebootMarker {
     }
 }
 
+function Clear-NrPendingRebootMarker {
+    # Never throw -- CheckOnly / post-reboot cleanup must stay non-fatal.
+    try {
+        $path = Join-Path $WorkDir 'pending-reboot.json'
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+        }
+    }
+    catch {
+        try { Write-NrLog ("Could not clear pending-reboot marker: {0}" -f $_.Exception.Message) 'WARN' } catch { }
+    }
+}
+
+function Clear-NrStalePendingRebootMarker {
+    # Drop pending-reboot.json when its recorded LastBootUpTime is older than the current OS boot.
+    # Safe for -CheckOnly; deletion failures never fail the run.
+    $path = Join-Path $WorkDir 'pending-reboot.json'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try {
+        $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            Clear-NrPendingRebootMarker
+            return
+        }
+        $j = $raw | ConvertFrom-Json
+        $boot = Get-NrLastBootTime
+        if (-not $boot -or -not $j.LastBootUpTime) {
+            Clear-NrPendingRebootMarker
+            return
+        }
+        $markerBoot = [datetime]::Parse([string]$j.LastBootUpTime, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+        $bootUtc = $boot.ToUniversalTime()
+        $markerUtc = $markerBoot.ToUniversalTime()
+        if (($bootUtc - $markerUtc).TotalSeconds -gt 2) {
+            Write-NrLog ("Clearing stale pending-reboot marker (marker boot {0:u} older than OS boot {1:u})." -f $markerUtc, $bootUtc)
+            Clear-NrPendingRebootMarker
+        }
+    }
+    catch {
+        try { Write-NrLog ("Could not evaluate pending-reboot marker for stale cleanup: {0}" -f $_.Exception.Message) 'WARN' } catch { }
+    }
+}
+
 function Test-NrPendingRebootMarker {
     # True when a prior Repair-NemesIIS run this boot staged a reboot-requiring patch.
+    Clear-NrStalePendingRebootMarker
     $path = Join-Path $WorkDir 'pending-reboot.json'
     if (-not (Test-Path -LiteralPath $path)) { return $false }
     try {
@@ -2460,19 +2546,10 @@ function Test-NrPendingRebootMarker {
         $bootUtc = $boot.ToUniversalTime()
         $markerUtc = $markerBoot.ToUniversalTime()
         if ([math]::Abs(($bootUtc - $markerUtc).TotalSeconds) -lt 2) { return $true }
-        # Stale marker from a previous boot -- clear it.
-        Clear-NrPendingRebootMarker
         return $false
     }
     catch {
         return $false
-    }
-}
-
-function Clear-NrPendingRebootMarker {
-    $path = Join-Path $WorkDir 'pending-reboot.json'
-    if (Test-Path -LiteralPath $path) {
-        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -2943,6 +3020,43 @@ function Test-NrSystemWebDllFloors {
     }
 }
 
+function Resolve-NrSystemWebReviewForSummary {
+    # Pre-reboot: DotNetUpdate ResultCode=3 / staged CU with reboot pending must not become NEEDS_REVIEW
+    # just because System.Web.dll is still the on-disk pre-reboot copy.
+    param(
+        [bool]$DllNeedsReview,
+        [int]$BelowFloorCount = 0,
+        [int]$DotnetCode = 0,
+        [bool]$RestartNeeded = $false,
+        [bool]$RebootPending = $false
+    )
+    if (-not $DllNeedsReview) {
+        return [pscustomobject]@{
+            DotnetNeedsReview = $false
+            SystemWebSummary  = $null
+            ResultSystemWeb   = 'OK'
+            ResultDotnet      = [string]$DotnetCode
+            LogPendingRestart = $false
+        }
+    }
+    if ($DotnetCode -eq 3 -or ($RestartNeeded -and $RebootPending)) {
+        return [pscustomobject]@{
+            DotnetNeedsReview = $false
+            SystemWebSummary  = ("PendingRestart ({0} copy(ies) below floor until reboot)" -f $BelowFloorCount)
+            ResultSystemWeb   = 'PendingRestart'
+            ResultDotnet      = $(if ($DotnetCode -eq 3) { '3' } else { [string]$DotnetCode })
+            LogPendingRestart = $true
+        }
+    }
+    return [pscustomobject]@{
+        DotnetNeedsReview = $true
+        SystemWebSummary  = ("NEEDS_REVIEW ({0} copy(ies) below floor)" -f $BelowFloorCount)
+        ResultSystemWeb   = 'NEEDS_REVIEW'
+        ResultDotnet      = 'NEEDS_REVIEW'
+        LogPendingRestart = $false
+    }
+}
+
 function Get-NrRepairExitCode {
     # Shared exit-code policy for repair / -CheckOnly (0 patched, 2 patches needed, 3 reboot needed, 1 error).
     param(
@@ -3350,11 +3464,27 @@ if (($dotnetCode -eq 0 -or $dotnetCode -eq 3) -and -not $CheckOnly) {
 }
 
 # Verify System.Web.dll file versions (Framework / Framework64 / GAC); NEEDS_REVIEW on disagreement
+# unless DotNetUpdate already reported PendingRestart (ResultCode=3) / reboot is pending for staged updates.
 $swCheck = Test-NrSystemWebDllFloors -Os $os
+$systemWebResultToken = 'OK'
+$swReview = Resolve-NrSystemWebReviewForSummary `
+    -DllNeedsReview ([bool]$swCheck.NeedsReview) `
+    -BelowFloorCount @($swCheck.BelowFloor).Count `
+    -DotnetCode ([int]$dotnetCode) `
+    -RestartNeeded ([bool]$restartNeeded) `
+    -RebootPending (Test-NrRestartPending)
 if ($swCheck.NeedsReview) {
-    $dotnetNeedsReview = $true
-    $systemWebSummary = ("NEEDS_REVIEW ({0} copy(ies) below floor)" -f $swCheck.BelowFloor.Count)
-    Write-NrLog 'System.Web.dll file version and KB/WU status disagree or are below floor -- NEEDS_REVIEW.' 'WARN'
+    if ($swReview.LogPendingRestart) {
+        $systemWebSummary = $swReview.SystemWebSummary
+        $systemWebResultToken = $swReview.ResultSystemWeb
+        Write-NrLog 'System.Web.dll below floor with reboot pending -- PendingRestart (not NEEDS_REVIEW).' 'WARN'
+    }
+    else {
+        $dotnetNeedsReview = $true
+        $systemWebSummary = $swReview.SystemWebSummary
+        $systemWebResultToken = $swReview.ResultSystemWeb
+        Write-NrLog 'System.Web.dll file version and KB/WU status disagree or are below floor -- NEEDS_REVIEW.' 'WARN'
+    }
 }
 elseif ($swCheck.Checked -gt 0) {
     $systemWebSummary = ("OK ({0} copy(ies) checked)" -f $swCheck.Checked)
@@ -3446,6 +3576,9 @@ if ($failed) {
         $partialFailureNote = "one install failed; restarting to activate $($installedKbs -join ', ')"
     }
 }
+
+# Always drop stale pending-reboot.json after a reboot (including -CheckOnly). Never fails the run.
+Clear-NrStalePendingRebootMarker
 
 # Record / honor lightweight pending-reboot marker so a follow-up -Reboot run this boot
 # can schedule the restart that an earlier Repair-NemesIIS run (without -Reboot) staged.
@@ -3557,7 +3690,7 @@ $oobLine = switch ($oobStatus) {
 }
 Write-Host ("{0}: {1}" -f $OobFixCve, $oobLine)
 
-# .NET update status
+# .NET update status (PendingRestart from DotNetUpdate must not flip to NEEDS_REVIEW pre-reboot)
 $dotnetLine = if ($dotnetNeedsReview) { 'NEEDS_REVIEW (KB/WU vs System.Web.dll disagree or below floor)' }
 elseif ($dotnetCode -eq 3) { 'Installed (PendingRestart)' }
 elseif ($dotnetCode -eq 0) { 'Installed' }
@@ -3596,9 +3729,10 @@ $statusText = switch ($finalCode) {
 }
 Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
 # Machine-readable summary line for ScreenConnect/RMM parsing
+$resultDotnetToken = if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { [string]$dotnetCode }
+$resultSystemWebToken = if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } elseif ($systemWebResultToken -eq 'PendingRestart') { 'PendingRestart' } else { 'OK' }
 $resultLine = ('RESULT: exit={0} oob={1} dotnet={2} systemweb={3} restart={4} keys={5} compromise={6} iis2bleed={7}' -f `
-    $finalCode, $oobStatus, $(if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { $dotnetCode }), `
-    $(if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { 'OK' }), `
+    $finalCode, $oobStatus, $resultDotnetToken, $resultSystemWebToken, `
     $(if ($doReboot) { 'SCHEDULED' } elseif ($restartNeeded) { 'NEEDED' } else { 'NO' }), `
     $aspKeysSummary, $script:NrCompromiseSummary, $(if ($iis2bleedSummary -match 'not affected|covered|PendingRestart|staged') { 'OK' } else { 'CHECK' }))
 Write-Host $resultLine
