@@ -1052,7 +1052,7 @@ def test_right_column_actions_stay_pinned_to_the_bottom():
         pytest.skip("python3-tk not installed")
     import tkinter as tk
 
-    from workshortcuts.sclauncher import build_right_column
+    from workshortcuts.sclauncher import build_right_column, canvas_meets_action_buttons
 
     root = tk.Tk()
     root.geometry("720x480+40+40")
@@ -1064,7 +1064,7 @@ def test_right_column_actions_stay_pinned_to_the_bottom():
         tk.Frame(left, width=280, height=400).pack(fill="both", expand=True)
 
         right = tk.Frame(body, width=360, height=420)
-        right.pack(side="left", fill="both", padx=(12, 0))
+        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
         right.pack_propagate(False)
 
         column = build_right_column(right)
@@ -1076,6 +1076,7 @@ def test_right_column_actions_stay_pinned_to_the_bottom():
         root.update_idletasks()
         assert _bottom_gap(right, column) <= 2, f"expected buttons on the bottom edge, gap={_bottom_gap(right, column)}"
         assert column.buttons.winfo_y() > column.summary.winfo_y()
+        assert canvas_meets_action_buttons(column)
 
         for index in range(40):
             tk.Label(column.checks, text=f"option {index}", anchor="w").pack(anchor="w", fill="x")
@@ -1085,11 +1086,13 @@ def test_right_column_actions_stay_pinned_to_the_bottom():
 
         assert _bottom_gap(right, column) <= 2, f"many options still keep buttons on the bottom, gap={_bottom_gap(right, column)}"
         assert _canvas_content_height(column) > column.canvas.winfo_height(), "options content should scroll inside the canvas"
+        assert canvas_meets_action_buttons(column), "scrolling options must still meet the action buttons"
 
         root.geometry("720x640+40+40")
         root.update()
         root.update_idletasks()
         assert _bottom_gap(right, column) <= 2, f"resize should keep buttons pinned, gap={_bottom_gap(right, column)}"
+        assert canvas_meets_action_buttons(column)
     finally:
         root.destroy()
 
@@ -1109,6 +1112,7 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         _BUTTON_CHARS,
         _build_fields,
         build_right_column,
+        canvas_meets_action_buttons,
         fit_button_label,
         lock_right_column_size,
         mode_labels,
@@ -1148,8 +1152,15 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         tk.Scrollbar(frame).pack(side="right", fill="y")
 
         right = tk.Frame(body)
-        right.pack(side="left", fill="both", padx=(12, 0))
+        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
         column = build_right_column(right)
+
+        def sync_tree_rows() -> None:
+            avail = max(int(frame.winfo_height()), 1)
+            row_h = 20
+            rows = max(8, avail // row_h)
+            if int(tree.cget("height")) != rows:
+                tree.configure(height=rows)
 
         def paint(tool=None) -> None:
             for child in column.checks.winfo_children():
@@ -1211,8 +1222,11 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
             max_height=max_h,
         )
         win.update_idletasks()
+        sync_tree_rows()
+        win.update_idletasks()
         assert chosen >= min(tallest, max_h)
         assert right.winfo_height() >= min(peer, max_h) - 2
+        assert int(tree.cget("height")) >= max(8, frame.winfo_height() // 20)
 
         for tool in [None, *tools]:
             paint(tool)
@@ -1229,6 +1243,9 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
             assert _bottom_gap(right, column) <= 2, (
                 f"{getattr(tool, 'name', '(none)')}: buttons not pinned, gap={_bottom_gap(right, column)}"
             )
+            assert canvas_meets_action_buttons(column), (
+                f"{getattr(tool, 'name', '(none)')}: dead gap above action buttons"
+            )
             if not column.scrollbar.winfo_ismapped():
                 assert content_h <= canvas_h + 1
 
@@ -1240,6 +1257,7 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         assert column.fields_box.winfo_y() <= 2
         assert column.checks.winfo_y() <= column.fields_box.winfo_y() + max(column.fields_box.winfo_height(), 1) + 2
         assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
 
         short = min(tools, key=lambda item: len(option_specs(item)))
         paint(short)
@@ -1248,16 +1266,25 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         assert column.fields_box.winfo_y() <= 2
         assert column.checks.winfo_y() <= 2 or column.fields_box.winfo_height() > 0
         assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
 
-        # Manual shrink: scroll becomes the fallback; buttons stay pinned.
+        # Manual shrink: scroll becomes the fallback; canvas still meets buttons; left fills body.
         paint(tall_tool)
+        win.geometry("900x420+40+40")
         right.configure(height=280)
         win.update_idletasks()
+        sync_tree_rows()
         column.refresh_scroll()
+        win.update()
         win.update_idletasks()
         assert _canvas_content_height(column) > column.canvas.winfo_height() + 1
         assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column), "shrunk window must not leave a dead gap above buttons"
         assert column.scrollbar.winfo_ismapped()
+        assert abs(left.winfo_height() - right.winfo_height()) <= 2
+        assert abs(left.winfo_height() - body.winfo_height()) <= 2
+        assert tree.winfo_height() >= frame.winfo_height() - 2
+        assert int(tree.cget("height")) >= max(8, frame.winfo_height() // 20)
     finally:
         win.destroy()
         root.destroy()
