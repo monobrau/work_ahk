@@ -468,6 +468,12 @@ def mode_labels(tool: ScTool) -> tuple[str | None, str | None]:
 
 
 _BUTTON_CHARS = 32
+# Left tree stays bounded so the Options column keeps usable width under pack/grid squeeze.
+_LEFT_COL_MIN = 260
+_RIGHT_COL_MIN = 380
+_TREE_COL_WIDTH = 260
+_TREE_COL_MIN = 180
+_SEARCH_ENTRY_CHARS = 28
 
 OMARCHY_NOTE = """Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the ScreenConnect snippet itself.
 
@@ -968,11 +974,66 @@ def lock_right_column_size(
 ) -> int:
     """Lock width/height so options fit on open, match the left pane, and stay on-screen."""
     height = min(max(int(content_height), int(peer_height), 1), max(int(max_height), 1))
-    right.configure(width=max(int(right.winfo_reqwidth()), int(right.winfo_width()), 360), height=height)
+    width = max(
+        int(right.winfo_reqwidth()),
+        int(right.winfo_width()),
+        int(column.buttons.winfo_reqwidth()) + 8,
+        int(column.summary.winfo_reqwidth()) + 8,
+        _RIGHT_COL_MIN,
+    )
+    right.configure(width=width, height=height)
     right.pack_propagate(False)
+    right.grid_propagate(False)
     right.update_idletasks()
+    sync_right_text_wrap(column, width)
     column.refresh_scroll()
     return height
+
+
+def sync_option_host_packing(column: RightColumn) -> None:
+    """Repack option hosts so empty frames do not keep a stale reqheight.
+
+    Tk leaves a Frame's requested size after its children are destroyed. Measuring
+    every tool at open (including tall ones) then selecting a short tool would
+    otherwise leave a large blank gap above the checkbox/controls.
+    """
+    fields_box = column.fields_box
+    checks = column.checks
+    has_fields = bool(fields_box.winfo_children())
+    has_checks = bool(checks.winfo_children())
+    fields_box.pack_forget()
+    checks.pack_forget()
+    if has_fields:
+        fields_box.pack(fill="x", anchor="nw")
+    if has_checks:
+        checks.pack(fill="x", anchor="nw")
+
+
+def sync_right_text_wrap(column: RightColumn, width: int | None = None) -> None:
+    """Wrap description / option labels to the rendered right-pane width."""
+    if width is None:
+        width = max(int(column.summary.master.winfo_width()), int(column.canvas.winfo_width()), 1)
+    wrap = max(int(width) - 12, 100)
+    try:
+        if int(column.summary.cget("wraplength") or 0) != wrap:
+            column.summary.configure(wraplength=wrap)
+    except tk.TclError:
+        pass
+    for host in (column.fields_box, column.checks):
+        for child in host.winfo_children():
+            _set_wraplength(child, wrap)
+            for grand in child.winfo_children():
+                _set_wraplength(grand, wrap)
+
+
+def _set_wraplength(widget: tk.Misc, wrap: int) -> None:
+    try:
+        if "wraplength" not in widget.keys():
+            return
+        if int(widget.cget("wraplength") or 0) != wrap:
+            widget.configure(wraplength=wrap)
+    except tk.TclError:
+        return
 
 
 def build_right_column(parent: tk.Misc) -> RightColumn:
@@ -983,7 +1044,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     options = tk.Frame(parent)
     options.pack(side="top", fill="both", expand=True)
     tk.Label(options, text="Options", anchor="w").pack(anchor="w")
-    summary = tk.Label(options, text="", wraplength=320, justify="left", anchor="nw")
+    summary = tk.Label(options, text="", wraplength=_RIGHT_COL_MIN - 12, justify="left", anchor="nw")
     summary.pack(fill="x", pady=(4, 4))
 
     host = tk.Frame(options)
@@ -997,25 +1058,47 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
 
     inner = tk.Frame(canvas)
     window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+    fields_box = tk.Frame(inner)
+    fields_box.pack(fill="x", anchor="nw")
+    checks = tk.Frame(inner)
+    checks.pack(fill="x", anchor="nw")
+
+    column = RightColumn(
+        summary=summary,
+        fields_box=fields_box,
+        checks=checks,
+        buttons=buttons,
+        canvas=canvas,
+        scrollbar=scroll,
+        host=host,
+        refresh_scroll=lambda: None,
+    )
 
     def refresh_scroll(_event: object = None) -> None:
         canvas.update_idletasks()
+        inner.update_idletasks()
+        width = max(canvas.winfo_width(), 1)
+        # Size the embedded window to content height so short tools stay top-aligned
+        # (a stale tall height would leave a vertical gap above the controls).
+        content_h = max(int(inner.winfo_reqheight()), 1)
+        canvas.itemconfigure(window_id, width=width, height=content_h)
         bbox = canvas.bbox("all")
         if bbox is not None:
             canvas.configure(scrollregion=bbox)
-        width = max(canvas.winfo_width(), 1)
-        canvas.itemconfigure(window_id, width=width)
-        content_h = int(bbox[3] - bbox[1]) if bbox is not None else 0
+            content_h = max(content_h, int(bbox[3] - bbox[1]))
         view_h = max(int(canvas.winfo_height()), 1)
         if content_h <= view_h + 1:
             if scroll.winfo_ismapped():
                 scroll.grid_remove()
         else:
             scroll.grid(row=0, column=1, sticky="ns")
+        sync_right_text_wrap(column, max(width, int(options.winfo_width()), 1))
 
+    column.refresh_scroll = lambda: refresh_scroll()
     inner.bind("<Configure>", refresh_scroll)
     canvas.bind("<Configure>", refresh_scroll)
     host.bind("<Configure>", refresh_scroll)
+    options.bind("<Configure>", lambda _event: sync_right_text_wrap(column))
 
     def _on_mousewheel(event: tk.Event) -> str | None:
         delta = getattr(event, "delta", 0)
@@ -1031,20 +1114,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         canvas.bind(sequence, _on_mousewheel)
         inner.bind(sequence, _on_mousewheel)
 
-    fields_box = tk.Frame(inner)
-    fields_box.pack(fill="x", anchor="nw")
-    checks = tk.Frame(inner)
-    checks.pack(fill="x", anchor="nw")
-    return RightColumn(
-        summary=summary,
-        fields_box=fields_box,
-        checks=checks,
-        buttons=buttons,
-        canvas=canvas,
-        scrollbar=scroll,
-        host=host,
-        refresh_scroll=lambda: refresh_scroll(),
-    )
+    return column
 
 
 _open_launcher: tk.Misc | None = None
@@ -1200,21 +1270,25 @@ def pick_tool(
 
     body = tk.Frame(win)
     body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+    # Grid: left stays bounded; right takes leftover width so Options/buttons do not clip.
+    body.grid_columnconfigure(0, weight=0, minsize=_LEFT_COL_MIN)
+    body.grid_columnconfigure(1, weight=1, minsize=_RIGHT_COL_MIN)
+    body.grid_rowconfigure(0, weight=1)
     left = tk.Frame(body)
-    left.pack(side="left", fill="both", expand=True)
+    left.grid(row=0, column=0, sticky="nsew")
     right = tk.Frame(body)
-    right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+    right.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
 
     tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
     query = tk.StringVar()
-    tk.Entry(left, textvariable=query, width=42).pack(fill="x", pady=(4, 0))
+    tk.Entry(left, textvariable=query, width=_SEARCH_ENTRY_CHARS).pack(fill="x", pady=(4, 0))
 
     frame = tk.Frame(left)
     frame.pack(fill="both", expand=True, pady=(6, 0))
     scroll = tk.Scrollbar(frame)
     scroll.pack(side="right", fill="y")
     tree = ttk.Treeview(frame, height=18, show="tree", selectmode="browse", yscrollcommand=scroll.set)
-    tree.column("#0", width=320, minwidth=220)
+    tree.column("#0", width=_TREE_COL_WIDTH, minwidth=_TREE_COL_MIN, stretch=True)
     tree.pack(side="left", fill="both", expand=True)
     scroll.config(command=tree.yview)
 
@@ -1291,6 +1365,8 @@ def pick_tool(
         if tool is None:
             show_button(btn_cancel, "Cancel")
             show_button(btn_reload, "Reload")
+            sync_option_host_packing(column)
+            sync_right_text_wrap(column)
             column.refresh_scroll()
             return
         scan_label, apply_label = mode_labels(tool)
@@ -1322,6 +1398,8 @@ def pick_tool(
                 variable=var,
                 command=toggle,
             ).pack(anchor="w", fill="x")
+        sync_option_host_packing(column)
+        sync_right_text_wrap(column)
         column.refresh_scroll()
         apply_color_scheme(win, scheme)
 
@@ -1439,9 +1517,11 @@ def pick_tool(
     def sync_column_fill(_event: object = None) -> None:
         # Keep the locked right pane matched to the body so left/right share a bottom
         # edge after window resize, and the options canvas always meets the buttons.
+        # Horizontal split is owned by body grid (left weight 0, right weight 1).
         body_h = max(int(body.winfo_height()), 1)
         if body_h > 1 and int(right.winfo_height()) != body_h:
             right.configure(height=body_h)
+        sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
         sync_tree_rows()
         column.refresh_scroll()
 
@@ -1455,6 +1535,7 @@ def pick_tool(
     frame.bind("<Configure>", sync_tree_rows)
     tree.focus_set()
     lock_right_column()
+    win.minsize(_LEFT_COL_MIN + _RIGHT_COL_MIN + 48, 360)
     _place_on_active_monitor(win, display, xauthority)
     apply_color_scheme(win, scheme)
     win.update_idletasks()

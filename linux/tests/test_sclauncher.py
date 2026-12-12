@@ -1097,6 +1097,145 @@ def test_right_column_actions_stay_pinned_to_the_bottom():
         root.destroy()
 
 
+def _launcher_shell(win):
+    """Build the two-column launcher chrome used by layout regression tests."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import (
+        _BUTTON_CHARS,
+        _LEFT_COL_MIN,
+        _RIGHT_COL_MIN,
+        _SEARCH_ENTRY_CHARS,
+        _TREE_COL_MIN,
+        _TREE_COL_WIDTH,
+        _build_fields,
+        build_right_column,
+        fit_button_label,
+        mode_labels,
+        option_specs,
+        sync_option_host_packing,
+        sync_right_text_wrap,
+    )
+
+    tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(
+        anchor="w", padx=10, pady=(10, 4)
+    )
+    body = tk.Frame(win)
+    body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+    body.grid_columnconfigure(0, weight=0, minsize=_LEFT_COL_MIN)
+    body.grid_columnconfigure(1, weight=1, minsize=_RIGHT_COL_MIN)
+    body.grid_rowconfigure(0, weight=1)
+    left = tk.Frame(body)
+    left.grid(row=0, column=0, sticky="nsew")
+    right = tk.Frame(body)
+    right.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+    tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
+    tk.Entry(left, width=_SEARCH_ENTRY_CHARS).pack(fill="x", pady=(4, 0))
+    frame = tk.Frame(left)
+    frame.pack(fill="both", expand=True, pady=(6, 0))
+    tree = ttk.Treeview(frame, height=18, show="tree", selectmode="browse")
+    tree.column("#0", width=_TREE_COL_WIDTH, minwidth=_TREE_COL_MIN, stretch=True)
+    tree.pack(side="left", fill="both", expand=True)
+    tk.Scrollbar(frame).pack(side="right", fill="y")
+    column = build_right_column(right)
+
+    def sync_tree_rows() -> None:
+        avail = max(int(frame.winfo_height()), 1)
+        row_h = 20
+        rows = max(8, avail // row_h)
+        if int(tree.cget("height")) != rows:
+            tree.configure(height=rows)
+
+    def paint(tool=None) -> None:
+        for child in column.checks.winfo_children():
+            child.destroy()
+        for child in column.fields_box.winfo_children():
+            child.destroy()
+        for child in column.buttons.winfo_children():
+            child.destroy()
+        if tool is None:
+            column.summary.config(text="Expand a category and select a tool.")
+            tk.Button(column.buttons, text="Cancel", width=_BUTTON_CHARS).pack(fill="x", pady=2)
+            tk.Button(column.buttons, text="Reload", width=_BUTTON_CHARS).pack(fill="x", pady=2)
+            sync_option_host_packing(column)
+            sync_right_text_wrap(column)
+            column.refresh_scroll()
+            return
+        column.summary.config(text=tool.summary)
+        field_vars: dict = {}
+        field_checks: dict = {}
+        field_texts: dict = {}
+        _build_fields(tool, column.fields_box, field_vars, field_checks, field_texts, column.summary, win)
+        for _key, label in option_specs(tool):
+            tk.Checkbutton(
+                column.checks,
+                text=fit_button_label(label),
+                width=_BUTTON_CHARS,
+                anchor="w",
+                justify="left",
+            ).pack(anchor="w", fill="x")
+        scan_label, apply_label = mode_labels(tool)
+        if scan_label:
+            tk.Button(column.buttons, text=scan_label, width=_BUTTON_CHARS).pack(fill="x", pady=2)
+        if apply_label:
+            tk.Button(column.buttons, text=apply_label, width=_BUTTON_CHARS).pack(fill="x", pady=2)
+        tk.Button(column.buttons, text="Cancel", width=_BUTTON_CHARS).pack(fill="x", pady=2)
+        tk.Button(column.buttons, text="Reload", width=_BUTTON_CHARS).pack(fill="x", pady=2)
+        sync_option_host_packing(column)
+        sync_right_text_wrap(column)
+        column.refresh_scroll()
+
+    return body, left, right, frame, tree, column, paint, sync_tree_rows
+
+
+def _widget_right_edge(widget) -> int:
+    return int(widget.winfo_rootx()) + int(widget.winfo_width())
+
+
+def _window_right_edge(win) -> int:
+    return int(win.winfo_rootx()) + int(win.winfo_width())
+
+
+def _assert_no_horizontal_clip(win, right, column, *, slack: int = 8) -> None:
+    edge = _window_right_edge(win) - slack
+    assert _widget_right_edge(right) <= edge + 2, "right column extends past the window"
+    assert _widget_right_edge(column.summary) <= edge + 2, "summary text clips past the window"
+    wrap = int(column.summary.cget("wraplength") or 0)
+    assert wrap <= max(int(right.winfo_width()) - 4, 100) + 2, (
+        f"summary wraplength {wrap} exceeds right pane {right.winfo_width()}"
+    )
+    for button in column.buttons.winfo_children():
+        assert _widget_right_edge(button) <= edge + 2, f"button {button.cget('text')!r} clips past the window"
+    for host in (column.fields_box, column.checks):
+        if not host.winfo_ismapped():
+            continue
+        assert _widget_right_edge(host) <= edge + 2
+        for child in host.winfo_children():
+            assert _widget_right_edge(child) <= edge + 2
+
+
+def _assert_options_top_aligned(column, *, max_gap: int = 24) -> None:
+    """Option controls sit directly under the description, not vertically centered."""
+    assert column.summary.winfo_rooty() < column.canvas.winfo_rooty()
+    if column.fields_box.winfo_ismapped() and column.fields_box.winfo_children():
+        assert column.fields_box.winfo_y() <= 2
+        first = column.fields_box.winfo_children()[0]
+        gap = first.winfo_rooty() - (column.summary.winfo_rooty() + column.summary.winfo_height())
+        assert gap <= max_gap, f"fields floated below description, gap={gap}"
+    if column.checks.winfo_ismapped() and column.checks.winfo_children():
+        assert column.checks.winfo_y() <= 2 or (
+            column.fields_box.winfo_ismapped() and column.fields_box.winfo_height() > 1
+        )
+        first = column.checks.winfo_children()[0]
+        above = column.fields_box if column.fields_box.winfo_ismapped() and column.fields_box.winfo_children() else column.summary
+        if above is column.summary:
+            gap = first.winfo_rooty() - (column.summary.winfo_rooty() + column.summary.winfo_height())
+            assert gap <= max_gap, f"checks floated below description, gap={gap}"
+        else:
+            assert column.checks.winfo_y() <= column.fields_box.winfo_y() + column.fields_box.winfo_height() + 2
+
+
 def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
     """Initial right-column height fits every catalog tool; buttons stay pinned; shrink scrolls."""
     if _TKINTER_STUBBED:
@@ -1106,16 +1245,10 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
             return
         pytest.skip("python3-tk not installed")
     import tkinter as tk
-    from tkinter import ttk
 
     from workshortcuts.sclauncher import (
-        _BUTTON_CHARS,
-        _build_fields,
-        build_right_column,
         canvas_meets_action_buttons,
-        fit_button_label,
         lock_right_column_size,
-        mode_labels,
         needed_right_column_height,
         option_specs,
         parse_catalog,
@@ -1135,67 +1268,7 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
     win = tk.Toplevel(root)
     win.title("SC Tool Launcher")
     try:
-        tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(
-            anchor="w", padx=10, pady=(10, 4)
-        )
-        body = tk.Frame(win)
-        body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        left = tk.Frame(body)
-        left.pack(side="left", fill="both", expand=True)
-        tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
-        tk.Entry(left, width=42).pack(fill="x", pady=(4, 0))
-        frame = tk.Frame(left)
-        frame.pack(fill="both", expand=True, pady=(6, 0))
-        tree = ttk.Treeview(frame, height=18, show="tree", selectmode="browse")
-        tree.column("#0", width=320, minwidth=220)
-        tree.pack(side="left", fill="both", expand=True)
-        tk.Scrollbar(frame).pack(side="right", fill="y")
-
-        right = tk.Frame(body)
-        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
-        column = build_right_column(right)
-
-        def sync_tree_rows() -> None:
-            avail = max(int(frame.winfo_height()), 1)
-            row_h = 20
-            rows = max(8, avail // row_h)
-            if int(tree.cget("height")) != rows:
-                tree.configure(height=rows)
-
-        def paint(tool=None) -> None:
-            for child in column.checks.winfo_children():
-                child.destroy()
-            for child in column.fields_box.winfo_children():
-                child.destroy()
-            for child in column.buttons.winfo_children():
-                child.destroy()
-            if tool is None:
-                column.summary.config(text="Expand a category and select a tool.")
-                tk.Button(column.buttons, text="Cancel", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-                tk.Button(column.buttons, text="Reload", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-                column.refresh_scroll()
-                return
-            column.summary.config(text=tool.summary)
-            field_vars: dict = {}
-            field_checks: dict = {}
-            field_texts: dict = {}
-            _build_fields(tool, column.fields_box, field_vars, field_checks, field_texts, column.summary, win)
-            for _key, label in option_specs(tool):
-                tk.Checkbutton(
-                    column.checks,
-                    text=fit_button_label(label),
-                    width=_BUTTON_CHARS,
-                    anchor="w",
-                    justify="left",
-                ).pack(anchor="w", fill="x")
-            scan_label, apply_label = mode_labels(tool)
-            if scan_label:
-                tk.Button(column.buttons, text=scan_label, width=_BUTTON_CHARS).pack(fill="x", pady=2)
-            if apply_label:
-                tk.Button(column.buttons, text=apply_label, width=_BUTTON_CHARS).pack(fill="x", pady=2)
-            tk.Button(column.buttons, text="Cancel", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-            tk.Button(column.buttons, text="Reload", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-            column.refresh_scroll()
+        body, left, right, frame, tree, column, paint, sync_tree_rows = _launcher_shell(win)
 
         right.pack_propagate(True)
         tallest = 0
@@ -1254,8 +1327,7 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         win.update_idletasks()
         column.refresh_scroll()
         assert column.summary.winfo_rooty() < column.canvas.winfo_rooty()
-        assert column.fields_box.winfo_y() <= 2
-        assert column.checks.winfo_y() <= column.fields_box.winfo_y() + max(column.fields_box.winfo_height(), 1) + 2
+        _assert_options_top_aligned(column)
         assert _bottom_gap(right, column) <= 2
         assert canvas_meets_action_buttons(column)
 
@@ -1263,8 +1335,7 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         paint(short)
         win.update_idletasks()
         column.refresh_scroll()
-        assert column.fields_box.winfo_y() <= 2
-        assert column.checks.winfo_y() <= 2 or column.fields_box.winfo_height() > 0
+        _assert_options_top_aligned(column)
         assert _bottom_gap(right, column) <= 2
         assert canvas_meets_action_buttons(column)
 
@@ -1285,6 +1356,108 @@ def test_launcher_opens_tall_enough_for_every_tools_options_without_scrolling():
         assert abs(left.winfo_height() - body.winfo_height()) <= 2
         assert tree.winfo_height() >= frame.winfo_height() - 2
         assert int(tree.cget("height")) >= max(8, frame.winfo_height() // 20)
+    finally:
+        win.destroy()
+        root.destroy()
+
+
+def test_launcher_right_column_keeps_width_and_top_aligned_options():
+    """Left tree must not starve Options; short tools stay top-aligned; text wraps without clipping."""
+    if _TKINTER_STUBBED:
+        try:
+            import pytest
+        except ImportError:
+            return
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        _LEFT_COL_MIN,
+        _RIGHT_COL_MIN,
+        canvas_meets_action_buttons,
+        lock_right_column_size,
+        needed_right_column_height,
+        parse_catalog,
+        sc_tool_launcher_script,
+        sync_right_text_wrap,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    eol = next(tool for tool in tools if tool.name == "EOL dependency use")
+    connect = next(tool for tool in tools if "ConnectSecure" in tool.name)
+
+    root = tk.Tk()
+    root.withdraw()
+    win = tk.Toplevel(root)
+    win.title("SC Tool Launcher")
+    try:
+        body, left, right, frame, tree, column, paint, sync_tree_rows = _launcher_shell(win)
+        tallest = 0
+        for tool in tools:
+            paint(tool)
+            win.update_idletasks()
+            tallest = max(tallest, needed_right_column_height(column))
+        paint(None)
+        win.update_idletasks()
+        peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
+        overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
+        max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        lock_right_column_size(
+            right,
+            column,
+            content_height=tallest,
+            peer_height=peer,
+            max_height=max_h,
+        )
+        win.minsize(_LEFT_COL_MIN + _RIGHT_COL_MIN + 48, 360)
+        win.update_idletasks()
+        open_w = max(win.winfo_reqwidth(), _LEFT_COL_MIN + _RIGHT_COL_MIN + 48)
+        open_h = max(win.winfo_reqheight(), 420)
+        win.geometry(f"{open_w}x{open_h}+40+40")
+
+        # Measure every tool first (as open does), then select the short EOL tool.
+        paint(connect)
+        win.update_idletasks()
+        paint(eol)
+        win.deiconify()
+        win.update()
+        win.update_idletasks()
+        sync_tree_rows()
+        sync_right_text_wrap(column)
+        column.refresh_scroll()
+        win.update_idletasks()
+
+        assert left.winfo_width() / max(body.winfo_width(), 1) < 0.58, (
+            f"left column stole width: left={left.winfo_width()} body={body.winfo_width()}"
+        )
+        assert right.winfo_width() >= _RIGHT_COL_MIN - 8, (
+            f"right column too narrow at open: {right.winfo_width()}"
+        )
+        _assert_no_horizontal_clip(win, right, column)
+        _assert_options_top_aligned(column)
+        assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
+
+        # Constrained / narrower width: Options still wraps and does not clip.
+        win.geometry("720x650+40+40")
+        right.configure(height=max(int(body.winfo_height()), 1))
+        win.update()
+        win.update_idletasks()
+        sync_right_text_wrap(column)
+        column.refresh_scroll()
+        win.update_idletasks()
+        assert left.winfo_width() / max(body.winfo_width(), 1) < 0.58
+        assert right.winfo_width() >= min(_RIGHT_COL_MIN, body.winfo_width() // 2)
+        _assert_no_horizontal_clip(win, right, column)
+        _assert_options_top_aligned(column)
+        assert int(column.summary.cget("wraplength") or 0) <= right.winfo_width()
+        assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
     finally:
         win.destroy()
         root.destroy()
