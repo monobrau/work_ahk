@@ -66,4 +66,4 @@ Notes used by `Check-NemesIIS.ps1` (suite v1.3.6):
 2. Restarts required after each
 3. The script correctly installs BOTH (with OS-scoped SSU preflights on Server 2016 and 2019)
 4. Check script v1.3.6 also reports iis2bleed (CVE-2026-145705) posture separately from CVE-2026-142748
-5. Live-tested on Windows Server 2016, 2019, 2022, and 2025
+5. Live-tested on Windows Server 2016, 2019, 2022, and 2025 (see [Live Verification Matrix](README.md#live-verification-matrix-v136) in `NemesIIS/README.md`)

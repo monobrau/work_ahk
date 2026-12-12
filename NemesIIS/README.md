@@ -43,7 +43,7 @@ Written by JV.
 
 # NemesIIS repair
 
-`Repair-NemesIIS.ps1` **v1.3.6** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** (Proxmox).
+`Repair-NemesIIS.ps1` **v1.3.6** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136).
 
 1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first, then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
 2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW` unless a reboot is already pending (then `ResultCode=3` / `PendingRestart`, because the on-disk DLL stays pre-reboot until restart). Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.
@@ -150,3 +150,36 @@ The script has been hardened with comprehensive safety checks:
 - Any machine with active IIS confirmed as public-facing will restart when needed
 
 See [CVE_VERIFICATION.md](CVE_VERIFICATION.md) for official Microsoft sources confirming both CVEs require separate updates.
+
+## Live Verification Matrix (v1.3.6)
+
+Verified December 11–12, 2026 on clean `pre-nemesiis` snapshots of Windows Server IIS test VMs. Facts below are only what was live-tested; nothing else is claimed.
+
+### OS patching and post-reboot verification
+
+| Windows Server | Verified result |
+| --- | --- |
+| **2016** | Patched to Build `14393.9784`; `KB5134638` (Dec 2026 SSU) + `KB5143581` installed; `System.Web.dll` `4.7.4152.0`; post-reboot `-CheckOnly -Exit` exited `0 (patched)`. |
+| **2019** | Full end-to-end **v1.3.6** live run from Build `17763.737` with `-Reboot -RebootWindowMinutes 1 -Exit` and a synthetic public-IP IIS log (`8.8.8.8`). Installed prerequisite SSU `KB5005112` (`0x0`), staged `KB5143582` (`0x00000BC2`, no `0x80240017`) and .NET (`KB5139772` / `KB5137290`, `ResultCode=3`). Step 4 detected idle `TiWorker` in **5 seconds** (no 20-minute stall), logged `REBOOT DECISION: Yes`, reported `PendingRestart` consistently in pre-reboot SUMMARY/`RESULT` (`exit=0`, no contradictory `NEEDS_REVIEW`), and triggered the automatic reboot with no manual intervention. Post-reboot `-CheckOnly -Exit` cleared stale `pending-reboot.json`, verified Build `17763.9625`, `KB5005112` / `KB5134639` / `KB5137290` / `KB5143582`, all 4 `System.Web.dll` copies at `4.7.4152.0`, and exited `0 (patched)` in **41.3 s** (skipping redundant WU search). |
+| **2022** | Patched to Build `20348.6019`; `KB5143584`, `KB5137287`, `KB5134643` installed; `System.Web.dll` `4.8.4813.0`; post-reboot `-CheckOnly -Exit` exited `0 (patched)`. |
+| **2025** | Patched to Build `26100.34034`; `KB5143580`, `KB5137282`, `KB5134634` installed; `System.Web.dll` `4.8.9366.0`; post-reboot `-CheckOnly -Exit` exited `0 (patched)`. |
+| **2012 / 2012 R2** | Not yet live-tested on a VM (reported as unsupported / no Microsoft patch available; unit-tested). |
+
+### Key mitigations and interim mitigate (patched Windows Server 2019 IIS)
+
+Live-verified with suite **v1.3.6** on a patched Windows Server 2019 IIS test VM:
+
+| Mode | Verified result |
+| --- | --- |
+| `-AuditAspKeysOnly -Exit` | `exit 0`. Discovered HKU `AutoGenKeys`, HKLM `AutoGenKeys`, and explicit `web.config` `<machineKey>` (HMACSHA256/AES); logged only path, type, algorithms, and short SHA-256 fingerprint with **zero raw key material** in stdout or saved logs. |
+| `-RotateAspKeysOnly -Exit` | `exit 0`. Created `KeyBackups-*` folder with NTFS inheritance disabled and `SYSTEM` + `Administrators` Full Control only; rotated `web.config` to new valid 128-hex / 64-hex keys with zero log leaks; cleared `AutoGenKeys`; recycled all 3 IIS app pools cleanly; `http://localhost/` returned HTTP 200. |
+| `-RotateAspKeysOnly -ConvertExplicitKeysToAutoGen -Exit` | `exit 0`. Converted explicit `web.config` `<machineKey>` to `AutoGenerate,IsolateApps` with valid XML and locked backup; `http://localhost/` returned HTTP 200. |
+| `-InterimMitigate` | `exit 0`. Confirmed `-CheckOnly` dry-runs without modifying the registry; `-InterimMitigate -Exit` wrote `EnableHttp2Tls=0`, `EnableHttp2Cleartext=0`, and `EnableHttp3=0` (`REG_DWORD`) under `HKLM\SYSTEM\CurrentControlSet\Services\HTTP\Parameters`. |
+
+### Automated test suite
+
+| Suite | Result |
+| --- | --- |
+| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **140/140 passed** |
+| Strict 7-bit ASCII check (`linux/tests/test_nemesiis_ascii.py`) | **20/20 passed** |
+| Smoke test (`NemesIIS/smoke-test.ps1`) | **PASSED** |
