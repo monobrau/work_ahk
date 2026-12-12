@@ -105,8 +105,9 @@ Huntress account key is the user environment variable `HUNTRESS_ACCOUNT_KEY`. Th
 | Malwarebytes ADWCleaner | [ADWCleaner](https://www.malwarebytes.com/adwcleaner) — silent `/eula /clean /noreboot` |
 | PUP remnant cleanup | this repo `PupRemnantCleanup` — family dropdown (All on host, or one catalog id). Dry-run reports what is present; Remediate deletes those families |
 | PUP install block | this repo `PupRemnantCleanup` — stops those catalog program names and shows a warning. Re-apply after a family is added |
+| NemesIIS compromise check | this repo `NemesIIS` v1.3.7 (script by JV) — read-only CVE-2026-142748 / iis2bleed indicator check for IIS servers, plus `System.Web.dll` patch verification. Status `NO_EVIDENCE_FOUND` (not bare CLEAN). Exit 0 no evidence, 1 review, 2 incomplete. CSV under `C:\Users\Public\NemesIIS-Check`. 30 min timeout. Live-verified on Server 2019 (VM 156) |
 
-Harkins / Forensic Investigator use **Process-scoped** `Set-ExecutionPolicy Bypass` plus `Invoke-RestMethod -OutFile` then `&` run. ADWCleaner downloads the vendor EXE and runs `Start-Process -Wait`. Prefer elevated PowerShell.
+Harkins / Forensic Investigator use **Process-scoped** `Set-ExecutionPolicy Bypass` plus `Invoke-RestMethod -OutFile` then `&` run. ADWCleaner downloads the vendor EXE and runs `Start-Process -Wait`. Prefer elevated PowerShell. NemesIIS check uses DownloadFile + 64-bit `-File` (same short bootstrap as NemesIIS repair).
 
 ### Microsoft 365
 
@@ -137,7 +138,6 @@ Park tools here until they have been validated on a host. Add `"Category", "Unte
 | Automate GPO deploy | this repo `AutomateGpoDeploy` — bake the location MSI and create the install GPO |
 | Unquoted service paths | this repo `UnquotedServicePath` — read-only. Action needed includes the elevated `sc.exe` command that quotes the binary. Defender and Sense are left alone |
 | Removable storage IDs | this repo `RemovableIds` — read-only. Lists USB/SD removable storage with device IDs for whitelisting (disk model, USBSTOR instance, disk/reader serial, VID_PID, SD CID on native hosts, raw CID and manufacturing date on a built-in slot, drive letter, volume serial, size). Flags generic serials. USB storage history. CSV export to %TEMP% |
-| NemesIIS compromise check | this repo `NemesIIS` (script by JV) — read-only CVE-2026-142748 / iis2bleed indicator check for IIS servers, plus `System.Web.dll` patch verification. Status `NO_EVIDENCE_FOUND` (not bare CLEAN). Exit 0 no evidence, 1 review, 2 incomplete. CSV under `C:\Users\Public\NemesIIS-Check`. 30 min timeout |
 | RemoteOps enroll (token) | Inline — one-time portal token in the GUI; paste `#!ps` on the client host |
 | RemoteOps remove | Inline — runs `remoteops-remove.ps1` from the portal, or `C:\ProgramData\RemoteOps` if the portal is down |
 | Active Directory review (over tunnel) | this repo `ActiveDirectoryReview` — elevated PowerShell on this PC; Peer IP in the GUI; CSVs and `Summary.txt` under `Documents\ADReview` |
