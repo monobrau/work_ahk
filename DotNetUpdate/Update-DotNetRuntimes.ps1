@@ -65,7 +65,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.5'
+$ScriptVersion = '1.3.6'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'

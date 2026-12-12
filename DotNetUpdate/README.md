@@ -1,6 +1,6 @@
 # DotNetUpdate
 
-Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** components to the latest security release. Suite **v1.3.5** (used by [NemesIIS repair](../NemesIIS)); live-tested with NemesIIS on Windows Server **2016, 2019, 2022, and 2025**.
+Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** components to the latest security release. Suite **v1.3.6** (used by [NemesIIS repair](../NemesIIS)); live-tested with NemesIIS on Windows Server **2016, 2019, 2022, and 2025**.
 
 ## .NET Framework 3.5 / 4.x (ASP.NET)
 

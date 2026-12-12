@@ -240,8 +240,8 @@ lib/
   subnet_calc.ahk        subnet calculator
   keeper_fill.ahk        Keeper Fill commands and setup window
 linux/                   Python daemon, Keeper Fill, settings page, Linux installers
-NemesIIS/                NemesIIS suite v1.3.5: Check + Repair for CVE-2026-105519 / CVE-2026-142748 / iis2bleed (Server 2016/2019/2022/2025)
-DotNetUpdate/            .NET Framework + .NET 6+ security patcher (v1.3.5; used by NemesIIS -FrameworkOnly)
+NemesIIS/                NemesIIS suite v1.3.6: Check + Repair for CVE-2026-105519 / CVE-2026-142748 / iis2bleed (Server 2016/2019/2022/2025)
+DotNetUpdate/            .NET Framework + .NET 6+ security patcher (v1.3.6; used by NemesIIS -FrameworkOnly)
 ```
 
 ## Troubleshooting

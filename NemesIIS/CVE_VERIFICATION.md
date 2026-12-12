@@ -45,7 +45,7 @@ All Windows KB articles explicitly state the .NET Framework update is SEPARATE.
 ## CVE-2026-145705 (iis2bleed)
 
 Type: HTTP.sys / IIS HTTP/2 memory disclosure (machineKey leak target when static keys are in web.config)
-Notes used by `Check-NemesIIS.ps1` (suite v1.3.5):
+Notes used by `Check-NemesIIS.ps1` (suite v1.3.6):
 
 - Covered by the December 8/10 2026 cumulative / OOB updates (same wave as the other Dec 2026 IIS fixes).
 - Windows Server 2016 (build 14393) is **not affected**.
@@ -53,7 +53,7 @@ Notes used by `Check-NemesIIS.ps1` (suite v1.3.5):
 - Log signal (not proof alone): `WEB~1.CON` HTTP 404 followed by HTTP 206 with Win32 status 998.
 - Bare HTTP 200 or 404 alone is never treated as proof of compromise or of safety.
 
-## Servicing stack prerequisites (suite v1.3.5)
+## Servicing stack prerequisites (suite v1.3.6)
 
 | OS | Symptom without SSU | Prerequisite |
 | --- | --- | --- |
@@ -65,5 +65,5 @@ Notes used by `Check-NemesIIS.ps1` (suite v1.3.5):
 1. Both updates are REQUIRED
 2. Restarts required after each
 3. The script correctly installs BOTH (with OS-scoped SSU preflights on Server 2016 and 2019)
-4. Check script v1.3.5 also reports iis2bleed (CVE-2026-145705) posture separately from CVE-2026-142748
+4. Check script v1.3.6 also reports iis2bleed (CVE-2026-145705) posture separately from CVE-2026-142748
 5. Live-tested on Windows Server 2016, 2019, 2022, and 2025
