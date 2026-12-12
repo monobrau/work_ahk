@@ -738,6 +738,7 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     huntress = input_specs(tools["Huntress silent install"].flags)
     assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
     repair = tools["NemesIIS repair"]
+    assert repair.category == "Updates"
     assert "AspKeys" in repair.flags
     assert "InterimMitigate" in repair.flags
     assert "ConvertExplicitKeys" in repair.flags
@@ -757,6 +758,7 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "User-Agent" not in plain_cmd
     assert "ProgressPreference" not in plain_cmd
     check = tools["NemesIIS compromise check"]
+    assert check.category == "Untested"
     assert check.ua_ver == "1.3.6"
     check_cmd = build_snippet(check, scan=True).splitlines()[3]
     assert check_cmd.startswith(short_prefix)

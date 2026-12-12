@@ -1108,7 +1108,7 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
     ),
     Map(
-        "Category", "Untested",
+        "Category", "Updates",
         "Name", "NemesIIS repair",
         "Summary", "Installs the CVE-2026-105519 out-of-band Windows update (2026-12-10) and the CVE-2026-142748 .NET Framework update on any Windows PC or server, from Windows Update with a Microsoft Update Catalog fallback. Leaves .NET 6+ and the IIS hosting bundle alone. Server 2012/2012 R2 have no fix and are only reported.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
