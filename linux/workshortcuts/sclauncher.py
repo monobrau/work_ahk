@@ -1036,6 +1036,79 @@ def _set_wraplength(widget: tk.Misc, wrap: int) -> None:
         return
 
 
+def _cancel_idle(widget: tk.Misc, slot: dict[str, object], key: str = "after_id") -> None:
+    after_id = slot.get(key)
+    if after_id is None:
+        return
+    slot[key] = None
+    try:
+        widget.after_cancel(after_id)  # type: ignore[arg-type]
+    except (tk.TclError, ValueError):
+        pass
+
+
+def _schedule_idle(widget: tk.Misc, slot: dict[str, object], fn: Callable[[], None], key: str = "after_id") -> None:
+    """Collapse bursts of <Configure> work into a single after_idle pass."""
+    _cancel_idle(widget, slot, key)
+
+    def run() -> None:
+        slot[key] = None
+        fn()
+
+    try:
+        slot[key] = widget.after_idle(run)
+    except tk.TclError:
+        fn()
+
+
+# Scrollbar show/hide hysteresis (px): hide only when clearly fitting, show when clearly overflowing.
+# Showing the bar narrows the canvas (taller wrapped text); hiding widens it (shorter text).
+_SCROLL_SHOW_SLACK = 1
+_SCROLL_HIDE_SLACK = 16
+
+
+def bind_tree_row_sync(frame: tk.Misc, tree: ttk.Treeview) -> Callable[[], None]:
+    """Keep Treeview ``height`` matched to the frame without re-entrant <Configure> loops.
+
+    ttk.Treeview ignores vertical stretch for its row count, so a gray band appears unless
+    ``height`` tracks the frame. Mutations must be idle-coalesced and equality-cached so
+    ``tree.configure(height=...)`` cannot nest back into the same handler.
+    """
+    state: dict[str, object] = {"busy": False, "after_id": None, "rows": None}
+
+    def apply() -> None:
+        if state["busy"]:
+            return
+        state["busy"] = True
+        try:
+            avail = max(int(frame.winfo_height()), 1)
+            row_h = 20
+            try:
+                kids = tree.get_children("")
+                bbox = tree.bbox(kids[0]) if kids else None
+                if bbox and int(bbox[3]) > 0:
+                    row_h = max(int(bbox[3]), 12)
+            except tk.TclError:
+                pass
+            rows = max(8, avail // row_h)
+            if state["rows"] == rows:
+                return
+            try:
+                if int(tree.cget("height")) != rows:
+                    tree.configure(height=rows)
+            except tk.TclError:
+                return
+            state["rows"] = rows
+        finally:
+            state["busy"] = False
+
+    def on_configure(_event: object = None) -> None:
+        _schedule_idle(frame, state, apply)
+
+    frame.bind("<Configure>", on_configure)
+    return apply
+
+
 def build_right_column(parent: tk.Misc) -> RightColumn:
     """Pack action buttons on the bottom edge; options expand and scroll above them."""
     buttons = tk.Frame(parent)
@@ -1074,31 +1147,93 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         refresh_scroll=lambda: None,
     )
 
-    def refresh_scroll(_event: object = None) -> None:
-        canvas.update_idletasks()
-        inner.update_idletasks()
-        width = max(canvas.winfo_width(), 1)
-        # Size the embedded window to content height so short tools stay top-aligned
-        # (a stale tall height would leave a vertical gap above the controls).
-        content_h = max(int(inner.winfo_reqheight()), 1)
-        canvas.itemconfigure(window_id, width=width, height=content_h)
-        bbox = canvas.bbox("all")
-        if bbox is not None:
-            canvas.configure(scrollregion=bbox)
-            content_h = max(content_h, int(bbox[3] - bbox[1]))
-        view_h = max(int(canvas.winfo_height()), 1)
-        if content_h <= view_h + 1:
-            if scroll.winfo_ismapped():
-                scroll.grid_remove()
-        else:
-            scroll.grid(row=0, column=1, sticky="ns")
-        sync_right_text_wrap(column, max(width, int(options.winfo_width()), 1))
+    # Layout slot: re-entrancy guard + idle coalesce + last-applied fingerprint.
+    layout: dict[str, object] = {
+        "busy": False,
+        "after_id": None,
+        "last": None,
+        "scroll_shown": False,
+        "settle": 0,
+    }
+    wrap_slot: dict[str, object] = {"after_id": None}
 
-    column.refresh_scroll = lambda: refresh_scroll()
-    inner.bind("<Configure>", refresh_scroll)
-    canvas.bind("<Configure>", refresh_scroll)
-    host.bind("<Configure>", refresh_scroll)
-    options.bind("<Configure>", lambda _event: sync_right_text_wrap(column))
+    def apply_scroll_layout() -> None:
+        if layout["busy"]:
+            return
+        layout["busy"] = True
+        try:
+            # Refresh geometry while busy=True. <Configure> handlers only schedule
+            # after_idle work, so update_idletasks cannot re-enter this apply path
+            # the way the old synchronous binding did on Hyprland/XWayland.
+            try:
+                canvas.update_idletasks()
+                inner.update_idletasks()
+            except tk.TclError:
+                pass
+            width = max(int(canvas.winfo_width()), 1)
+            content_h = max(int(inner.winfo_reqheight()), 1)
+            bbox = canvas.bbox("all")
+            if bbox is not None:
+                content_h = max(content_h, int(bbox[3] - bbox[1]))
+            view_h = max(int(canvas.winfo_height()), 1)
+            shown = bool(layout["scroll_shown"]) or bool(scroll.winfo_ismapped())
+            if shown:
+                want_scroll = content_h > max(view_h - _SCROLL_HIDE_SLACK, 1)
+            else:
+                want_scroll = content_h > view_h + _SCROLL_SHOW_SLACK
+            wrap_basis = max(width, int(options.winfo_width()), 1)
+            wrap = max(wrap_basis - 12, 100)
+            fingerprint = (width, content_h, want_scroll, wrap)
+            if fingerprint == layout["last"]:
+                return
+
+            prev = layout["last"]
+            prev_tuple = prev if isinstance(prev, tuple) else None
+            if prev_tuple is None or prev_tuple[0] != width or prev_tuple[1] != content_h:
+                # Size the embedded window to content height so short tools stay top-aligned
+                # (a stale tall height would leave a vertical gap above the controls).
+                canvas.itemconfigure(window_id, width=width, height=content_h)
+            bbox = canvas.bbox("all")
+            if bbox is not None:
+                canvas.configure(scrollregion=bbox)
+
+            if want_scroll != shown:
+                if want_scroll:
+                    scroll.grid(row=0, column=1, sticky="ns")
+                elif scroll.winfo_ismapped():
+                    scroll.grid_remove()
+            layout["scroll_shown"] = want_scroll
+
+            sync_right_text_wrap(column, wrap_basis)
+            layout["last"] = fingerprint
+
+            # Wraplength can change content height; settle in a later idle pass (not nested).
+            settled = int(layout["settle"] or 0)
+            new_h = max(int(inner.winfo_reqheight()), 1)
+            if abs(new_h - content_h) > 1 and settled < 2:
+                layout["settle"] = settled + 1
+                layout["last"] = None
+                _schedule_idle(host, layout, apply_scroll_layout)
+            else:
+                layout["settle"] = 0
+        finally:
+            layout["busy"] = False
+
+    def on_scroll_configure(_event: object = None) -> None:
+        _schedule_idle(host, layout, apply_scroll_layout)
+
+    def on_options_configure(_event: object = None) -> None:
+        def _wrap() -> None:
+            sync_right_text_wrap(column)
+            _schedule_idle(host, layout, apply_scroll_layout)
+
+        _schedule_idle(options, wrap_slot, _wrap)
+
+    column.refresh_scroll = apply_scroll_layout
+    inner.bind("<Configure>", on_scroll_configure)
+    canvas.bind("<Configure>", on_scroll_configure)
+    host.bind("<Configure>", on_scroll_configure)
+    options.bind("<Configure>", on_options_configure)
 
     def _on_mousewheel(event: tk.Event) -> str | None:
         delta = getattr(event, "delta", 0)
@@ -1499,31 +1634,32 @@ def pick_tool(
             max_height=max_h,
         )
 
-    def sync_tree_rows(_event: object = None) -> None:
-        # ttk.Treeview keeps a fixed row count; grow/shrink it so the white list
-        # fills the left pane instead of leaving a gray dead band underneath.
-        avail = max(int(frame.winfo_height()), 1)
-        row_h = 20
-        try:
-            bbox = tree.bbox(tree.get_children("")[0]) if tree.get_children("") else None
-            if bbox and int(bbox[3]) > 0:
-                row_h = max(int(bbox[3]), 12)
-        except tk.TclError:
-            pass
-        rows = max(8, avail // row_h)
-        if int(tree.cget("height")) != rows:
-            tree.configure(height=rows)
+    # ttk.Treeview keeps a fixed row count; grow/shrink it so the white list fills
+    # the left pane. Idle-coalesced + equality-cached so height mutations cannot
+    # re-enter <Configure> (Hyprland/XWayland RecursionError).
+    sync_tree_rows = bind_tree_row_sync(frame, tree)
+    fill_slot: dict[str, object] = {"busy": False, "after_id": None, "last_h": None}
 
-    def sync_column_fill(_event: object = None) -> None:
+    def sync_column_fill() -> None:
         # Keep the locked right pane matched to the body so left/right share a bottom
         # edge after window resize, and the options canvas always meets the buttons.
         # Horizontal split is owned by body grid (left weight 0, right weight 1).
-        body_h = max(int(body.winfo_height()), 1)
-        if body_h > 1 and int(right.winfo_height()) != body_h:
-            right.configure(height=body_h)
-        sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
-        sync_tree_rows()
-        column.refresh_scroll()
+        if fill_slot["busy"]:
+            return
+        fill_slot["busy"] = True
+        try:
+            body_h = max(int(body.winfo_height()), 1)
+            if body_h > 1 and fill_slot["last_h"] != body_h and int(right.winfo_height()) != body_h:
+                right.configure(height=body_h)
+                fill_slot["last_h"] = body_h
+            sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
+            sync_tree_rows()
+            column.refresh_scroll()
+        finally:
+            fill_slot["busy"] = False
+
+    def on_body_configure(_event: object = None) -> None:
+        _schedule_idle(body, fill_slot, sync_column_fill)
 
     refill()
     query.trace_add("write", refill)
@@ -1531,8 +1667,7 @@ def pick_tool(
     tree.bind("<Double-Button-1>", lambda _event: choose(btn_scan.winfo_ismapped()) if selected() else None)
     win.protocol("WM_DELETE_WINDOW", win.destroy)
     win.bind("<Escape>", lambda _event: win.destroy())
-    body.bind("<Configure>", sync_column_fill)
-    frame.bind("<Configure>", sync_tree_rows)
+    body.bind("<Configure>", on_body_configure)
     tree.focus_set()
     lock_right_column()
     win.minsize(_LEFT_COL_MIN + _RIGHT_COL_MIN + 48, 360)
