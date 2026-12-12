@@ -1110,6 +1110,7 @@ def _launcher_shell(win):
         _TREE_COL_MIN,
         _TREE_COL_WIDTH,
         _build_fields,
+        bind_tree_row_sync,
         build_right_column,
         fit_button_label,
         mode_labels,
@@ -1139,13 +1140,7 @@ def _launcher_shell(win):
     tree.pack(side="left", fill="both", expand=True)
     tk.Scrollbar(frame).pack(side="right", fill="y")
     column = build_right_column(right)
-
-    def sync_tree_rows() -> None:
-        avail = max(int(frame.winfo_height()), 1)
-        row_h = 20
-        rows = max(8, avail // row_h)
-        if int(tree.cget("height")) != rows:
-            tree.configure(height=rows)
+    sync_tree_rows = bind_tree_row_sync(frame, tree)
 
     def paint(tool=None) -> None:
         for child in column.checks.winfo_children():
@@ -1461,3 +1456,309 @@ def test_launcher_right_column_keeps_width_and_top_aligned_options():
     finally:
         win.destroy()
         root.destroy()
+
+
+def _capture_callback_exceptions(root):
+    """Install a report_callback_exception hook; return the list it appends to."""
+    import traceback
+
+    errors: list[BaseException] = []
+
+    def report(exc, value, tb) -> None:
+        errors.append(value if isinstance(value, BaseException) else exc(value))
+        # Keep a readable trail for assertion messages.
+        errors.append("".join(traceback.format_exception(exc, value, tb)))  # type: ignore[arg-type]
+
+    root.report_callback_exception = report
+    return errors
+
+
+def _pump(win, rounds: int = 8) -> None:
+    for _ in range(rounds):
+        win.update_idletasks()
+        win.update()
+
+
+def test_refresh_scroll_survives_synchronous_configure_reentry():
+    """itemconfigure/grid must not re-enter refresh_scroll into RecursionError (Hyprland/XWayland)."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import build_right_column
+
+    root = tk.Tk()
+    errors = _capture_callback_exceptions(root)
+    root.geometry("689x820+40+40")
+    try:
+        right = tk.Frame(root, width=400, height=700)
+        right.pack(fill="both", expand=True)
+        right.pack_propagate(False)
+        column = build_right_column(right)
+        column.summary.config(text=("Wrap-sensitive description. " * 40).strip())
+        for index in range(16):
+            tk.Label(
+                column.checks,
+                text=f"option {index}: " + ("long label that wraps when the pane narrows " * 2),
+                wraplength=180,
+                justify="left",
+                anchor="w",
+            ).pack(anchor="w", fill="x")
+        tk.Button(column.buttons, text="Cancel").pack(fill="x", pady=2)
+        tk.Button(column.buttons, text="Reload").pack(fill="x", pady=2)
+        root.update()
+
+        canvas = column.canvas
+        real_itemconfigure = canvas.itemconfigure
+        depth = {"n": 0, "max": 0}
+
+        def reentering_itemconfigure(*args, **kwargs):
+            depth["n"] += 1
+            depth["max"] = max(depth["max"], depth["n"])
+            try:
+                out = real_itemconfigure(*args, **kwargs)
+                # Platforms that deliver ConfigureNotify inline re-enter the handler here.
+                if depth["n"] < 80:
+                    column.refresh_scroll()
+                return out
+            finally:
+                depth["n"] -= 1
+
+        canvas.itemconfigure = reentering_itemconfigure  # type: ignore[method-assign]
+        try:
+            column.refresh_scroll()
+            _pump(root)
+            for width, height in ((689, 820), (500, 400), (400, 360), (689, 820)):
+                root.geometry(f"{width}x{height}+40+40")
+                right.configure(width=max(200, width - 280), height=max(200, height - 80))
+                column.canvas.event_generate("<Configure>")
+                column.host.event_generate("<Configure>")
+                for child in column.canvas.winfo_children():
+                    child.event_generate("<Configure>")
+                _pump(root)
+        except RecursionError as exc:
+            errors.append(exc)
+
+        recursion = [err for err in errors if isinstance(err, RecursionError)]
+        assert not recursion, f"refresh_scroll re-entered into RecursionError: {recursion[:1]!r}"
+        assert depth["max"] >= 1, "reentry probe should have exercised itemconfigure"
+        # Guard must collapse nested calls; unbounded growth means the loop is still open.
+        assert depth["max"] < 40, f"nested refresh_scroll depth too high: {depth['max']}"
+        root.destroy()
+        try:
+            assert not root.winfo_exists()
+        except tk.TclError:
+            pass  # destroyed Tk apps reject further winfo calls
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_launcher_configure_storm_at_hyprland_geometry_stays_responsive():
+    """689x820 (live Hyprland crash geometry) + tool switches + nested Configure must not freeze."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        canvas_meets_action_buttons,
+        lock_right_column_size,
+        needed_right_column_height,
+        parse_catalog,
+        sc_tool_launcher_script,
+        sync_right_text_wrap,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    eol = next(tool for tool in tools if tool.name == "EOL dependency use")
+    connect = next(tool for tool in tools if "ConnectSecure" in tool.name)
+
+    root = tk.Tk()
+    errors = _capture_callback_exceptions(root)
+    root.withdraw()
+    win = tk.Toplevel(root)
+    win.report_callback_exception = root.report_callback_exception
+    try:
+        body, left, right, frame, tree, column, paint, sync_tree_rows = _launcher_shell(win)
+
+        from workshortcuts.sclauncher import _schedule_idle
+
+        fill_slot: dict = {"busy": False, "after_id": None, "last_h": None}
+
+        def sync_column_fill() -> None:
+            if fill_slot["busy"]:
+                return
+            fill_slot["busy"] = True
+            try:
+                body_h = max(int(body.winfo_height()), 1)
+                if body_h > 1 and fill_slot["last_h"] != body_h and int(right.winfo_height()) != body_h:
+                    right.configure(height=body_h)
+                    fill_slot["last_h"] = body_h
+                sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
+                sync_tree_rows()
+                column.refresh_scroll()
+            finally:
+                fill_slot["busy"] = False
+
+        # Match production: Configure drives idle-coalesced layout (crash path from PR #28/#29).
+        body.bind("<Configure>", lambda _event: _schedule_idle(body, fill_slot, sync_column_fill))
+
+        tallest = 0
+        for tool in tools:
+            paint(tool)
+            win.update_idletasks()
+            tallest = max(tallest, needed_right_column_height(column))
+        paint(None)
+        win.update_idletasks()
+        peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
+        overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
+        max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        lock_right_column_size(
+            right,
+            column,
+            content_height=tallest,
+            peer_height=peer,
+            max_height=max_h,
+        )
+
+        win.deiconify()
+        # Exact live geometry from journalctl on Arch/Hyprland.
+        win.geometry("689x820+2375+310")
+        _pump(win)
+
+        selections = (None, eol, connect, eol, None, connect)
+        geometries = (
+            "689x820+2375+310",
+            "689x820+40+40",
+            "500x400+40+40",
+            "400x360+40+40",
+            "720x650+40+40",
+            "689x820+2375+310",
+        )
+        try:
+            for geom in geometries:
+                for tool in selections:
+                    paint(tool)
+                    win.geometry(geom)
+                    body_h = max(int(body.winfo_height()), 1)
+                    if body_h > 1:
+                        right.configure(height=body_h)
+                    for _ in range(6):
+                        win.event_generate("<Configure>")
+                        body.event_generate("<Configure>")
+                        frame.event_generate("<Configure>")
+                        column.canvas.event_generate("<Configure>")
+                        column.host.event_generate("<Configure>")
+                        for child in column.canvas.winfo_children():
+                            child.event_generate("<Configure>")
+                        sync_column_fill()
+                        sync_tree_rows()
+                        column.refresh_scroll()
+                        _pump(win, rounds=2)
+                    # Layout invariants at the live crash size and other roomy geometries.
+                    # Narrow shrinks are only required to stay recursion-safe (clip is expected
+                    # while the right pane still holds its open-time min width).
+                    width = int(geom.split("x", 1)[0])
+                    if width >= 689:
+                        _assert_no_horizontal_clip(win, right, column)
+                        _assert_options_top_aligned(column)
+                        assert _bottom_gap(right, column) <= 2
+                        assert canvas_meets_action_buttons(column)
+        except RecursionError as exc:
+            errors.append(exc)
+
+        recursion = [err for err in errors if isinstance(err, RecursionError)]
+        assert not recursion, f"Configure storm hit RecursionError: {recursion[:1]!r}"
+        traces = [err for err in errors if isinstance(err, str) and "RecursionError" in err]
+        assert not traces, f"callback RecursionError:\n{traces[0][:800]}"
+        assert not any(isinstance(err, BaseException) for err in errors), (
+            f"unexpected callback exceptions: {[err for err in errors if isinstance(err, BaseException)]!r}"
+        )
+
+        win.destroy()
+        root.update()
+        try:
+            assert not win.winfo_exists()
+        except tk.TclError:
+            pass
+    finally:
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_sync_tree_rows_configure_does_not_recurse():
+    """Treeview height sync on <Configure> must use guards — height mutations feed Configure."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import bind_tree_row_sync
+
+    root = tk.Tk()
+    errors = _capture_callback_exceptions(root)
+    root.geometry("689x820+40+40")
+    try:
+        frame = tk.Frame(root, width=280, height=700)
+        frame.pack(fill="both", expand=True)
+        frame.pack_propagate(False)
+        tree = ttk.Treeview(frame, height=18, show="tree", selectmode="browse")
+        tree.pack(side="left", fill="both", expand=True)
+        for index in range(40):
+            tree.insert("", "end", text=f"tool {index}")
+        sync = bind_tree_row_sync(frame, tree)
+        root.update()
+
+        real_configure = tree.configure
+        depth = {"n": 0, "max": 0}
+
+        def reentering_configure(*args, **kwargs):
+            depth["n"] += 1
+            depth["max"] = max(depth["max"], depth["n"])
+            try:
+                out = real_configure(*args, **kwargs)
+                if depth["n"] < 80 and (args or kwargs):
+                    sync()
+                return out
+            finally:
+                depth["n"] -= 1
+
+        tree.configure = reentering_configure  # type: ignore[method-assign]
+        try:
+            for height in (820, 400, 360, 820, 500):
+                frame.configure(height=height)
+                frame.event_generate("<Configure>")
+                sync()
+                _pump(root, rounds=4)
+        except RecursionError as exc:
+            errors.append(exc)
+
+        recursion = [err for err in errors if isinstance(err, RecursionError)]
+        assert not recursion, f"sync_tree_rows re-entered into RecursionError: {recursion[:1]!r}"
+        assert depth["max"] < 40, f"nested tree.configure depth too high: {depth['max']}"
+        root.destroy()
+    finally:
+        try:
+            if root.winfo_exists():
+                root.destroy()
+        except tk.TclError:
+            pass
