@@ -13,9 +13,10 @@ import shutil
 import socket
 import subprocess
 import tkinter as tk
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from tkinter import ttk
 from pathlib import Path
+from tkinter import ttk
 
 DEFAULT_OWNER = "monobrau"
 DEFAULT_REPO = "work_ahk"
@@ -899,7 +900,82 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
         }
     if kind == "Scrollbar":
         return {"bg": scheme.button, "troughcolor": scheme.trough, "activebackground": scheme.select}
+    if kind == "Canvas":
+        return {"bg": scheme.bg, "highlightbackground": scheme.bg, "highlightthickness": 0}
     return {}
+
+
+@dataclass
+class RightColumn:
+    """Right pane: scrollable options above action buttons pinned to the bottom."""
+
+    summary: tk.Label
+    fields_box: tk.Frame
+    checks: tk.Frame
+    buttons: tk.Frame
+    canvas: tk.Canvas
+    refresh_scroll: Callable[[], None]
+
+
+def build_right_column(parent: tk.Misc) -> RightColumn:
+    """Pack action buttons on the bottom edge; options expand and scroll above them."""
+    buttons = tk.Frame(parent)
+    buttons.pack(side="bottom", fill="x", pady=(8, 0))
+
+    options = tk.Frame(parent)
+    options.pack(side="top", fill="both", expand=True)
+    tk.Label(options, text="Options", anchor="w").pack(anchor="w")
+    summary = tk.Label(options, text="", wraplength=320, justify="left", anchor="nw")
+    summary.pack(fill="x", pady=(4, 4))
+
+    host = tk.Frame(options)
+    host.pack(fill="both", expand=True)
+    canvas = tk.Canvas(host, highlightthickness=0, borderwidth=0)
+    scroll = tk.Scrollbar(host, orient="vertical", command=canvas.yview)
+    scroll.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+    canvas.configure(yscrollcommand=scroll.set)
+
+    inner = tk.Frame(canvas)
+    window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+    def refresh_scroll(_event: object = None) -> None:
+        canvas.update_idletasks()
+        bbox = canvas.bbox("all")
+        if bbox is not None:
+            canvas.configure(scrollregion=bbox)
+        width = max(canvas.winfo_width(), 1)
+        canvas.itemconfigure(window_id, width=width)
+
+    inner.bind("<Configure>", refresh_scroll)
+    canvas.bind("<Configure>", refresh_scroll)
+
+    def _on_mousewheel(event: tk.Event) -> str | None:
+        delta = getattr(event, "delta", 0)
+        if delta:
+            canvas.yview_scroll(int(-delta / 120), "units")
+        elif getattr(event, "num", None) == 4:
+            canvas.yview_scroll(-1, "units")
+        elif getattr(event, "num", None) == 5:
+            canvas.yview_scroll(1, "units")
+        return "break"
+
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        canvas.bind(sequence, _on_mousewheel)
+        inner.bind(sequence, _on_mousewheel)
+
+    fields_box = tk.Frame(inner)
+    fields_box.pack(fill="x", anchor="nw")
+    checks = tk.Frame(inner)
+    checks.pack(fill="x", anchor="nw")
+    return RightColumn(
+        summary=summary,
+        fields_box=fields_box,
+        checks=checks,
+        buttons=buttons,
+        canvas=canvas,
+        refresh_scroll=lambda: refresh_scroll(),
+    )
 
 
 _open_launcher: tk.Misc | None = None
@@ -1073,15 +1149,11 @@ def pick_tool(
     tree.pack(side="left", fill="both", expand=True)
     scroll.config(command=tree.yview)
 
-    tk.Label(right, text="Options", anchor="w").pack(anchor="w")
-    summary = tk.Label(right, text="", wraplength=320, justify="left", anchor="nw")
-    summary.pack(fill="x", pady=(4, 4))
-    fields_box = tk.Frame(right)
-    fields_box.pack(fill="x", anchor="nw")
-    checks = tk.Frame(right)
-    checks.pack(fill="x", anchor="nw")
-    buttons = tk.Frame(right)
-    buttons.pack(fill="x", pady=(8, 0))
+    column = build_right_column(right)
+    summary = column.summary
+    fields_box = column.fields_box
+    checks = column.checks
+    buttons = column.buttons
     opt_vars: dict[str, tk.BooleanVar] = {}
     field_vars: dict[str, tk.StringVar] = {}
     field_checks: dict[str, tk.BooleanVar] = {}
@@ -1150,6 +1222,7 @@ def pick_tool(
         if tool is None:
             show_button(btn_cancel, "Cancel")
             show_button(btn_reload, "Reload")
+            column.refresh_scroll()
             return
         scan_label, apply_label = mode_labels(tool)
         if scan_label:
@@ -1180,6 +1253,7 @@ def pick_tool(
                 variable=var,
                 command=toggle,
             ).pack(anchor="w", fill="x")
+        column.refresh_scroll()
         apply_color_scheme(win, scheme)
 
     def refill(*_args: object, paint: bool = True) -> None:
@@ -1255,23 +1329,17 @@ def pick_tool(
         show_selection()
 
     def lock_right_column() -> None:
-        right.pack_propagate(True)
-        tallest = 0
-        for tool in tools:
-            show_selection(tool=tool)
-            win.update_idletasks()
-            tallest = max(tallest, right.winfo_reqheight())
+        # Lock width so the column does not collapse (default frame width is 0).
+        # Height tracks the left tree via fill=both; options scroll above the
+        # bottom-pinned action buttons instead of sizing the window to every tool.
         show_selection()
         win.update_idletasks()
-        # Lock both axes. pack_propagate stops the children from sizing the frame,
-        # and a frame's default width is 0, which hid the whole column.
-        # Extra vertical slack covers short choice radios (e.g. NemesIIS asp_keys)
-        # plus option checkboxes and the action buttons without clipping.
         right.configure(
             width=max(right.winfo_reqwidth(), 360),
-            height=max(tallest, right.winfo_reqheight()) + 16,
+            height=max(left.winfo_reqheight(), left.winfo_height(), 1),
         )
         right.pack_propagate(False)
+        column.refresh_scroll()
 
     refill()
     query.trace_add("write", refill)
