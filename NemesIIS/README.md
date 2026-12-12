@@ -23,7 +23,8 @@ The summary also surfaces **CVE-2026-145705 (`iis2bleed`)** (HTTP/2 request smug
 Elevated PowerShell on the server. The window stays open:
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -NoExit
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1'))) -NoExit
 ```
 
 ## ScreenConnect
@@ -32,7 +33,8 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Check-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -Exit
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1'))) -Exit
 ```
 
 Or use ScToolLauncher (**Untested** → NemesIIS compromise check). The launcher downloads the script from GitHub `main`.
@@ -113,7 +115,8 @@ Backups go to `%ProgramData%\NemesIIS-Repair\KeyBackups-<host>-<time>` with the 
 Elevated PowerShell on the server. The window stays open (CheckOnly, no install):
 
 ```powershell
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -NoExit -GitHubRef $ref
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/, and append -GitHubRef <commit-sha>.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -CheckOnly -NoExit
 ```
 
 ## ScreenConnect
@@ -122,7 +125,8 @@ $ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManage
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ref='main'; $ProgressPreference='SilentlyContinue'; try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','NemesIIS-Repair-bootstrap/1.3.6'); $script=$wc.DownloadString("https://raw.githubusercontent.com/monobrau/work_ahk/$ref/NemesIIS/Repair-NemesIIS.ps1"); & ([scriptblock]::Create($script)) -CheckOnly -Exit -GitHubRef $ref
+# Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/, and append -GitHubRef <commit-sha>.
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1'))) -CheckOnly -Exit
 ```
 
 See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for more ScreenConnect examples (2 hour timeout for Apply; a cumulative update can take most of that on Server 2016). Or use ScToolLauncher (**Untested** → NemesIIS repair) on Windows or Linux (Fedora/KDE, Arch/Omarchy): Auto reboot → `-Reboot`, Save evidence → `-SaveEvidence`, Include Exchange → `-IgnoreExchange`, Interim iis2bleed mitigate → `-InterimMitigate`, Convert explicit machineKey to AutoGen → `-ConvertExplicitKeysToAutoGen`, and **ASP.NET machine keys** → Off / Audit only / Rotate with repair / Rotate keys only.
