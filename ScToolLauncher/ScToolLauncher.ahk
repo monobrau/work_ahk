@@ -64,6 +64,8 @@ Tips
 - After you edit this script, use Reload. {1} does not reload the catalog.
 - Tokens and keys are only in the snippet you copy — they are not saved here.
 )", HotkeyLabel)
+; Tree order: CategoryOrder, then root tools before subfolders (A-Z), then
+; within each folder case-insensitive name order except ToolWorkflowChains.
 CategoryOrder := [
     "Updates",
     "ScreenConnect",
@@ -77,6 +79,22 @@ CategoryOrder := [
     "This PC",
     "Untested",
     "Clients"
+]
+; Workflow chains keep multi-step tools together; block sorts by the first name.
+; Keep in sync with linux/workshortcuts/sclauncher.py WORKFLOW_CHAINS.
+ToolWorkflowChains := [
+    ["Vulnerable software updater (catalog)", "Vulnerable Python cleanup"],
+    ["EOL dependency use", "EOL dependency audit GPO"],
+    ["Windows Update (quality)", "Windows Update (feature)", "Windows Update (BIOS / firmware)"],
+    ["Rogue instance IDs", "Remove rogue ScreenConnect"],
+    ["Webroot fleet status", "Webroot uninstall GPO"],
+    ["SentinelOne silent install", "SentinelOne unload (passphrase)"],
+    ["ConnectSecure silent install", "ConnectSecure agent repair + reinstall"],
+    ["Huntress silent install", "Verify scheduled reboot", "Cancel scheduled reboot"],
+    ["Automate agent uninstall", "Automate agent reinstall"],
+    ["PUP remnant cleanup", "PUP install block"],
+    ["Pale Moon Portable", "Run Pale Moon Portable"],
+    ["RemoteOps enroll (token)", "RemoteOps remove", "Active Directory review (over tunnel)"]
 ]
 
 ; TreeView (left) / options column (right) — side-by-side so short screens fit
@@ -96,6 +114,183 @@ Tools := [
         "Flags", "Help"
     ),
     ; --- Software updates ---
+    Map(
+        "Category", "Updates",
+        "Name", ".NET runtime / SDK patches",
+        "Summary", "Patches .NET Framework 3.5/4.x (ASP.NET) from Windows Update, with a Microsoft Update Catalog fallback for the CVE-2026-142748 fix. Patches installed .NET 6+ Runtime/Desktop/ASP.NET Core/IIS hosting bundle/SDK to the latest same-major security release only.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/DotNetUpdate",
+        "Fetch", "Contents",
+        "Path", "DotNetUpdate",
+        "Script", "Update-DotNetRuntimes.ps1",
+        "UaPrefix", "DotNetUpdate-bootstrap",
+        "UaVer", "1.1.1",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 1800000,
+        "Flags", "CheckOnly Force NoExit",
+        "Note", ".NET Framework updates need a restart to finish. Does not reboot. The IIS hosting bundle installer restarts IIS."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "Classic Teams remnants",
+        "Summary", "Finds leftover Classic / per-user Teams after cleanup; can remediate remnants.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/TeamsClassicRemnantCheck",
+        "Fetch", "Contents",
+        "Path", "TeamsClassicRemnantCheck",
+        "Script", "Test-ClassicTeamsRemnants.ps1",
+        "UaPrefix", "TeamsClassicRemnantCheck-bootstrap",
+        "UaVer", "1.2.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "Detailed Remediate NoExit"
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "Dell SupportAssist",
+        "Summary", "Updates Dell SupportAssist when it is already installed. Does not install it, and does not touch OS Recovery, Remediation, or TechHub.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/DellSupportAssistUpdate",
+        "Fetch", "Contents",
+        "Path", "DellSupportAssistUpdate",
+        "Script", "Update-DellSupportAssist.ps1",
+        "UaPrefix", "DellSupportAssistUpdate-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Force NoExit"
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "EOL dependency use",
+        "Summary", "Reports whether out-of-support runtimes are loaded (VC++ 2005-2013, .NET 3.1/5/6/7, Silverlight, old SQL client). Scan only measures the Security log. Apply audits sentinel DLLs and keeps process hit counts.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EolDependencyAudit",
+        "Fetch", "Contents",
+        "Path", "EolDependencyAudit",
+        "Script", "Invoke-EolDependencyAudit.ps1",
+        "UaPrefix", "EolDependencyAudit-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 600000,
+        "TimeoutUpdate", 600000,
+        "Flags", "EolAudit Force NoExit",
+        "Note", "Scan does not change auditing. Apply turns on File System success auditing and an execute audit on each sentinel DLL, then records which process loaded it. Event text is not saved. Apply stops if 4663 traffic is already over 64 MB/day unless Force is checked. Add a dependency by extending the catalog. Private DLL copies outside the catalog paths are not seen."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "EOL dependency audit GPO",
+        "Summary", "On a domain controller: downloads the audit script, stages it on NETLOGON, and creates the GPO. The task audits sentinel DLLs and keeps process hit counts.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EolDependencyAudit",
+        "Fetch", "Contents",
+        "Path", "EolDependencyAudit",
+        "Script", "Install-EolDependencyAuditGpo.ps1",
+        "UaPrefix", "EolDependencyAuditGpo-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "EolAuditGpo AlwaysNote",
+        "Note", "Run elevated on the domain controller. Scan is a dry run. Apply downloads the audit script from GitHub, stages it on NETLOGON, and creates the GPO. Blank domain uses this DC. Put an OU DN in to pilot. Link at the domain root includes servers. The task stops if 4663 traffic is already over 64 MB/day.",
+        "ClipboardNote", "NOTE: Run elevated on the domain controller. Apply downloads the audit script and creates the GPO. Pilot an OU before linking at the domain root. Servers are included. Event text is not saved."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "HP Image Assistant",
+        "Summary", "HP PCs only. Downloads HPIA, then installs SoftPaqs that can install unattended. Skips updates that need a person. Default does not reboot.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/HpImageAssistant",
+        "Fetch", "Contents",
+        "Path", "HpImageAssistant",
+        "Script", "Invoke-HpImageAssistant.ps1",
+        "UaPrefix", "HpImageAssistant-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 7200000,
+        "Flags", "CheckOnly Force AutoReboot NoExit",
+        "Note", "Non-HP PCs exit without changes. Apply uses /InstallType:AutoInstallable (SSM only). A silent BIOS package can still restart on its own. Leave Auto reboot off to stop on exit 3010. 2-hour timeout. Reload launcher after pull."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "HP Support Assistant",
+        "Summary", "Win10: uninstall HPSA by default (vuln SoftPaqs). Win11: update. Scan-only available.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/HpSupportAssistantUpdate",
+        "Fetch", "Contents",
+        "Path", "HpSupportAssistantUpdate",
+        "Script", "Update-HpSupportAssistant.ps1",
+        "UaPrefix", "HpSupportAssistantUpdate-bootstrap",
+        "UaVer", "1.2.2",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Uninstall Force NoExit"
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "Lenovo system update",
+        "Summary", "Lenovo PCs only. Installs driver, BIOS, and firmware updates that do not force a restart. Default does not reboot.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/LenovoSystemUpdate",
+        "Fetch", "Contents",
+        "Path", "LenovoSystemUpdate",
+        "Script", "Invoke-LenovoSystemUpdate.ps1",
+        "UaPrefix", "LenovoSystemUpdate-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 7200000,
+        "Flags", "CheckOnly Force AutoReboot NoExit",
+        "Note", "Non-Lenovo PCs exit without changes. Uses Commercial Vantage Lite and SU Helper, not the old System Update app. Apply skips BIOS packages that reboot on their own. The first run downloads about 657 MB. Leave Auto reboot off to stop on exit 3010. 2-hour timeout. Reload launcher after pull."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "Microsoft 365 Apps (Click-to-Run)",
+        "Summary", "Silent M365 Apps Click-to-Run check/update. Does not close Office unless you opt in.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/M365AppsUpdate",
+        "Fetch", "Contents",
+        "Path", "M365AppsUpdate",
+        "Script", "Update-M365Apps.ps1",
+        "UaPrefix", "M365AppsUpdate-bootstrap",
+        "UaVer", "1.1.1",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Force ForceAppShutdown NoExit"
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "Microsoft Edge",
+        "Summary", "Checks or updates installed Microsoft Edge stable. Does not install Edge when it is missing.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/MicrosoftEdgeUpdate",
+        "Fetch", "Contents",
+        "Path", "MicrosoftEdgeUpdate",
+        "Script", "Update-MicrosoftEdge.ps1",
+        "UaPrefix", "MicrosoftEdgeUpdate-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 180000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Force NoExit",
+        "Note", "Uses the Edge updater already on the PC. Open Edge windows can keep the old version until they close. Does not reboot. Reload launcher after pull."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "NemesIIS repair",
+        "Summary", "Installs the CVE-2026-105519 out-of-band Windows update (2026-12-10) and the CVE-2026-142748 .NET Framework update on any Windows PC or server, from Windows Update with a Microsoft Update Catalog fallback. Leaves .NET 6+ and the IIS hosting bundle alone. Server 2012/2012 R2 have no fix and are only reported.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
+        "Fetch", "Contents",
+        "Path", "NemesIIS",
+        "Script", "Repair-NemesIIS.ps1",
+        "UaPrefix", "NemesIIS-Repair-bootstrap",
+        "UaVer", "1.3.6",
+        "TimeoutScan", 1800000,
+        "TimeoutUpdate", 7200000,
+        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
+        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
+        "ClipboardNote", "NOTE: NemesIIS repair v1.3.6 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+    ),
+    Map(
+        "Category", "Updates",
+        "Name", "Visual C++ 2005-2013 redistributables",
+        "Summary", "Patches installed VC++ 2005/2008/2010/2012/2013 to the last security build. Does not add missing years. 2015+ stays on the vuln catalog winget IDs.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/VisualCppUpdate",
+        "Fetch", "Contents",
+        "Path", "VisualCppUpdate",
+        "Script", "Update-VisualCppRedistributables.ps1",
+        "UaPrefix", "VisualCppUpdate-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 1800000,
+        "Flags", "CheckOnly Force NoExit"
+    ),
     Map(
         "Category", "Updates",
         "Name", "Vulnerable software updater (catalog)",
@@ -175,167 +370,6 @@ Mozilla Firefox
     ),
     Map(
         "Category", "Updates",
-        "Name", "Microsoft 365 Apps (Click-to-Run)",
-        "Summary", "Silent M365 Apps Click-to-Run check/update. Does not close Office unless you opt in.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/M365AppsUpdate",
-        "Fetch", "Contents",
-        "Path", "M365AppsUpdate",
-        "Script", "Update-M365Apps.ps1",
-        "UaPrefix", "M365AppsUpdate-bootstrap",
-        "UaVer", "1.1.1",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Force ForceAppShutdown NoExit"
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "Microsoft Edge",
-        "Summary", "Checks or updates installed Microsoft Edge stable. Does not install Edge when it is missing.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/MicrosoftEdgeUpdate",
-        "Fetch", "Contents",
-        "Path", "MicrosoftEdgeUpdate",
-        "Script", "Update-MicrosoftEdge.ps1",
-        "UaPrefix", "MicrosoftEdgeUpdate-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 180000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Force NoExit",
-        "Note", "Uses the Edge updater already on the PC. Open Edge windows can keep the old version until they close. Does not reboot. Reload launcher after pull."
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", ".NET runtime / SDK patches",
-        "Summary", "Patches .NET Framework 3.5/4.x (ASP.NET) from Windows Update, with a Microsoft Update Catalog fallback for the CVE-2026-142748 fix. Patches installed .NET 6+ Runtime/Desktop/ASP.NET Core/IIS hosting bundle/SDK to the latest same-major security release only.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/DotNetUpdate",
-        "Fetch", "Contents",
-        "Path", "DotNetUpdate",
-        "Script", "Update-DotNetRuntimes.ps1",
-        "UaPrefix", "DotNetUpdate-bootstrap",
-        "UaVer", "1.1.1",
-        "TimeoutScan", 900000,
-        "TimeoutUpdate", 1800000,
-        "Flags", "CheckOnly Force NoExit",
-        "Note", ".NET Framework updates need a restart to finish. Does not reboot. The IIS hosting bundle installer restarts IIS."
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "Visual C++ 2005-2013 redistributables",
-        "Summary", "Patches installed VC++ 2005/2008/2010/2012/2013 to the last security build. Does not add missing years. 2015+ stays on the vuln catalog winget IDs.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/VisualCppUpdate",
-        "Fetch", "Contents",
-        "Path", "VisualCppUpdate",
-        "Script", "Update-VisualCppRedistributables.ps1",
-        "UaPrefix", "VisualCppUpdate-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 900000,
-        "TimeoutUpdate", 1800000,
-        "Flags", "CheckOnly Force NoExit"
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "EOL dependency use",
-        "Summary", "Reports whether out-of-support runtimes are loaded (VC++ 2005-2013, .NET 3.1/5/6/7, Silverlight, old SQL client). Scan only measures the Security log. Apply audits sentinel DLLs and keeps process hit counts.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EolDependencyAudit",
-        "Fetch", "Contents",
-        "Path", "EolDependencyAudit",
-        "Script", "Invoke-EolDependencyAudit.ps1",
-        "UaPrefix", "EolDependencyAudit-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 600000,
-        "TimeoutUpdate", 600000,
-        "Flags", "EolAudit Force NoExit",
-        "Note", "Scan does not change auditing. Apply turns on File System success auditing and an execute audit on each sentinel DLL, then records which process loaded it. Event text is not saved. Apply stops if 4663 traffic is already over 64 MB/day unless Force is checked. Add a dependency by extending the catalog. Private DLL copies outside the catalog paths are not seen."
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "EOL dependency audit GPO",
-        "Summary", "On a domain controller: downloads the audit script, stages it on NETLOGON, and creates the GPO. The task audits sentinel DLLs and keeps process hit counts.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EolDependencyAudit",
-        "Fetch", "Contents",
-        "Path", "EolDependencyAudit",
-        "Script", "Install-EolDependencyAuditGpo.ps1",
-        "UaPrefix", "EolDependencyAuditGpo-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "EolAuditGpo AlwaysNote",
-        "Note", "Run elevated on the domain controller. Scan is a dry run. Apply downloads the audit script from GitHub, stages it on NETLOGON, and creates the GPO. Blank domain uses this DC. Put an OU DN in to pilot. Link at the domain root includes servers. The task stops if 4663 traffic is already over 64 MB/day.",
-        "ClipboardNote", "NOTE: Run elevated on the domain controller. Apply downloads the audit script and creates the GPO. Pilot an OU before linking at the domain root. Servers are included. Event text is not saved."
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "HP Support Assistant",
-        "Summary", "Win10: uninstall HPSA by default (vuln SoftPaqs). Win11: update. Scan-only available.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/HpSupportAssistantUpdate",
-        "Fetch", "Contents",
-        "Path", "HpSupportAssistantUpdate",
-        "Script", "Update-HpSupportAssistant.ps1",
-        "UaPrefix", "HpSupportAssistantUpdate-bootstrap",
-        "UaVer", "1.2.2",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Uninstall Force NoExit"
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "HP Image Assistant",
-        "Summary", "HP PCs only. Downloads HPIA, then installs SoftPaqs that can install unattended. Skips updates that need a person. Default does not reboot.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/HpImageAssistant",
-        "Fetch", "Contents",
-        "Path", "HpImageAssistant",
-        "Script", "Invoke-HpImageAssistant.ps1",
-        "UaPrefix", "HpImageAssistant-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 900000,
-        "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly Force AutoReboot NoExit",
-        "Note", "Non-HP PCs exit without changes. Apply uses /InstallType:AutoInstallable (SSM only). A silent BIOS package can still restart on its own. Leave Auto reboot off to stop on exit 3010. 2-hour timeout. Reload launcher after pull."
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "Lenovo system update",
-        "Summary", "Lenovo PCs only. Installs driver, BIOS, and firmware updates that do not force a restart. Default does not reboot.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/LenovoSystemUpdate",
-        "Fetch", "Contents",
-        "Path", "LenovoSystemUpdate",
-        "Script", "Invoke-LenovoSystemUpdate.ps1",
-        "UaPrefix", "LenovoSystemUpdate-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 900000,
-        "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly Force AutoReboot NoExit",
-        "Note", "Non-Lenovo PCs exit without changes. Uses Commercial Vantage Lite and SU Helper, not the old System Update app. Apply skips BIOS packages that reboot on their own. The first run downloads about 657 MB. Leave Auto reboot off to stop on exit 3010. 2-hour timeout. Reload launcher after pull."
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "Dell SupportAssist",
-        "Summary", "Updates Dell SupportAssist when it is already installed. Does not install it, and does not touch OS Recovery, Remediation, or TechHub.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/DellSupportAssistUpdate",
-        "Fetch", "Contents",
-        "Path", "DellSupportAssistUpdate",
-        "Script", "Update-DellSupportAssist.ps1",
-        "UaPrefix", "DellSupportAssistUpdate-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Force NoExit"
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "Classic Teams remnants",
-        "Summary", "Finds leftover Classic / per-user Teams after cleanup; can remediate remnants.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/TeamsClassicRemnantCheck",
-        "Fetch", "Contents",
-        "Path", "TeamsClassicRemnantCheck",
-        "Script", "Test-ClassicTeamsRemnants.ps1",
-        "UaPrefix", "TeamsClassicRemnantCheck-bootstrap",
-        "UaVer", "1.2.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "Detailed Remediate NoExit"
-    ),
-    Map(
-        "Category", "Updates",
         "Name", "Windows Update (quality)",
         "Summary", "Pre-check then scan/install quality updates (CU, security, SSU). Default does not reboot.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/WindowsUpdate",
@@ -388,6 +422,20 @@ Mozilla Firefox
     ; --- ScreenConnect ---
     Map(
         "Category", "ScreenConnect",
+        "Name", "GPO / MSI finder",
+        "Summary", "Finds GPOs that deploy ScreenConnect/Control and related MSI share paths (domain join helpful).",
+        "DocsUrl", "https://github.com/monobrau/screenconnect-gpo-msi-finder",
+        "Fetch", "Raw",
+        "Owner", "monobrau",
+        "Repo", "screenconnect-gpo-msi-finder",
+        "Script", "Find-ScreenConnectGPO.ps1",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 300000,
+        "Flags", "ScanOnly Domain"
+    ),
+    Map(
+        "Category", "ScreenConnect",
         "Name", "Rogue instance IDs",
         "Summary", "Read-only. Prints each distinct ScreenConnect instance ID once. Live IDs that are not on the allow list are ROGUE. Event-only IDs are History.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/ScreenConnectRogueHunt",
@@ -417,36 +465,6 @@ Mozilla Firefox
     ),
     Map(
         "Category", "ScreenConnect",
-        "Name", "GPO / MSI finder",
-        "Summary", "Finds GPOs that deploy ScreenConnect/Control and related MSI share paths (domain join helpful).",
-        "DocsUrl", "https://github.com/monobrau/screenconnect-gpo-msi-finder",
-        "Fetch", "Raw",
-        "Owner", "monobrau",
-        "Repo", "screenconnect-gpo-msi-finder",
-        "Script", "Find-ScreenConnectGPO.ps1",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 300000,
-        "Flags", "ScanOnly Domain"
-    ),
-    Map(
-        "Category", "Untested",
-        "Name", "Deploy ScreenConnect client via GPO",
-        "Summary", "Stage a ScreenConnect client MSI on NETLOGON and install it with a workstation Immediate Task. Skips PCs that already have the client service.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/ScreenConnectGpoDeploy",
-        "Fetch", "Contents",
-        "Path", "ScreenConnectGpoDeploy",
-        "Script", "Install-ScreenConnectGPO.ps1",
-        "UaPrefix", "ScreenConnectGpoDeploy-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "ScreenConnectGpo AlwaysNote",
-        "Note", "Run elevated as Domain Admin on the client DC or RSAT box. Use the MSI from your ScreenConnect instance. Dry-run first. Pilot an OU before a domain link.",
-        "ClipboardNote", "NOTE: Run on a DC/RSAT box as Domain Admin. Dry-run first. The MSI path is on that machine. Workstations install at the next gpupdate when the client service is missing."
-    ),
-    Map(
-        "Category", "ScreenConnect",
         "Name", "Temp file cleanup",
         "Summary", "Removes stale ScreenConnect temp leftovers; reports CVE-2026-84869 client version; cleans Huntress staging IOCs. Dry-run first.",
         "DocsUrl", "https://github.com/monobrau/screenconnect-temp-cleanup",
@@ -459,48 +477,7 @@ Mozilla Firefox
         "TimeoutUpdate", 300000,
         "Flags", "Delete Force CacheBust"
     ),
-    ; --- OEM cleanup ---
-    Map(
-        "Category", "OEM",
-        "Folder", "HP",
-        "Name", "HP Touchpoint Analytics",
-        "Summary", "Detects/removes HP Touchpoint (Insights) Analytics service, tasks, and driver package. Dry-run first.",
-        "DocsUrl", "https://github.com/monobrau/hp-touchpointanalytics-cleanup",
-        "Fetch", "Raw",
-        "Owner", "monobrau",
-        "Repo", "hp-touchpointanalytics-cleanup",
-        "Script", "Remove-HPTouchpointAnalytics.ps1",
-        "UaVer", "1.2.0",
-        "TimeoutScan", 120000,
-        "TimeoutUpdate", 180000,
-        "Flags", "Delete BlockReinstall RemoveSupportAssistant CacheBust"
-    ),
-    Map(
-        "Category", "OEM",
-        "Folder", "HP",
-        "Name", "HP bloat / Wolf (mark05e gist)",
-        "Summary", "Downloads mark05e's Remove-HPbloatware.ps1 from GitHub gist and runs it. Removes HP AppX + Wolf / Sure Click / Sure Run / HPSA AppX. No dry-run.",
-        "Affects", "
-(Join`r`n
-No dry-run. One run removes:
-HP AppX / bloat packages the gist targets
-HP Wolf Security
-Sure Click
-Sure Run
-HP Support Assistant AppX
-)",
-        "DocsUrl", "https://gist.github.com/mark05e/a79221b4245962a477a49eb281d97388",
-        "Fetch", "IrmOutFile",
-        "Url", "https://gist.githubusercontent.com/mark05e/a79221b4245962a477a49eb281d97388/raw/Remove-HPbloatware.ps1",
-        "Script", "Remove-HPbloatware.ps1",
-        "TempName", "Remove-HPbloatware.ps1",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 600000,
-        "TimeoutUpdate", 600000,
-        "Flags", "RunOnly CacheBust RebootAdvisory AlwaysNote",
-        "Note", "Third-party gist (mark05e). Runs immediately — no scan/dry-run. Prefer elevated PowerShell. Reboot after Wolf uninstall, then Defender repair if Huntress still shows Defender Disabled.",
-        "ClipboardNote", "NOTE: mark05e HP bloat gist. No dry-run. Prefer elevated PowerShell. Reboot after. Then Defender repair if Wolf leftovers remain."
-    ),
+    ; --- OEM ---
     Map(
         "Category", "OEM",
         "Folder", "Dell",
@@ -534,7 +511,79 @@ HP Support Assistant AppX
         "Flags", "CheckOnly Remediate",
         "Note", "Prefer elevated PowerShell. Scan first. Apply removes TechHub, DTP, and SupportAssist. Dell Update stays."
     ),
-    ; --- AV ---
+    Map(
+        "Category", "OEM",
+        "Folder", "HP",
+        "Name", "HP bloat / Wolf (mark05e gist)",
+        "Summary", "Downloads mark05e's Remove-HPbloatware.ps1 from GitHub gist and runs it. Removes HP AppX + Wolf / Sure Click / Sure Run / HPSA AppX. No dry-run.",
+        "Affects", "
+(Join`r`n
+No dry-run. One run removes:
+HP AppX / bloat packages the gist targets
+HP Wolf Security
+Sure Click
+Sure Run
+HP Support Assistant AppX
+)",
+        "DocsUrl", "https://gist.github.com/mark05e/a79221b4245962a477a49eb281d97388",
+        "Fetch", "IrmOutFile",
+        "Url", "https://gist.githubusercontent.com/mark05e/a79221b4245962a477a49eb281d97388/raw/Remove-HPbloatware.ps1",
+        "Script", "Remove-HPbloatware.ps1",
+        "TempName", "Remove-HPbloatware.ps1",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 600000,
+        "TimeoutUpdate", 600000,
+        "Flags", "RunOnly CacheBust RebootAdvisory AlwaysNote",
+        "Note", "Third-party gist (mark05e). Runs immediately — no scan/dry-run. Prefer elevated PowerShell. Reboot after Wolf uninstall, then Defender repair if Huntress still shows Defender Disabled.",
+        "ClipboardNote", "NOTE: mark05e HP bloat gist. No dry-run. Prefer elevated PowerShell. Reboot after. Then Defender repair if Wolf leftovers remain."
+    ),
+    Map(
+        "Category", "OEM",
+        "Folder", "HP",
+        "Name", "HP Touchpoint Analytics",
+        "Summary", "Detects/removes HP Touchpoint (Insights) Analytics service, tasks, and driver package. Dry-run first.",
+        "DocsUrl", "https://github.com/monobrau/hp-touchpointanalytics-cleanup",
+        "Fetch", "Raw",
+        "Owner", "monobrau",
+        "Repo", "hp-touchpointanalytics-cleanup",
+        "Script", "Remove-HPTouchpointAnalytics.ps1",
+        "UaVer", "1.2.0",
+        "TimeoutScan", 120000,
+        "TimeoutUpdate", 180000,
+        "Flags", "Delete BlockReinstall RemoveSupportAssistant CacheBust"
+    ),
+    ; --- Antivirus ---
+    Map(
+        "Category", "Antivirus",
+        "Name", "Cylance / Webroot cleanup",
+        "Summary", "Offboarding / leftover cleanup after migrating off Cylance or Webroot (OpenText CEP). Uninstall + residual sweep. Dry-run first; elevated delete. Prefer PowerShell/SYSTEM.",
+        "DocsUrl", "https://github.com/monobrau/windows-av-cleanup",
+        "Fetch", "Contents",
+        "Owner", "monobrau",
+        "Repo", "windows-av-cleanup",
+        "Script", "Remove-Antivirus.ps1",
+        "UaPrefix", "windows-av-cleanup-bootstrap",
+        "UaVer", "1.1.1",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 300000,
+        "Flags", "Delete Force Vendor",
+        "Note", "Use when offboarding the vendor or cleaning remnants after cutover — not for managing an active AV install. Prefer deactivate in the vendor console first. Delete needs elevation (PowerShell/SYSTEM). Password/keycode only if Vendor is Cylance or Webroot (not All). Reboot if drivers stay locked."
+    ),
+    Map(
+        "Category", "Antivirus",
+        "Name", "McAfee remnant cleanup",
+        "Summary", "Detects leftover McAfee AppX + Program Files\McAfee; Remediate kills processes and removes remnants.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/McAfeeRemnantCleanup",
+        "Fetch", "Contents",
+        "Path", "McAfeeRemnantCleanup",
+        "Script", "Remove-McAfeeRemnants.ps1",
+        "UaPrefix", "McAfeeRemnantCleanup-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 180000,
+        "TimeoutUpdate", 300000,
+        "Flags", "CheckOnly Remediate",
+        "Note", "Prefer elevated PowerShell. Scan first; Remediate removes AppX + folder."
+    ),
     Map(
         "Category", "Antivirus",
         "Name", "Windows Defender repair",
@@ -550,23 +599,6 @@ HP Support Assistant AppX
         "Flags", "CheckOnly ResetPlatform BackstageOnly",
         "Note", "PowerShell / SYSTEM only. Scan = services + RTP + tamper. Apply: enable disabled services, clear Disable* / PassiveMode policy, start WinDefend family, Set-MpPreference, retry once. Nuclear optional.",
         "ClipboardNote", "NOTE: Elevated PowerShell / SYSTEM only. Scan does not change anything. Apply is a full RTP repair (services + policy + preferences)."
-    ),
-    Map(
-        "Category", "Antivirus",
-        "Folder", "Webroot",
-        "Name", "Webroot uninstall GPO",
-        "Summary", "Create a GPO Immediate Task: optional silent WRSA /autouninstall, then leftover sweep (services, folders, registry, drivers). Run on the client DC or RSAT box.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/WebrootUninstallGpo",
-        "Fetch", "Contents",
-        "Path", "WebrootUninstallGpo",
-        "Script", "New-WebrootUninstallGpo.ps1",
-        "UaPrefix", "WebrootUninstallGpo-bootstrap",
-        "UaVer", "1.1.0",
-        "TimeoutScan", 180000,
-        "TimeoutUpdate", 900000,
-        "Flags", "WebrootUninstallGpo AlwaysNote",
-        "Note", "Run elevated as Domain Admin on the client DC or RSAT box. Optional site key is written into SYSVOL (domain computers can read it). Immediate Task also sweeps leftovers. Prefer elevated PowerShell.",
-        "ClipboardNote", "NOTE: Run on a DC/RSAT box as Domain Admin. Dry-run first. Apply updates the existing Uninstall Webroot GPO. On a test PC: gpupdate /force. Reboot if a driver is locked."
     ),
     Map(
         "Category", "Antivirus",
@@ -587,18 +619,85 @@ HP Support Assistant AppX
     ),
     Map(
         "Category", "Antivirus",
-        "Name", "McAfee remnant cleanup",
-        "Summary", "Detects leftover McAfee AppX + Program Files\McAfee; Remediate kills processes and removes remnants.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/McAfeeRemnantCleanup",
+        "Folder", "Webroot",
+        "Name", "Webroot uninstall GPO",
+        "Summary", "Create a GPO Immediate Task: optional silent WRSA /autouninstall, then leftover sweep (services, folders, registry, drivers). Run on the client DC or RSAT box.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/WebrootUninstallGpo",
         "Fetch", "Contents",
-        "Path", "McAfeeRemnantCleanup",
-        "Script", "Remove-McAfeeRemnants.ps1",
-        "UaPrefix", "McAfeeRemnantCleanup-bootstrap",
-        "UaVer", "1.0.0",
+        "Path", "WebrootUninstallGpo",
+        "Script", "New-WebrootUninstallGpo.ps1",
+        "UaPrefix", "WebrootUninstallGpo-bootstrap",
+        "UaVer", "1.1.0",
         "TimeoutScan", 180000,
+        "TimeoutUpdate", 900000,
+        "Flags", "WebrootUninstallGpo AlwaysNote",
+        "Note", "Run elevated as Domain Admin on the client DC or RSAT box. Optional site key is written into SYSVOL (domain computers can read it). Immediate Task also sweeps leftovers. Prefer elevated PowerShell.",
+        "ClipboardNote", "NOTE: Run on a DC/RSAT box as Domain Admin. Dry-run first. Apply updates the existing Uninstall Webroot GPO. On a test PC: gpupdate /force. Reboot if a driver is locked."
+    ),
+    ; --- Hardening ---
+    Map(
+        "Category", "Hardening",
+        "Name", "Disable PowerShell 2.0",
+        "Summary", "Disable the Windows PowerShell 2.0 optional features (MicrosoftWindowsPowerShellV2 and V2Root). Apply only. Does not restart the PC.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/PowerShellV2Disable",
+        "Fetch", "Contents",
+        "Path", "PowerShellV2Disable",
+        "Script", "Disable-PowerShellV2.ps1",
+        "UaPrefix", "PowerShellV2Disable-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
         "TimeoutUpdate", 300000,
-        "Flags", "CheckOnly Remediate",
-        "Note", "Prefer elevated PowerShell. Scan first; Remediate removes AppX + folder."
+        "Flags", "RunOnly NoExit AlwaysNote",
+        "Note", "Prefer elevated PowerShell. No scan/dry-run. DISM disable, no reboot. Already disabled or missing counts as done. Restart later if a scanner finding stays open.",
+        "ClipboardNote", "NOTE: Disables PowerShell 2.0 optional features. Does not reboot. Restart later if the scanner still shows the finding. Prefer elevated PowerShell."
+    ),
+    Map(
+        "Category", "Hardening",
+        "Name", "MMIO stale data",
+        "Summary", "Set the Intel MMIO stale-data registry mitigation (CVE-2022-21123 and related). Does not install anything or reboot. AMD is left alone.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/MmioStaleData",
+        "Fetch", "Contents",
+        "Path", "MmioStaleData",
+        "Script", "Enable-MmioStaleDataMitigation.ps1",
+        "UaPrefix", "MmioStaleData-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 120000,
+        "TimeoutUpdate", 120000,
+        "Flags", "CheckOnly Remediate NoExit",
+        "Note", "Prefer elevated PowerShell. Scan reports CPU, BIOS, and the current override. Apply writes 72 when Hyper-Threading is on, or 8264 when it is already off. It does not turn Hyper-Threading off, and it does not replace a value that is already set. AMD is a false positive. Restart is required and is not done here. BHI (8388680 / 8396872) is -IncludeBhi, which this button does not pass.",
+        "ClipboardNote", "NOTE: Scan is dry-run. Apply sets FeatureSettingsOverride for Intel MMIO stale data only when the keys are missing. Does not reboot. AMD is not changed."
+    ),
+    Map(
+        "Category", "Hardening",
+        "Name", "Speculative Store Bypass",
+        "Summary", "Enable the Windows CVE-2018-3639 SSBD mitigation by OR-ing bit 8 into FeatureSettingsOverride. Other mitigation bits stay. Does not install updates or reboot.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/SpeculativeStoreBypass",
+        "Fetch", "Contents",
+        "Path", "SpeculativeStoreBypass",
+        "Script", "Enable-SpeculativeStoreBypass.ps1",
+        "UaPrefix", "SpeculativeStoreBypass-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 120000,
+        "TimeoutUpdate", 120000,
+        "Flags", "CheckOnly Remediate NoExit",
+        "Note", "Prefer elevated PowerShell. Scan reports the registry bits and a microcode hint. Apply does not install Windows updates or OEM firmware, and it does not reboot. A finding that still says Updates Required needs the Windows Update quality tool and the PC maker firmware.",
+        "ClipboardNote", "NOTE: Scan is dry-run. Apply sets the SSBD registry bits only. Does not install updates or reboot."
+    ),
+    Map(
+        "Category", "Hardening",
+        "Name", "WinVerifyTrust padding check",
+        "Summary", "Enable the CVE-2013-3900 Authenticode padding check. Writes EnableCertPaddingCheck=1 in the 64-bit and 32-bit registry views. Does not restart the PC.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/WinVerifyTrustPadding",
+        "Fetch", "Contents",
+        "Path", "WinVerifyTrustPadding",
+        "Script", "Enable-WinVerifyTrustPaddingCheck.ps1",
+        "UaPrefix", "WinVerifyTrustPadding-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 120000,
+        "TimeoutUpdate", 120000,
+        "Flags", "CheckOnly Remediate NoExit",
+        "Note", "Prefer elevated PowerShell. Scan reports both registry views. Apply writes DWORD 1 where it is missing. Restart before the check takes effect. Signed installers with extra signature data are treated as unsigned after that restart.",
+        "ClipboardNote", "NOTE: Scan is dry-run. Apply sets EnableCertPaddingCheck. Does not reboot. Restart before the stricter check is active."
     ),
     ; --- Agents ---
     Map(
@@ -627,6 +726,40 @@ HP Support Assistant AppX
         "Flags", "RunOnly SentinelOneUnload AlwaysNote",
         "Note", "Passphrase below is not saved. Prefer elevated PowerShell. This unloads the agent with SentinelCtl unload -slam.",
         "ClipboardNote", "NOTE: Uninstall passphrase is embedded in this clipboard snippet only. Do not paste into tickets/git. Prefer elevated PowerShell."
+    ),
+    Map(
+        "Category", "Agents",
+        "Folder", "Automate",
+        "Name", "Automate agent uninstall",
+        "Summary", "Scan or remove the ConnectWise Automate (LabTech) remote agent. ScreenConnect and the Automate Control Center stay. Probe agents need Force.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/AutomateUninstall",
+        "Fetch", "Contents",
+        "Path", "AutomateUninstall",
+        "Script", "Uninstall-AutomateAgent.ps1",
+        "UaPrefix", "AutomateUninstall-bootstrap",
+        "UaVer", "1.1.0",
+        "TimeoutScan", 180000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Remediate Force AlwaysNote",
+        "Note", "Prefer elevated PowerShell. Scan first. Apply removes LTService / LTSvc / the remote-agent ARP entry only. ScreenConnect stays. Force is required for a probe agent.",
+        "ClipboardNote", "NOTE: Removes the Automate/LabTech agent only. ScreenConnect stays. Probe agents need Force. Reboot and run again if leftovers remain."
+    ),
+    Map(
+        "Category", "Agents",
+        "Folder", "Automate",
+        "Name", "Automate agent reinstall",
+        "Summary", "Reinstall the Automate agent from the server, location, and cached MSI already on this PC. No installer token. ScreenConnect stays. The new check-in gets a new agent ID in the same location.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/AutomateUninstall",
+        "Fetch", "Contents",
+        "Path", "AutomateUninstall",
+        "Script", "Uninstall-AutomateAgent.ps1",
+        "UaPrefix", "AutomateUninstall-bootstrap",
+        "UaVer", "1.1.0",
+        "TimeoutScan", 180000,
+        "TimeoutUpdate", 900000,
+        "Flags", "CheckOnly Reinstall Force AlwaysNote",
+        "Note", "Prefer elevated PowerShell. Scan shows the server, location, and cached MSI. Apply copies that MSI (or downloads one from the recorded server), uninstalls, then installs with the same server and location. Nothing is removed if no installer can be found. Probe agents need Force.",
+        "ClipboardNote", "NOTE: Reinstalls from this PC only. No token. New agent ID, same location. ScreenConnect stays. Probe agents need Force."
     ),
     Map(
         "Category", "Agents",
@@ -703,74 +836,34 @@ HP Support Assistant AppX
         "Flags", "RunOnly",
         "Note", "Prefer elevated PowerShell if the reboot was armed as SYSTEM."
     ),
+    ; --- Power ---
     Map(
-        "Category", "Agents",
-        "Folder", "Automate",
-        "Name", "Automate agent uninstall",
-        "Summary", "Scan or remove the ConnectWise Automate (LabTech) remote agent. ScreenConnect and the Automate Control Center stay. Probe agents need Force.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/AutomateUninstall",
-        "Fetch", "Contents",
-        "Path", "AutomateUninstall",
-        "Script", "Uninstall-AutomateAgent.ps1",
-        "UaPrefix", "AutomateUninstall-bootstrap",
-        "UaVer", "1.1.0",
-        "TimeoutScan", 180000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Remediate Force AlwaysNote",
-        "Note", "Prefer elevated PowerShell. Scan first. Apply removes LTService / LTSvc / the remote-agent ARP entry only. ScreenConnect stays. Force is required for a probe agent.",
-        "ClipboardNote", "NOTE: Removes the Automate/LabTech agent only. ScreenConnect stays. Probe agents need Force. Reboot and run again if leftovers remain."
+        "Category", "Power",
+        "Name", "No sleep or hibernate while plugged in",
+        "Summary", "Sets the active power plan so a plugged-in PC does not sleep or hibernate on idle. Battery, display, lid, and power buttons stay as they are.",
+        "Fetch", "Inline",
+        "ScanBody", "$scheme=(powercfg /getactivescheme) -join ' '; Write-Output $scheme; foreach($a in @(@('STANDBYIDLE','Sleep'),@('HIBERNATEIDLE','Hibernate'))){ $raw=powercfg /q SCHEME_CURRENT SUB_SLEEP $a[0] 2>&1 | Out-String; $m=[regex]::Match($raw,'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)'); if(-not $m.Success){ Write-Output ($a[1]+' on AC: not in this plan') } else { $n=[Convert]::ToInt32($m.Groups[1].Value,16); Write-Output ($a[1]+' on AC: '+$(if($n -eq 0){'Never'}else{[string]$n+' min'})) } }; Write-Output 'No changes. Battery, display, lid, and power buttons were not read for a change.'",
+        "ApplyBody", "foreach($pair in @(@('standby-timeout-ac','Sleep'),@('hibernate-timeout-ac','Hibernate'))){ $err=powercfg /change $pair[0] 0 2>&1 | Out-String; if($LASTEXITCODE -ne 0){ Write-Output ($pair[1]+' on AC was not changed: '+$err.Trim()) } }; $scheme=(powercfg /getactivescheme) -join ' '; Write-Output $scheme; foreach($a in @(@('STANDBYIDLE','Sleep'),@('HIBERNATEIDLE','Hibernate'))){ $raw=powercfg /q SCHEME_CURRENT SUB_SLEEP $a[0] 2>&1 | Out-String; $m=[regex]::Match($raw,'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)'); if(-not $m.Success){ Write-Output ($a[1]+' on AC: not in this plan') } else { $n=[Convert]::ToInt32($m.Groups[1].Value,16); Write-Output ($a[1]+' on AC: '+$(if($n -eq 0){'Never'}else{[string]$n+' min'})) } }; Write-Output 'Battery, display, lid, and power buttons were left alone.'",
+        "TimeoutScan", 60000,
+        "TimeoutUpdate", 60000,
+        "Flags", "PowerIdle AlwaysNote",
+        "Note", "Prefer elevated PowerShell. Show first. Apply changes only the active plan: plugged-in sleep and hibernate idle become Never. A domain power policy can put the timeouts back.",
+        "ClipboardNote", "NOTE: Active plan only. Plugged-in sleep and hibernate idle set to Never. Battery, display, lid, and buttons are unchanged. A domain power policy can overwrite this."
     ),
     Map(
-        "Category", "Agents",
-        "Folder", "Automate",
-        "Name", "Automate agent reinstall",
-        "Summary", "Reinstall the Automate agent from the server, location, and cached MSI already on this PC. No installer token. ScreenConnect stays. The new check-in gets a new agent ID in the same location.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/AutomateUninstall",
-        "Fetch", "Contents",
-        "Path", "AutomateUninstall",
-        "Script", "Uninstall-AutomateAgent.ps1",
-        "UaPrefix", "AutomateUninstall-bootstrap",
-        "UaVer", "1.1.0",
-        "TimeoutScan", 180000,
-        "TimeoutUpdate", 900000,
-        "Flags", "CheckOnly Reinstall Force AlwaysNote",
-        "Note", "Prefer elevated PowerShell. Scan shows the server, location, and cached MSI. Apply copies that MSI (or downloads one from the recorded server), uninstalls, then installs with the same server and location. Nothing is removed if no installer can be found. Probe agents need Force.",
-        "ClipboardNote", "NOTE: Reinstalls from this PC only. No token. New agent ID, same location. ScreenConnect stays. Probe agents need Force."
+        "Category", "Power",
+        "Name", "Turn Fast Startup off",
+        "Summary", "Sets HiberbootEnabled to 0 so shutdown does a full shutdown. Does not turn hibernate off and does not remove the hibernation file.",
+        "Fetch", "Inline",
+        "ScanBody", "$p='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; $v=(Get-ItemProperty -LiteralPath $p -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled; if($null -eq $v){ Write-Output 'HiberbootEnabled: missing (Fast Startup off)' } elseif([int]$v -eq 0){ Write-Output 'HiberbootEnabled: 0 (Fast Startup off)' } else { Write-Output ('HiberbootEnabled: '+[string]([int]$v)+' (Fast Startup on)') }; Write-Output 'Hibernate was not turned off.'",
+        "ApplyBody", "$p='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; if(-not (Test-Path -LiteralPath $p)){ New-Item -Path $p -Force | Out-Null }; New-ItemProperty -LiteralPath $p -Name HiberbootEnabled -PropertyType DWord -Value 0 -Force | Out-Null; $v=[int](Get-ItemProperty -LiteralPath $p -Name HiberbootEnabled).HiberbootEnabled; Write-Output ('HiberbootEnabled: '+[string]$v+' (Fast Startup '+$(if($v -eq 0){'off'}else{'still on'})+')'); Write-Output 'Takes effect on the next shutdown. Hibernate was not turned off.'",
+        "TimeoutScan", 60000,
+        "TimeoutUpdate", 60000,
+        "Flags", "FastStartup AlwaysNote",
+        "Note", "Prefer elevated PowerShell. Show first. Apply writes HiberbootEnabled 0 only. Hibernate stays available. The next shutdown is a full shutdown. A domain policy can turn Fast Startup back on.",
+        "ClipboardNote", "NOTE: HiberbootEnabled set to 0. Hibernate stays available. Takes effect on the next shutdown. A domain policy can turn Fast Startup back on."
     ),
-    Map(
-        "Category", "Untested",
-        "Name", "Automate GPO deploy",
-        "Summary", "Download the location MSI+MST, bake the transform, stage on NETLOGON, and create a startup-script GPO. Run on the client DC or RSAT box.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/AutomateGpoDeploy",
-        "Fetch", "Contents",
-        "Path", "AutomateGpoDeploy",
-        "Script", "Install-AutomateGPO.ps1",
-        "UaPrefix", "AutomateGpoDeploy-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 900000,
-        "TimeoutUpdate", 900000,
-        "Flags", "AutomateGpo AlwaysNote",
-        "Note", "Paste deployment ticket reads the clipboard and fills the server, location, client, and Windows MSI token. Nothing is saved. Run elevated as Domain Admin on the client DC or RSAT box, not on a workstation.",
-        "ClipboardNote", "NOTE: Installer token is in this snippet. Do not paste into tickets/git. Run on a DC/RSAT box as Domain Admin. Dry-run first. Clients need a reboot after the GPO is linked."
-    ),
-    ; --- IR / forensics ---
-    Map(
-        "Category", "Forensics",
-        "Name", "HarkinsCollector (event logs)",
-        "Summary", "IR event-log + artifact collector (ExceedingLife). Writes zip under C:\ForensicLogs. Needs elevation; Process Bypass for the downloaded script.",
-        "DocsUrl", "https://github.com/ExceedingLife/HarkinsCollector",
-        "Fetch", "IrmOutFile",
-        "Owner", "ExceedingLife",
-        "Repo", "HarkinsCollector",
-        "Script", "HarkinsCollectorV2.ps1",
-        "TempName", "HarkinsCollectorV2.ps1",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 900000,
-        "TimeoutUpdate", 900000,
-        "Flags", "ScanOnly CacheBust AlwaysNote",
-        "Note", "Collects EVTX + artifacts to C:\ForensicLogs\<host>_<stamp>.zip. Prefer elevated PowerShell. Long-running.",
-        "ClipboardNote", "NOTE: Output zip under C:\ForensicLogs\. Prefer elevated session. Collection can take several minutes."
-    ),
+    ; --- Forensics ---
     Map(
         "Category", "Forensics",
         "Name", "Forensic Investigator (Sysinternals)",
@@ -788,6 +881,23 @@ HP Support Assistant AppX
         "DefaultArgs", '-OutputPath "C:\SecurityReports"',
         "Note", "Sysinternals + all-user Downloads/Desktop + prefetch/tasks/users + EVTX. Reports → C:\SecurityReports. Elevate. VT off in this one-liner. Long-running.",
         "ClipboardNote", "NOTE: One zip plus .sha256 under C:\SecurityReports. Loose CSVs and EventLogs/Artifacts folders are deleted after the zip is written. Prefer elevated. No VirusTotal."
+    ),
+    Map(
+        "Category", "Forensics",
+        "Name", "HarkinsCollector (event logs)",
+        "Summary", "IR event-log + artifact collector (ExceedingLife). Writes zip under C:\ForensicLogs. Needs elevation; Process Bypass for the downloaded script.",
+        "DocsUrl", "https://github.com/ExceedingLife/HarkinsCollector",
+        "Fetch", "IrmOutFile",
+        "Owner", "ExceedingLife",
+        "Repo", "HarkinsCollector",
+        "Script", "HarkinsCollectorV2.ps1",
+        "TempName", "HarkinsCollectorV2.ps1",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 900000,
+        "Flags", "ScanOnly CacheBust AlwaysNote",
+        "Note", "Collects EVTX + artifacts to C:\ForensicLogs\<host>_<stamp>.zip. Prefer elevated PowerShell. Long-running.",
+        "ClipboardNote", "NOTE: Output zip under C:\ForensicLogs\. Prefer elevated session. Collection can take several minutes."
     ),
     Map(
         "Category", "Forensics",
@@ -849,7 +959,23 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Note", "Prefer elevated PowerShell. Scan lists the program names and changes nothing. Apply blocks those .exe names. The person who opens one sees a warning and the program does not start. Re-apply after adding a family to the cleanup catalog. A renamed installer is not blocked. EDR may alert on the block entries.",
         "ClipboardNote", "NOTE: Same catalog as PUP remnant cleanup. Scan lists names only. Apply blocks them and shows a warning. Re-apply after a new family is added. Renamed installers are not blocked."
     ),
-    ; --- M365 / Exchange ---
+    ; --- Microsoft 365 ---
+    Map(
+        "Category", "Microsoft 365",
+        "Name", "Entra users, service accounts, BitLocker",
+        "Summary", "Export the Entra authorized-user list, likely service accounts, and Intune BitLocker status per workstation. Saves under OneDrive.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EntraIntuneEvidence",
+        "Fetch", "Contents",
+        "Path", "EntraIntuneEvidence",
+        "Script", "Get-EntraIntuneEvidence.ps1",
+        "UaPrefix", "EntraIntuneEvidence-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "RunOnly AlwaysNote BackstageOnly",
+        "Note", "Paste the PowerShell one-liner into Backstage or a local window on this PC, not a client session. Signs into Microsoft Graph and writes AuthorizedUsers.csv, ServiceAccounts.csv, and BitLocker-Workstations.csv under OneDrive\EntraIntuneEvidence. Review the service-account file before you send it.",
+        "ClipboardNote", "NOTE: Admin PC Backstage PowerShell. Exports authorized users, likely service accounts, and BitLocker per workstation to OneDrive. Review ServiceAccounts.csv before sending."
+    ),
     Map(
         "Category", "Microsoft 365",
         "Name", "Inky / IPW transport rules",
@@ -884,22 +1010,6 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
     ),
     Map(
         "Category", "Microsoft 365",
-        "Name", "Entra users, service accounts, BitLocker",
-        "Summary", "Export the Entra authorized-user list, likely service accounts, and Intune BitLocker status per workstation. Saves under OneDrive.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EntraIntuneEvidence",
-        "Fetch", "Contents",
-        "Path", "EntraIntuneEvidence",
-        "Script", "Get-EntraIntuneEvidence.ps1",
-        "UaPrefix", "EntraIntuneEvidence-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "RunOnly AlwaysNote BackstageOnly",
-        "Note", "Paste the PowerShell one-liner into Backstage or a local window on this PC, not a client session. Signs into Microsoft Graph and writes AuthorizedUsers.csv, ServiceAccounts.csv, and BitLocker-Workstations.csv under OneDrive\EntraIntuneEvidence. Review the service-account file before you send it.",
-        "ClipboardNote", "NOTE: Admin PC Backstage PowerShell. Exports authorized users, likely service accounts, and BitLocker per workstation to OneDrive. Review ServiceAccounts.csv before sending."
-    ),
-    Map(
-        "Category", "Microsoft 365",
         "Name", "M365 access review",
         "Summary", "Export one row per Entra user for an access review. The workbook is the user list. Summary and suggestions are optional.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/EntraIntuneEvidence",
@@ -914,7 +1024,7 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Note", "Paste the PowerShell one-liner into Backstage or a local window on this PC, not a client session. Signs into Microsoft Graph and writes the user list workbook under OneDrive\EntraIntuneEvidence. Leave the option off for the user list only. Check it to add summary counts and suggestions.",
         "ClipboardNote", "NOTE: Admin PC Backstage PowerShell. User-list workbook under OneDrive. Summary and suggestions are included only when that option is checked."
     ),
-    ; --- Untested (move here until validated) ---
+    ; --- This PC ---
     Map(
         "Category", "This PC",
         "Name", "Pale Moon Portable",
@@ -947,6 +1057,55 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Note", "Paste the PowerShell one-liner into Backstage or a local window on this PC, not a client session. Starts C:\ProgramData\PaleMoonPortable\Palemoon-Portable.exe. Run the install tool first.",
         "ClipboardNote", "NOTE: This PC only. Launches C:\ProgramData\PaleMoonPortable. Does not download. Install first."
     ),
+    ; --- Untested ---
+    Map(
+        "Category", "Untested",
+        "Name", "Automate GPO deploy",
+        "Summary", "Download the location MSI+MST, bake the transform, stage on NETLOGON, and create a startup-script GPO. Run on the client DC or RSAT box.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/AutomateGpoDeploy",
+        "Fetch", "Contents",
+        "Path", "AutomateGpoDeploy",
+        "Script", "Install-AutomateGPO.ps1",
+        "UaPrefix", "AutomateGpoDeploy-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 900000,
+        "Flags", "AutomateGpo AlwaysNote",
+        "Note", "Paste deployment ticket reads the clipboard and fills the server, location, client, and Windows MSI token. Nothing is saved. Run elevated as Domain Admin on the client DC or RSAT box, not on a workstation.",
+        "ClipboardNote", "NOTE: Installer token is in this snippet. Do not paste into tickets/git. Run on a DC/RSAT box as Domain Admin. Dry-run first. Clients need a reboot after the GPO is linked."
+    ),
+    Map(
+        "Category", "Untested",
+        "Name", "Deploy ScreenConnect client via GPO",
+        "Summary", "Stage a ScreenConnect client MSI on NETLOGON and install it with a workstation Immediate Task. Skips PCs that already have the client service.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/ScreenConnectGpoDeploy",
+        "Fetch", "Contents",
+        "Path", "ScreenConnectGpoDeploy",
+        "Script", "Install-ScreenConnectGPO.ps1",
+        "UaPrefix", "ScreenConnectGpoDeploy-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "ScreenConnectGpo AlwaysNote",
+        "Note", "Run elevated as Domain Admin on the client DC or RSAT box. Use the MSI from your ScreenConnect instance. Dry-run first. Pilot an OU before a domain link.",
+        "ClipboardNote", "NOTE: Run on a DC/RSAT box as Domain Admin. Dry-run first. The MSI path is on that machine. Workstations install at the next gpupdate when the client service is missing."
+    ),
+    Map(
+        "Category", "Untested",
+        "Name", "NemesIIS compromise check",
+        "Summary", "Read-only NemesIIS (CVE-2026-142748) check for IIS servers, script by JV. Looks for cleared event logs, svc_iis and new admin or Remote Desktop accounts, Defender exclusions, PowerShell copies, new tasks and services, new .aspx/.ashx/.asmx files, o_* and hidden ProgramData drops, w3wp.exe starting csc/vbc, long IIS requests with no User-Agent, and a missing .NET Framework patch. CSV to C:\Users\Public\NemesIIS-Check.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
+        "Fetch", "Contents",
+        "Path", "NemesIIS",
+        "Script", "Check-NemesIIS.ps1",
+        "UaPrefix", "NemesIIS-bootstrap",
+        "UaVer", "1.3.6",
+        "TimeoutScan", 1800000,
+        "TimeoutUpdate", 1800000,
+        "Flags", "ScanOnly NoExit AlwaysNote",
+        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run the .NET updater for that.",
+        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
+    ),
     Map(
         "Category", "Untested",
         "Name", "PHP use",
@@ -962,118 +1121,6 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "Flags", "ScanOnly NoExit AlwaysNote",
         "Note", "Read-only on workstations and Windows Server. Servers are not skipped. The download is pinned to a commit and checked with SHA256. USING PHP means a process, IIS, Apache, nginx, Caddy, a service, or a scheduled task is set up to run it. INSTALLED means the program was found. PHP inside WSL and Docker is not checked.",
         "ClipboardNote", "NOTE: Read-only. USING PHP means it is running or set up to run. INSTALLED means the program files were found. The Note line says what was not searched."
-    ),
-    Map(
-        "Category", "Clients",
-        "Name", "Outlook disable local cache",
-        "Summary", "Force classic Outlook online-only for every profile on a shared lab PC, including the Default profile. Clean up also deletes .ost and .nst files. PST archives stay.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/OutlookDisableCache",
-        "Fetch", "Contents",
-        "Path", "OutlookDisableCache",
-        "Script", "Disable-OutlookLocalCache.ps1",
-        "UaPrefix", "OutlookDisableCache-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Remediate NoExit",
-        "Note", "Prefer elevated PowerShell. Scan lists each profile and the cache size. Clean up writes the online-mode policy and deletes .ost/.nst. Classic Outlook closes first. A domain GPO that turns Cached Exchange Mode back on will overwrite this.",
-        "ClipboardNote", "NOTE: Scan is dry-run. Clean up forces online mode and deletes .ost/.nst. PST archives are kept. Run elevated."
-    ),
-    Map(
-        "Category", "Clients",
-        "Name", "Stale user profiles",
-        "Summary", "On a shared lab PC, list Windows user profiles older than the age you pick (default 2 months), then remove only that list. Accounts stay.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/StaleUserProfile",
-        "Fetch", "Contents",
-        "Path", "StaleUserProfile",
-        "Script", "Remove-StaleUserProfile.ps1",
-        "UaPrefix", "StaleUserProfile-bootstrap",
-        "UaVer", "1.2.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 600000,
-        "Flags", "CheckOnly Remediate NoExit AlwaysNote StaleAge",
-        "Note", "Prefer elevated PowerShell on the lab PC. Older than sets the cutoff. The default is 2 calendar months. Months count back on the calendar. Weeks are 7 days. Scan lists profiles whose last logoff or NTUSER.DAT is older than that. The Windows last-use time is ignored. Clean up removes those profile folders only. The signed-in user, loaded profiles, Windows service profiles, the built-in Administrator, and direct members of local Administrators stay. The user account is not deleted.",
-        "ClipboardNote", "NOTE: Scan lists what would be removed. Age is last logoff or NTUSER.DAT. The cutoff is the age selected in the launcher. Default is 2 months. Clean up removes those profiles only. Accounts stay. Run elevated."
-    ),
-    Map(
-        "Category", "Hardening",
-        "Name", "WinVerifyTrust padding check",
-        "Summary", "Enable the CVE-2013-3900 Authenticode padding check. Writes EnableCertPaddingCheck=1 in the 64-bit and 32-bit registry views. Does not restart the PC.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/WinVerifyTrustPadding",
-        "Fetch", "Contents",
-        "Path", "WinVerifyTrustPadding",
-        "Script", "Enable-WinVerifyTrustPaddingCheck.ps1",
-        "UaPrefix", "WinVerifyTrustPadding-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 120000,
-        "TimeoutUpdate", 120000,
-        "Flags", "CheckOnly Remediate NoExit",
-        "Note", "Prefer elevated PowerShell. Scan reports both registry views. Apply writes DWORD 1 where it is missing. Restart before the check takes effect. Signed installers with extra signature data are treated as unsigned after that restart.",
-        "ClipboardNote", "NOTE: Scan is dry-run. Apply sets EnableCertPaddingCheck. Does not reboot. Restart before the stricter check is active."
-    ),
-    Map(
-        "Category", "Hardening",
-        "Name", "Speculative Store Bypass",
-        "Summary", "Enable the Windows CVE-2018-3639 SSBD mitigation by OR-ing bit 8 into FeatureSettingsOverride. Other mitigation bits stay. Does not install updates or reboot.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/SpeculativeStoreBypass",
-        "Fetch", "Contents",
-        "Path", "SpeculativeStoreBypass",
-        "Script", "Enable-SpeculativeStoreBypass.ps1",
-        "UaPrefix", "SpeculativeStoreBypass-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 120000,
-        "TimeoutUpdate", 120000,
-        "Flags", "CheckOnly Remediate NoExit",
-        "Note", "Prefer elevated PowerShell. Scan reports the registry bits and a microcode hint. Apply does not install Windows updates or OEM firmware, and it does not reboot. A finding that still says Updates Required needs the Windows Update quality tool and the PC maker firmware.",
-        "ClipboardNote", "NOTE: Scan is dry-run. Apply sets the SSBD registry bits only. Does not install updates or reboot."
-    ),
-    Map(
-        "Category", "Hardening",
-        "Name", "MMIO stale data",
-        "Summary", "Set the Intel MMIO stale-data registry mitigation (CVE-2022-21123 and related). Does not install anything or reboot. AMD is left alone.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/MmioStaleData",
-        "Fetch", "Contents",
-        "Path", "MmioStaleData",
-        "Script", "Enable-MmioStaleDataMitigation.ps1",
-        "UaPrefix", "MmioStaleData-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 120000,
-        "TimeoutUpdate", 120000,
-        "Flags", "CheckOnly Remediate NoExit",
-        "Note", "Prefer elevated PowerShell. Scan reports CPU, BIOS, and the current override. Apply writes 72 when Hyper-Threading is on, or 8264 when it is already off. It does not turn Hyper-Threading off, and it does not replace a value that is already set. AMD is a false positive. Restart is required and is not done here. BHI (8388680 / 8396872) is -IncludeBhi, which this button does not pass.",
-        "ClipboardNote", "NOTE: Scan is dry-run. Apply sets FeatureSettingsOverride for Intel MMIO stale data only when the keys are missing. Does not reboot. AMD is not changed."
-    ),
-    Map(
-        "Category", "Hardening",
-        "Name", "Disable PowerShell 2.0",
-        "Summary", "Disable the Windows PowerShell 2.0 optional features (MicrosoftWindowsPowerShellV2 and V2Root). Apply only. Does not restart the PC.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/PowerShellV2Disable",
-        "Fetch", "Contents",
-        "Path", "PowerShellV2Disable",
-        "Script", "Disable-PowerShellV2.ps1",
-        "UaPrefix", "PowerShellV2Disable-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 300000,
-        "Flags", "RunOnly NoExit AlwaysNote",
-        "Note", "Prefer elevated PowerShell. No scan/dry-run. DISM disable, no reboot. Already disabled or missing counts as done. Restart later if a scanner finding stays open.",
-        "ClipboardNote", "NOTE: Disables PowerShell 2.0 optional features. Does not reboot. Restart later if the scanner still shows the finding. Prefer elevated PowerShell."
-    ),
-    Map(
-        "Category", "Untested",
-        "Name", "Unquoted service paths",
-        "Summary", "Read-only. Lists service binaries with a space and no quotes. Windows Defender and Sense are left alone. A user-writable split folder includes the sc.exe command that quotes the path.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/UnquotedServicePath",
-        "Fetch", "Contents",
-        "Path", "UnquotedServicePath",
-        "Script", "Get-UnquotedServicePath.ps1",
-        "UaPrefix", "UnquotedServicePath-bootstrap",
-        "UaVer", "1.0.0",
-        "TimeoutScan", 180000,
-        "TimeoutUpdate", 180000,
-        "Flags", "ScanOnly NoExit AlwaysNote",
-        "Note", "Read-only. Does not change services. Action needed means Users, Everyone, or Authenticated Users can write a folder in the unquoted path. The Next line is the elevated quote command. Do not quote Defender or Sense.",
-        "ClipboardNote", "NOTE: Read-only unquoted service path check. Action needed includes the sc.exe quote command. Review it before running. Do not quote Windows Defender or Sense."
     ),
     Map(
         "Category", "Untested",
@@ -1093,51 +1140,19 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
     ),
     Map(
         "Category", "Untested",
-        "Name", "NemesIIS compromise check",
-        "Summary", "Read-only NemesIIS (CVE-2026-142748) check for IIS servers, script by JV. Looks for cleared event logs, svc_iis and new admin or Remote Desktop accounts, Defender exclusions, PowerShell copies, new tasks and services, new .aspx/.ashx/.asmx files, o_* and hidden ProgramData drops, w3wp.exe starting csc/vbc, long IIS requests with no User-Agent, and a missing .NET Framework patch. CSV to C:\Users\Public\NemesIIS-Check.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
+        "Name", "Unquoted service paths",
+        "Summary", "Read-only. Lists service binaries with a space and no quotes. Windows Defender and Sense are left alone. A user-writable split folder includes the sc.exe command that quotes the path.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/UnquotedServicePath",
         "Fetch", "Contents",
-        "Path", "NemesIIS",
-        "Script", "Check-NemesIIS.ps1",
-        "UaPrefix", "NemesIIS-bootstrap",
-        "UaVer", "1.3.6",
-        "TimeoutScan", 1800000,
-        "TimeoutUpdate", 1800000,
+        "Path", "UnquotedServicePath",
+        "Script", "Get-UnquotedServicePath.ps1",
+        "UaPrefix", "UnquotedServicePath-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 180000,
+        "TimeoutUpdate", 180000,
         "Flags", "ScanOnly NoExit AlwaysNote",
-        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run the .NET updater for that.",
-        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
-    ),
-    Map(
-        "Category", "Updates",
-        "Name", "NemesIIS repair",
-        "Summary", "Installs the CVE-2026-105519 out-of-band Windows update (2026-12-10) and the CVE-2026-142748 .NET Framework update on any Windows PC or server, from Windows Update with a Microsoft Update Catalog fallback. Leaves .NET 6+ and the IIS hosting bundle alone. Server 2012/2012 R2 have no fix and are only reported.",
-        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/NemesIIS",
-        "Fetch", "Contents",
-        "Path", "NemesIIS",
-        "Script", "Repair-NemesIIS.ps1",
-        "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.3.6",
-        "TimeoutScan", 1800000,
-        "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
-        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair v1.3.6 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
-    ),
-    Map(
-        "Category", "Antivirus",
-        "Name", "Cylance / Webroot cleanup",
-        "Summary", "Offboarding / leftover cleanup after migrating off Cylance or Webroot (OpenText CEP). Uninstall + residual sweep. Dry-run first; elevated delete. Prefer PowerShell/SYSTEM.",
-        "DocsUrl", "https://github.com/monobrau/windows-av-cleanup",
-        "Fetch", "Contents",
-        "Owner", "monobrau",
-        "Repo", "windows-av-cleanup",
-        "Script", "Remove-Antivirus.ps1",
-        "UaPrefix", "windows-av-cleanup-bootstrap",
-        "UaVer", "1.1.1",
-        "TimeoutScan", 300000,
-        "TimeoutUpdate", 300000,
-        "Flags", "Delete Force Vendor",
-        "Note", "Use when offboarding the vendor or cleaning remnants after cutover — not for managing an active AV install. Prefer deactivate in the vendor console first. Delete needs elevation (PowerShell/SYSTEM). Password/keycode only if Vendor is Cylance or Webroot (not All). Reboot if drivers stay locked."
+        "Note", "Read-only. Does not change services. Action needed means Users, Everyone, or Authenticated Users can write a folder in the unquoted path. The Next line is the elevated quote command. Do not quote Defender or Sense.",
+        "ClipboardNote", "NOTE: Read-only unquoted service path check. Action needed includes the sc.exe quote command. Review it before running. Do not quote Windows Defender or Sense."
     ),
     Map(
         "Category", "Untested",
@@ -1196,33 +1211,38 @@ Browser Assistant — Blaze Media helper, updater, BAv MSI
         "ClipboardNote", "NOTE: Scan first. Uninstall can take 10+ minutes — do not rerun or Force while it runs. Default skips hosts with no Foxit. Prefer elevated PowerShell. Log: C:\\Windows\\Temp\\AcrobatXi-uninstall.log"
     ),
     Map(
-        "Category", "Power",
-        "Name", "No sleep or hibernate while plugged in",
-        "Summary", "Sets the active power plan so a plugged-in PC does not sleep or hibernate on idle. Battery, display, lid, and power buttons stay as they are.",
-        "Fetch", "Inline",
-        "ScanBody", "$scheme=(powercfg /getactivescheme) -join ' '; Write-Output $scheme; foreach($a in @(@('STANDBYIDLE','Sleep'),@('HIBERNATEIDLE','Hibernate'))){ $raw=powercfg /q SCHEME_CURRENT SUB_SLEEP $a[0] 2>&1 | Out-String; $m=[regex]::Match($raw,'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)'); if(-not $m.Success){ Write-Output ($a[1]+' on AC: not in this plan') } else { $n=[Convert]::ToInt32($m.Groups[1].Value,16); Write-Output ($a[1]+' on AC: '+$(if($n -eq 0){'Never'}else{[string]$n+' min'})) } }; Write-Output 'No changes. Battery, display, lid, and power buttons were not read for a change.'",
-        "ApplyBody", "foreach($pair in @(@('standby-timeout-ac','Sleep'),@('hibernate-timeout-ac','Hibernate'))){ $err=powercfg /change $pair[0] 0 2>&1 | Out-String; if($LASTEXITCODE -ne 0){ Write-Output ($pair[1]+' on AC was not changed: '+$err.Trim()) } }; $scheme=(powercfg /getactivescheme) -join ' '; Write-Output $scheme; foreach($a in @(@('STANDBYIDLE','Sleep'),@('HIBERNATEIDLE','Hibernate'))){ $raw=powercfg /q SCHEME_CURRENT SUB_SLEEP $a[0] 2>&1 | Out-String; $m=[regex]::Match($raw,'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)'); if(-not $m.Success){ Write-Output ($a[1]+' on AC: not in this plan') } else { $n=[Convert]::ToInt32($m.Groups[1].Value,16); Write-Output ($a[1]+' on AC: '+$(if($n -eq 0){'Never'}else{[string]$n+' min'})) } }; Write-Output 'Battery, display, lid, and power buttons were left alone.'",
-        "TimeoutScan", 60000,
-        "TimeoutUpdate", 60000,
-        "Flags", "PowerIdle AlwaysNote",
-        "Note", "Prefer elevated PowerShell. Show first. Apply changes only the active plan: plugged-in sleep and hibernate idle become Never. A domain power policy can put the timeouts back.",
-        "ClipboardNote", "NOTE: Active plan only. Plugged-in sleep and hibernate idle set to Never. Battery, display, lid, and buttons are unchanged. A domain power policy can overwrite this."
+        "Category", "Clients",
+        "Name", "Outlook disable local cache",
+        "Summary", "Force classic Outlook online-only for every profile on a shared lab PC, including the Default profile. Clean up also deletes .ost and .nst files. PST archives stay.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/OutlookDisableCache",
+        "Fetch", "Contents",
+        "Path", "OutlookDisableCache",
+        "Script", "Disable-OutlookLocalCache.ps1",
+        "UaPrefix", "OutlookDisableCache-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Remediate NoExit",
+        "Note", "Prefer elevated PowerShell. Scan lists each profile and the cache size. Clean up writes the online-mode policy and deletes .ost/.nst. Classic Outlook closes first. A domain GPO that turns Cached Exchange Mode back on will overwrite this.",
+        "ClipboardNote", "NOTE: Scan is dry-run. Clean up forces online mode and deletes .ost/.nst. PST archives are kept. Run elevated."
     ),
     Map(
-        "Category", "Power",
-        "Name", "Turn Fast Startup off",
-        "Summary", "Sets HiberbootEnabled to 0 so shutdown does a full shutdown. Does not turn hibernate off and does not remove the hibernation file.",
-        "Fetch", "Inline",
-        "ScanBody", "$p='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; $v=(Get-ItemProperty -LiteralPath $p -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled; if($null -eq $v){ Write-Output 'HiberbootEnabled: missing (Fast Startup off)' } elseif([int]$v -eq 0){ Write-Output 'HiberbootEnabled: 0 (Fast Startup off)' } else { Write-Output ('HiberbootEnabled: '+[string]([int]$v)+' (Fast Startup on)') }; Write-Output 'Hibernate was not turned off.'",
-        "ApplyBody", "$p='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; if(-not (Test-Path -LiteralPath $p)){ New-Item -Path $p -Force | Out-Null }; New-ItemProperty -LiteralPath $p -Name HiberbootEnabled -PropertyType DWord -Value 0 -Force | Out-Null; $v=[int](Get-ItemProperty -LiteralPath $p -Name HiberbootEnabled).HiberbootEnabled; Write-Output ('HiberbootEnabled: '+[string]$v+' (Fast Startup '+$(if($v -eq 0){'off'}else{'still on'})+')'); Write-Output 'Takes effect on the next shutdown. Hibernate was not turned off.'",
-        "TimeoutScan", 60000,
-        "TimeoutUpdate", 60000,
-        "Flags", "FastStartup AlwaysNote",
-        "Note", "Prefer elevated PowerShell. Show first. Apply writes HiberbootEnabled 0 only. Hibernate stays available. The next shutdown is a full shutdown. A domain policy can turn Fast Startup back on.",
-        "ClipboardNote", "NOTE: HiberbootEnabled set to 0. Hibernate stays available. Takes effect on the next shutdown. A domain policy can turn Fast Startup back on."
-    ),
+        "Category", "Clients",
+        "Name", "Stale user profiles",
+        "Summary", "On a shared lab PC, list Windows user profiles older than the age you pick (default 2 months), then remove only that list. Accounts stay.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/StaleUserProfile",
+        "Fetch", "Contents",
+        "Path", "StaleUserProfile",
+        "Script", "Remove-StaleUserProfile.ps1",
+        "UaPrefix", "StaleUserProfile-bootstrap",
+        "UaVer", "1.2.0",
+        "TimeoutScan", 300000,
+        "TimeoutUpdate", 600000,
+        "Flags", "CheckOnly Remediate NoExit AlwaysNote StaleAge",
+        "Note", "Prefer elevated PowerShell on the lab PC. Older than sets the cutoff. The default is 2 calendar months. Months count back on the calendar. Weeks are 7 days. Scan lists profiles whose last logoff or NTUSER.DAT is older than that. The Windows last-use time is ignored. Clean up removes those profile folders only. The signed-in user, loaded profiles, Windows service profiles, the built-in Administrator, and direct members of local Administrators stay. The user account is not deleted.",
+        "ClipboardNote", "NOTE: Scan lists what would be removed. Age is last logoff or NTUSER.DAT. The cutoff is the age selected in the launcher. Default is 2 months. Clean up removes those profiles only. Accounts stay. Run elevated."
+    )
 ]
-
 gToolByNode := Map()   ; TreeView item id -> Tools index (1-based)
 gLastToolIndex := 1     ; last real tool selection (survives category collapse)
 gTreeFilling := false   ; ignore tree selection events while the filter rebuilds it
@@ -1472,6 +1492,61 @@ ToolMatchesQuery(tool, query) {
     return true
 }
 
+ToolFolderName(t) {
+    folder := ToolGet(t, "Folder", "")
+    if (folder = "")
+        folder := ToolGet(t, "Client", "")
+    return folder
+}
+
+ToolCategoryRank(cat) {
+    global CategoryOrder
+    for i, name in CategoryOrder {
+        if (name = cat)
+            return i
+    }
+    return CategoryOrder.Length + 1
+}
+
+ToolNameSortKey(name) {
+    global ToolWorkflowChains
+    for , chain in ToolWorkflowChains {
+        for step, stepName in chain {
+            if (stepName = name)
+                return StrLower(chain[1]) "`t" Format("{:03}", step) "`t" StrLower(name)
+        }
+    }
+    return StrLower(name) "`t000`t" StrLower(name)
+}
+
+ToolDisplaySortKey(t) {
+    cat := ToolGet(t, "Category", "Other")
+    folder := ToolFolderName(t)
+    folderKey := (folder = "") ? ("0`t") : ("1`t" StrLower(folder))
+    return Format("{:03}", ToolCategoryRank(cat)) "`t" cat "`t" folderKey "`t" ToolNameSortKey(t["Name"])
+}
+
+CompareToolDisplayOrder(aIndex, bIndex) {
+    global Tools
+    return StrCompare(ToolDisplaySortKey(Tools[aIndex]), ToolDisplaySortKey(Tools[bIndex]))
+}
+
+SortToolIndices(indices) {
+    ; Insertion sort keeps the Windows tree order identical to Linux tools_in_display_order.
+    n := indices.Length
+    i := 2
+    while (i <= n) {
+        key := indices[i]
+        j := i - 1
+        while (j >= 1 && CompareToolDisplayOrder(indices[j], key) > 0) {
+            indices[j + 1] := indices[j]
+            j -= 1
+        }
+        indices[j + 1] := key
+        i += 1
+    }
+}
+
 PopulateToolTree(tv, query := "") {
     global Tools, CategoryOrder, gToolByNode, gLastToolIndex, gTreeFilling, gCtrls
     query := Trim(query)
@@ -1510,9 +1585,16 @@ PopulateToolTree(tv, query := "") {
                 catNodes[cat] := tv.Add(cat, 0, "Bold")
         }
 
+        ordered := []
         for i, t in Tools {
             if ToolHasFlag(t, "Help") || !ToolMatchesQuery(t, query)
                 continue
+            ordered.Push(i)
+        }
+        SortToolIndices(ordered)
+
+        for i in ordered {
+            t := Tools[i]
             cat := ToolGet(t, "Category", "Other")
             if !catNodes.Has(cat) {
                 catNodes[cat] := tv.Add(cat, 0, "Bold")
@@ -1520,9 +1602,7 @@ PopulateToolTree(tv, query := "") {
                     tv.Modify(catNodes[cat], "Expand")
             }
             parent := catNodes[cat]
-            folder := ToolGet(t, "Folder", "")
-            if (folder = "")
-                folder := ToolGet(t, "Client", "")
+            folder := ToolFolderName(t)
             if (folder != "") {
                 fk := cat "|" folder
                 if !folderNodes.Has(fk)

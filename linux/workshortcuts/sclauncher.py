@@ -34,7 +34,42 @@ CATEGORY_ORDER = (
     "Untested",
     "Clients",
 )
+# Within each category: root tools first, then folders A–Z.
+# Within each folder (and at category root): case-insensitive name order, except
+# these workflow chains stay in step order and sort as a block by their first name.
+WORKFLOW_CHAINS = (
+    ("Vulnerable software updater (catalog)", "Vulnerable Python cleanup"),
+    ("EOL dependency use", "EOL dependency audit GPO"),
+    (
+        "Windows Update (quality)",
+        "Windows Update (feature)",
+        "Windows Update (BIOS / firmware)",
+    ),
+    ("Rogue instance IDs", "Remove rogue ScreenConnect"),
+    ("Webroot fleet status", "Webroot uninstall GPO"),
+    ("SentinelOne silent install", "SentinelOne unload (passphrase)"),
+    ("ConnectSecure silent install", "ConnectSecure agent repair + reinstall"),
+    (
+        "Huntress silent install",
+        "Verify scheduled reboot",
+        "Cancel scheduled reboot",
+    ),
+    ("Automate agent uninstall", "Automate agent reinstall"),
+    ("PUP remnant cleanup", "PUP install block"),
+    ("Pale Moon Portable", "Run Pale Moon Portable"),
+    (
+        "RemoteOps enroll (token)",
+        "RemoteOps remove",
+        "Active Directory review (over tunnel)",
+    ),
+)
 MAX_LENGTH = "200000"
+
+_WORKFLOW_STEP: dict[str, tuple[str, int]] = {
+    name: (chain[0].casefold(), index)
+    for chain in WORKFLOW_CHAINS
+    for index, name in enumerate(chain)
+}
 
 _PS5 = (
     "if($PSVersionTable.PSVersion.Major -lt 5){$exe=$null; foreach($c in @("
@@ -155,6 +190,44 @@ def tool_label(tool: ScTool) -> str:
     if group:
         return f"{tool.category} — {group} — {tool.name}"
     return f"{tool.category} — {tool.name}"
+
+
+def tool_group(tool: ScTool) -> str:
+    """Subfolder under the category (Folder, else Client). Empty means category root."""
+    return tool.folder or tool.client or ""
+
+
+def tool_name_sort_key(name: str) -> tuple[str, int, str]:
+    """Sort key for a display name: workflow chain block, else casefold(name)."""
+    if name in _WORKFLOW_STEP:
+        anchor, step = _WORKFLOW_STEP[name]
+        return (anchor, step, name.casefold())
+    return (name.casefold(), 0, name.casefold())
+
+
+def category_rank(category: str) -> int:
+    try:
+        return CATEGORY_ORDER.index(category)
+    except ValueError:
+        return len(CATEGORY_ORDER)
+
+
+def tool_display_sort_key(tool: ScTool) -> tuple:
+    """Category order, root before folders, folders A–Z, then within-folder name key."""
+    folder = tool_group(tool)
+    folder_key = ("", "") if not folder else ("1", folder.casefold())
+    return (
+        category_rank(tool.category or "Other"),
+        tool.category or "Other",
+        folder_key,
+        tool_name_sort_key(tool.name),
+        tool.name,
+    )
+
+
+def tools_in_display_order(tools: list[ScTool]) -> list[ScTool]:
+    """Stable, deterministic tree order shared with the Windows launcher."""
+    return sorted(tools, key=tool_display_sort_key)
 
 
 def tool_matches(tool: ScTool, query: str) -> bool:
@@ -1112,11 +1185,15 @@ def pick_tool(
     def refill(*_args: object, paint: bool = True) -> None:
         tree.delete(*tree.get_children())
         filtering = bool(query.get().strip())
+        matched = [
+            (index, tool)
+            for index, tool in enumerate(tools)
+            if tool_matches(tool, query.get())
+        ]
+        matched.sort(key=lambda item: tool_display_sort_key(item[1]))
         grouped: dict[str, list[tuple[int, ScTool]]] = {}
         seen: list[str] = []
-        for index, tool in enumerate(tools):
-            if not tool_matches(tool, query.get()):
-                continue
+        for index, tool in matched:
             category = tool.category or "Other"
             if category not in grouped:
                 grouped[category] = []
@@ -1130,7 +1207,7 @@ def pick_tool(
             folders: dict[str, str] = {}
             for index, tool in grouped[category]:
                 parent = category_id
-                folder = tool.folder or tool.client
+                folder = tool_group(tool)
                 if folder:
                     parent = folders.get(folder, "")
                     if not parent:
