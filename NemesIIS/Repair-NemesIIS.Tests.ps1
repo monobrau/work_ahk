@@ -578,16 +578,27 @@ Describe 'Non-interactive execution' {
         }
     }
     
-    It 'Start-Process calls use -NoNewWindow or are COM object calls' {
-        $startCalls = $script:RepairAst.FindAll({ 
-            $args[0] -is [System.Management.Automation.Language.CommandAst] -and 
-            $args[0].GetCommandName() -eq 'Start-Process' 
-        }, $true)
-        
-        foreach ($call in $startCalls) {
-            $callText = $call.Extent.Text
-            # Must have -NoNewWindow or -WindowStyle Hidden
-            ($callText -match '-NoNewWindow' -or $callText -match '-WindowStyle\s+Hidden') | Should -Be $true
+    It 'Start-Process calls use -NoNewWindow or -WindowStyle Hidden, never both' {
+        $paths = @(
+            $script:ScriptPath,
+            $script:CheckPath,
+            (Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1')
+        )
+        foreach ($path in $paths) {
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            $ast = Get-ScriptAst $path
+            $startCalls = $ast.FindAll({
+                    $args[0] -is [System.Management.Automation.Language.CommandAst] -and
+                    $args[0].GetCommandName() -eq 'Start-Process'
+                }, $true)
+            foreach ($call in $startCalls) {
+                $callText = $call.Extent.Text
+                $hasNoNew = $callText -match '-NoNewWindow'
+                $hasStyle = $callText -match '-WindowStyle'
+                # PS 5.1 rejects combining -NoNewWindow with -WindowStyle (mutually exclusive sets).
+                (-not ($hasNoNew -and $hasStyle)) | Should -Be $true -Because ("{0}: {1}" -f $path, $callText)
+                ($hasNoNew -or ($callText -match '-WindowStyle\s+Hidden')) | Should -Be $true -Because ("{0}: {1}" -f $path, $callText)
+            }
         }
     }
     
@@ -865,7 +876,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.3'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.4'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -978,7 +989,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $g[0] | Should -Match 'shared key rotation'
     }
 
-    It 'v1.3.3 preflights and interim mitigate are present' {
+    It 'v1.3.4 preflights and interim mitigate are present' {
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'Test-NrEnterSingleInstance'
         $c | Should -Match 'Test-NrFreeDiskSpaceForCu'
@@ -1135,7 +1146,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Test-IsMachineAccountName'
         $c | Should -Match 'Test-IsBenignScheduledTask'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
-        $c | Should -Match 'suite v1\.3\.3'
+        $c | Should -Match 'suite v1\.3\.4'
     }
 }
 
@@ -1177,7 +1188,7 @@ Describe 'PowerShell 5.1 WebClient ANSI safety' {
     }
 }
 
-Describe 'Server 2016 (build 14393) patching fixes (v1.3.3)' {
+Describe 'Server 2016 (build 14393) patching fixes (v1.3.4)' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
@@ -1321,6 +1332,204 @@ $FrameworkFixTable = @(
 
         $script:RepairContent | Should -Match 'Write-NrServer2016LcuPrerequisiteHint'
         $script:RepairContent | Should -Match '0x800F0831L'
+    }
+}
+
+Describe 'Server 2016 live bugs (v1.3.4)' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
+
+        foreach ($fnName in 'Get-NrRepairExitCode', 'Get-NrAutoGenKeyPaths', 'Test-NrSystemWebDllFloors', 'Test-NrStrongCompromiseIndicators') {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+
+        $dnExtract = @'
+$FrameworkFixCve = 'CVE-2026-142748'
+function Write-DnLog { param($Message, $Level) $script:DnLogLines.Add([string]$Message) }
+'@
+        foreach ($fnName in 'Get-SystemWebMinimumVersion', 'Test-SystemWebSecurityFloor') {
+            $block = [regex]::Match($script:DotNetContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract DotNet $fnName" }
+            $dnExtract += "`n" + $block
+        }
+        # Stub inventory helpers used by Test-SystemWebSecurityFloor
+        $dnExtract += @'
+
+function Find-SystemWebDllPaths { @() }
+function Get-SystemWebDllInfo { param($Path) $null }
+function Get-SystemWebDllInventory { @() }
+'@
+        . ([scriptblock]::Create($dnExtract))
+        $script:DnLogLines = [System.Collections.Generic.List[string]]::new()
+    }
+
+    It 'Start-NrProcessWithTimeout does not combine -NoNewWindow with -WindowStyle' {
+        $script:RepairContent | Should -Match 'Start-Process -FilePath \$FilePath -ArgumentList \$ArgumentList -PassThru -WindowStyle Hidden'
+        $script:RepairContent | Should -Not -Match 'Start-Process[^\r\n]*-NoNewWindow[^\r\n]*-WindowStyle'
+        $script:RepairContent | Should -Match '\$null -eq \$p'
+        $script:DotNetContent | Should -Not -Match 'Start-Process[^\r\n]*-NoNewWindow[^\r\n]*-WindowStyle'
+        $script:DotNetContent | Should -Not -Match 'Start-Process[^\r\n]*-WindowStyle[^\r\n]*-NoNewWindow'
+    }
+
+    It 'Stock Server 2016 IIS modules UriCacheModule/FileCacheModule are allowlisted' {
+        $script:CheckContent | Should -Match 'UriCacheModule'
+        $script:CheckContent | Should -Match 'FileCacheModule'
+        $script:CheckContent | Should -Match 'TokenCacheModule'
+        $script:CheckContent | Should -Match 'HttpCacheModule'
+        $script:CheckContent | Should -Match 'RequestMonitorModule'
+        $script:CheckContent | Should -Match 'CertificateMappingAuthenticationModule'
+
+        # Extract allowlist assignment line and verify stock names are listed
+        $allowLine = @($script:CheckContent -split "`r?`n" | Where-Object { $_ -match '\$allowedNameRe\s*=' } | Select-Object -First 1)
+        $allowLine.Count | Should -Be 1
+        $reMatch = [regex]::Match($allowLine[0], "'(\(\?i\)\^.*?)'")
+        $reMatch.Success | Should -Be $true
+        $re = $reMatch.Groups[1].Value
+        foreach ($name in @(
+                'UriCacheModule', 'FileCacheModule', 'TokenCacheModule', 'HttpCacheModule',
+                'StaticFileModule', 'DefaultDocumentModule', 'DirectoryListingModule',
+                'ProtocolSupportModule', 'HttpLoggingModule', 'RequestFilteringModule',
+                'StaticCompressionModule', 'DynamicCompressionModule', 'AnonymousAuthenticationModule',
+                'ConfigurationValidationModule', 'ManagedEngine', 'ManagedEngineV4.0_32bit',
+                'ManagedEngineV4.0_64bit', 'IsapiModule', 'IsapiFilterModule', 'CustomErrorModule',
+                'FailedRequestsTracingModule', 'RequestMonitorModule'
+            )) {
+            $name | Should -Match $re
+        }
+
+        $rows = @(
+            [pscustomobject]@{
+                Status = 'REVIEW'
+                Type = 'Finding'
+                Check = 'Unexpected IIS native modules (non-Microsoft / unusual globalModules)'
+                Detail = 'IIS native module with uncommon name (verify legitimacy): UriCacheModule -> C:\Windows\System32\inetsrv\cachuri.dll'
+            }
+        )
+        # With allowlist fixed, Check should not emit this finding; STRONG_IOC rule still
+        # matches the check name if a finding were present -- verify evil modules still flag.
+        $evil = @(
+            [pscustomobject]@{
+                Status = 'REVIEW'
+                Type = 'Finding'
+                Check = 'Unexpected IIS native modules (non-Microsoft / unusual globalModules)'
+                Detail = 'IIS native module outside typical Microsoft paths: EvilMod -> C:\Temp\evil.dll'
+            }
+        )
+        $gate = Test-NrStrongCompromiseIndicators -Rows $evil -MarkerHits 0
+        $gate.Strong | Should -Be $true
+        $gate.Reasons | Should -Match 'Unexpected IIS native modules'
+    }
+
+    It 'Unpinned System.Web.dll floor never reports AllRelevantPatched on Server 2016 4.6.2' {
+        $script:DnLogLines.Clear()
+        $state = [pscustomobject]@{ Fw = 'older'; Build = 14393; Net35 = $false }
+        function Get-SystemWebDllInventory {
+            @(
+                [pscustomobject]@{ Path = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll'; Line = 'v4'; FileVersion = '4.6.1586.0'; VersionObj = [version]'4.6.1586.0'; LastWriteTime = (Get-Date) }
+                [pscustomobject]@{ Path = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319\System.Web.dll'; Line = 'v4'; FileVersion = '4.6.1586.0'; VersionObj = [version]'4.6.1586.0'; LastWriteTime = (Get-Date) }
+            )
+        }
+        $r = Test-SystemWebSecurityFloor -State $state
+        $r.V4FloorUnpinned | Should -Be $true
+        $r.AllRelevantPatched | Should -Be $false
+        $r.HasRelevantDlls | Should -Be $false
+        $r.MinimumV4 | Should -Be $null
+        ($script:DnLogLines -join "`n") | Should -Match 'no pinned 4\.7\.4152\.0 floor'
+        ($script:DnLogLines -join "`n") | Should -Match 'KB/UBR verification is authoritative'
+        $script:DotNetContent | Should -Match 'V4FloorUnpinned'
+        $script:DotNetContent | Should -Match '(?s)if \(\$filePatched -and -not \$fileCheck\.V4FloorUnpinned -and \$kbMissing\.Count -gt 0\)'
+        $script:DotNetContent | Should -Match '(?s)\$allPatched = if \(\$v4FloorUnpinned\) \{ \$false \}'
+    }
+
+    It 'Get-NrAutoGenKeyPaths returns via ToArray without ArgumentException' {
+        $script:RepairContent | Should -Match 'return @\(\$paths\.ToArray\(\)\)'
+        $script:RepairContent | Should -Not -Match 'return @\(\$paths\)\s*$'
+
+        Mock Get-ChildItem {
+            param($Path, $LiteralPath, $ErrorAction)
+            @()
+        }
+        Mock Test-Path { $false }
+        { $null = @(Get-NrAutoGenKeyPaths) } | Should -Not -Throw
+        $result = @(Get-NrAutoGenKeyPaths)
+        $result.Count | Should -Be 0
+
+        # Reproduce the PS List[object] @() bug and prove ToArray works
+        $paths = New-Object System.Collections.Generic.List[object]
+        [void]$paths.Add([pscustomobject]@{ Path = 'x'; RegPath = 'y'; Sid = 'S-1-5-18'; Framework = '4.0.30319.0'; TemporaryHive = $false })
+        { $null = @($paths) } | Should -Throw -ExceptionType ([System.ArgumentException])
+        { $null = @($paths.ToArray()) } | Should -Not -Throw
+        @($paths.ToArray()).Count | Should -Be 1
+    }
+
+    It 'Test-NrSystemWebDllFloors reports Found count when floor is unpinned' {
+        $script:NrLogLines.Clear()
+        $prevWindir = $env:windir
+        $env:windir = $TestDrive
+        try {
+            $fw64 = Join-Path $TestDrive 'Microsoft.NET\Framework64\v4.0.30319'
+            New-Item -ItemType Directory -Path $fw64 -Force | Out-Null
+            # Minimal PE-less file: GetVersionInfo still returns zeros; we just need Test-Path + GetVersionInfo not to throw.
+            $dll = Join-Path $fw64 'System.Web.dll'
+            [IO.File]::WriteAllBytes($dll, [byte[]](0x4D, 0x5A))  # MZ header stub
+            Mock Get-ItemProperty {
+                param($LiteralPath, $Path, $ErrorAction)
+                $target = if ($LiteralPath) { $LiteralPath } else { $Path }
+                if ($target -match 'NDP\\v4\\Full') { return [pscustomobject]@{ Release = 394802 } }
+                if ($target -match 'NDP\\v3\.5') { throw 'no 3.5' }
+                throw "unexpected $target"
+            }
+            Mock Get-NrStaleW3wpBeforeSystemWeb { @() }
+            $os = [pscustomobject]@{ Build = 14393; Ubr = 693 }
+            $r = Test-NrSystemWebDllFloors -Os $os
+            $r.V4FloorUnpinned | Should -Be $true
+            $r.Found | Should -BeGreaterThan 0
+            $r.Checked | Should -Be 0
+            $r.NeedsReview | Should -Be $false
+            ($script:NrLogLines -join "`n") | Should -Match 'floor unpinned'
+        }
+        finally {
+            $env:windir = $prevWindir
+        }
+    }
+
+    It 'Get-NrRepairExitCode returns 2 for CheckOnly when KB5143581/KB5134786 missing' {
+        $code = Get-NrRepairExitCode `
+            -Failed $false `
+            -AspKeysFailed $false `
+            -StrongCompromise $false `
+            -DotnetNeedsReview $false `
+            -OobStatus 'Missing' `
+            -DotnetCode 2 `
+            -RestartNeeded $false `
+            -DoReboot $false
+        $code | Should -Be 2
+
+        $codeOobOnly = Get-NrRepairExitCode `
+            -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $false -OobStatus 'Missing' -DotnetCode 0 `
+            -RestartNeeded $false -DoReboot $false
+        $codeOobOnly | Should -Be 2
+
+        $codeDnOnly = Get-NrRepairExitCode `
+            -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $false -OobStatus 'Active' -DotnetCode 2 `
+            -RestartNeeded $false -DoReboot $false
+        $codeDnOnly | Should -Be 2
+
+        $codeOk = Get-NrRepairExitCode `
+            -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $false -OobStatus 'Active' -DotnetCode 0 `
+            -RestartNeeded $false -DoReboot $false
+        $codeOk | Should -Be 0
+
+        $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.4'''
     }
 }
 

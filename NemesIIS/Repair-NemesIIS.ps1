@@ -133,7 +133,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.3'
+$ScriptVersion = '1.3.4'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -1024,15 +1024,27 @@ function Wait-NrServicingSettle {
 }
 
 function Start-NrProcessWithTimeout {
-    # Install with timeout to prevent hangs (fix issue #9, requirement b)
+    # Install with timeout to prevent hangs (fix issue #9, requirement b).
+    # PS 5.1: -NoNewWindow and -WindowStyle are mutually exclusive parameter sets;
+    # combining them makes Start-Process fail and return $null.
     param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 3600)
-    
-    $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -NoNewWindow -WindowStyle Hidden
+
+    $p = $null
+    try {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -WindowStyle Hidden
+    } catch {
+        Write-NrLog ("Start-Process failed for {0}: {1}" -f $FilePath, $_.Exception.Message) 'ERROR'
+        return [pscustomobject]@{ ExitCode = -1; TimedOut = $false; Completed = $false; StartFailed = $true }
+    }
+    if ($null -eq $p) {
+        Write-NrLog ("Start-Process returned null for {0}" -f $FilePath) 'ERROR'
+        return [pscustomobject]@{ ExitCode = -1; TimedOut = $false; Completed = $false; StartFailed = $true }
+    }
     # PS 5.1: cache Handle immediately so ExitCode is populated after WaitForExit
     # (otherwise ExitCode can stay $null and coerce to 0).
     $null = $p.Handle
     $completed = $p.WaitForExit($TimeoutSeconds * 1000)
-    
+
     if (-not $completed) {
         Write-NrLog ("Process timed out after {0} seconds. Terminating." -f $TimeoutSeconds) 'ERROR'
         try {
@@ -1045,7 +1057,7 @@ function Start-NrProcessWithTimeout {
         Write-NrLog ("Process ExitCode was null after WaitForExit ({0})." -f $FilePath) 'ERROR'
         return [pscustomobject]@{ ExitCode = -1; TimedOut = $false; Completed = $true; ExitCodeNull = $true }
     }
-    
+
     return [pscustomobject]@{ ExitCode = $p.ExitCode; TimedOut = $false; Completed = $true }
 }
 
@@ -1477,7 +1489,7 @@ function Get-NrAutoGenKeyPaths {
         param($RegPath, $PsPath, $Sid, $Framework, [bool]$TemporaryHive = $false)
         if (-not $PsPath -or -not (Test-Path -LiteralPath $PsPath)) { return }
         if (-not $seen.Add($RegPath)) { return }
-        $paths.Add([pscustomobject]@{
+        [void]$paths.Add([pscustomobject]@{
                 Path = $PsPath
                 RegPath = $RegPath
                 Sid = $Sid
@@ -1528,7 +1540,9 @@ function Get-NrAutoGenKeyPaths {
         } catch { }
     }
 
-    return @($paths)
+    # PS 5.1 / 7: @($List[object]) throws ArgumentException ("Argument types do not match").
+    # ToArray() yields a plain Object[] that both editions accept.
+    return @($paths.ToArray())
 }
 
 function Get-NrUnloadedAutoGenCandidates {
@@ -2713,6 +2727,7 @@ function Test-NrSystemWebDllFloors {
     try { $net35 = ([int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5' -ErrorAction Stop).Install -eq 1) } catch { }
     $fw = if ($release -ge 533320) { '481' } elseif ($release -ge 528040) { '48' } elseif ($release -ge 461808) { '472' } elseif ($release -gt 0) { 'older' } else { $null }
     $minV4 = $null
+    $v4FloorUnpinned = $false
     if ($fw -eq '481') {
         $minV4 = if ([int]$Os.Build -eq 26300) { [version]'4.8.10011.0' } else { [version]'4.8.9366.0' }
     }
@@ -2722,6 +2737,7 @@ function Test-NrSystemWebDllFloors {
         # .NET 4.6.x / 4.7.0 / 4.7.1 (release < 461808). Server 2016 ships 4.6.2 with
         # System.Web.dll 4.6.x and can never reach 4.7.4152.0; do not NEEDS_REVIEW against that floor.
         $minV4 = $null
+        $v4FloorUnpinned = $true
         Write-NrLog 'System.Web.dll is on .NET 4.6.x/4.7.0/4.7.1 (release < 461808); no pinned 4.7.4152.0 floor applies. KB/UBR verification is authoritative.'
     }
     $minV2 = $null
@@ -2732,6 +2748,7 @@ function Test-NrSystemWebDllFloors {
     }
     $below = @()
     $checked = 0
+    $found = 0
     foreach ($leaf in @('Microsoft.NET\Framework', 'Microsoft.NET\Framework64')) {
         $root = Join-Path $env:windir $leaf
         if (-not (Test-Path -LiteralPath $root)) { continue }
@@ -2741,9 +2758,13 @@ function Test-NrSystemWebDllFloors {
             try {
                 $fvi = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll)
                 $ver = [version]('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
+                $found++
                 $isV2 = ($_.Name -like 'v2.*' -or $ver.Major -eq 2)
                 $min = if ($isV2) { $minV2 } else { $minV4 }
-                if (-not $min) { return }
+                if (-not $min) {
+                    Write-NrLog ("System.Web.dll found (floor unpinned): {0} file={1}" -f $dll, $ver)
+                    return
+                }
                 $checked++
                 if ($ver -lt $min) {
                     $below += [pscustomobject]@{ Path = $dll; FileVersion = $ver.ToString(); Minimum = $min.ToString() }
@@ -2766,6 +2787,7 @@ function Test-NrSystemWebDllFloors {
                 try {
                     $fvi = [Diagnostics.FileVersionInfo]::GetVersionInfo($_.FullName)
                     $ver = [version]('{0}.{1}.{2}.{3}' -f $fvi.FileMajorPart, $fvi.FileMinorPart, $fvi.FileBuildPart, $fvi.FilePrivatePart)
+                    $found++
                     $isV2 = ($ver.Major -eq 2)
                     $min = if ($isV2) { $minV2 } else { $minV4 }
                     if (-not $min) { return }
@@ -2783,10 +2805,31 @@ function Test-NrSystemWebDllFloors {
     }
     return [pscustomobject]@{
         Checked = $checked
+        Found = $found
         BelowFloor = $below
         StaleW3wp = $staleW3
         NeedsReview = ($below.Count -gt 0)
+        V4FloorUnpinned = [bool]$v4FloorUnpinned
     }
+}
+
+function Get-NrRepairExitCode {
+    # Shared exit-code policy for repair / -CheckOnly (0 patched, 2 patches needed, 3 reboot needed, 1 error).
+    param(
+        [bool]$Failed,
+        [bool]$AspKeysFailed,
+        [bool]$StrongCompromise,
+        [bool]$DotnetNeedsReview,
+        [string]$OobStatus,
+        [int]$DotnetCode,
+        [bool]$RestartNeeded,
+        [bool]$DoReboot
+    )
+    if ($Failed -or $AspKeysFailed -or $StrongCompromise) { return 1 }
+    if ($DotnetNeedsReview) { return 2 }
+    if ($OobStatus -in @('Missing', 'NoFix') -or $DotnetCode -eq 2) { return 2 }
+    if ($RestartNeeded -and -not $DoReboot) { return 3 }
+    return 0
 }
 
 # --------------------------------------------------------------------------------------
@@ -3162,6 +3205,10 @@ if ($swCheck.NeedsReview) {
 elseif ($swCheck.Checked -gt 0) {
     $systemWebSummary = ("OK ({0} copy(ies) checked)" -f $swCheck.Checked)
 }
+elseif ($swCheck.Found -gt 0) {
+    # Unpinned .NET 4.6.x floor: still report inventory so summary matches DotNetUpdate.
+    $systemWebSummary = ("{0} copy(ies) found (floor unpinned; KB/UBR authoritative)" -f $swCheck.Found)
+}
 else {
     $systemWebSummary = 'no System.Web.dll copies found'
 }
@@ -3183,8 +3230,15 @@ if ($AuditAspKeys -or $RotateAspKeys) {
     Write-NrLog 'ASP.NET machineKey / AutoGenKeys'
     Write-Host '================================================================================'
     if ($AuditAspKeys) {
-        $audit = Invoke-NrAspKeyAudit
-        $aspKeysSummary = $audit.Summary
+        try {
+            $audit = Invoke-NrAspKeyAudit
+            $aspKeysSummary = $audit.Summary
+        }
+        catch {
+            Write-NrLog ("ASP.NET key audit failed: {0}" -f $_.Exception.Message) 'ERROR'
+            $aspKeysSummary = 'audit error'
+            $aspKeysFailed = $true
+        }
     }
     if ($RotateAspKeys) {
         $patchGate = Test-NrPatchesReadyForAspKeyRotation -OobStatus $oobStatus -DotnetCode $dotnetCode -AspKeysOnlyMode:$false
@@ -3301,12 +3355,16 @@ if ($doReboot) {
     }
 }
 
-# Crisp final summary
-$finalCode = if ($failed -or $aspKeysFailed -or $script:NrStrongCompromise) { 1 }
-elseif ($dotnetNeedsReview) { 2 }
-elseif ($oobStatus -in 'Missing', 'NoFix' -or $dotnetCode -eq 2) { 2 }
-elseif ($restartNeeded -and -not $doReboot) { 3 }
-else { 0 }
+# Crisp final summary (-CheckOnly uses the same codes: 2 when patches are still needed)
+$finalCode = Get-NrRepairExitCode `
+    -Failed $failed `
+    -AspKeysFailed $aspKeysFailed `
+    -StrongCompromise ([bool]$script:NrStrongCompromise) `
+    -DotnetNeedsReview $dotnetNeedsReview `
+    -OobStatus $oobStatus `
+    -DotnetCode ([int]$dotnetCode) `
+    -RestartNeeded $restartNeeded `
+    -DoReboot $doReboot
 
 Write-Host ''
 Write-Host '================================================================================'

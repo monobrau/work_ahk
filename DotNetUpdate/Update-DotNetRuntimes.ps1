@@ -65,7 +65,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.3'
+$ScriptVersion = '1.3.4'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -709,14 +709,15 @@ function Test-SystemWebSecurityFloor {
         Write-DnLog 'No Framework/Framework64/GAC v2 System.Web.dll found to verify (.NET 3.5 enabled).' 'WARN'
     }
 
-    # Unpinned 4.6.x floor: do not treat missing v4 file checks as "below floor".
-    $allPatched = if ($v4FloorUnpinned) { ($below.Count -eq 0) } else { ($hasRelevant -and $below.Count -eq 0) }
+    # Unpinned 4.6.x floor: file versions MUST NEVER satisfy the patch check or override a
+    # missing KB/UBR. KB/UBR (and Also= OS LCUs) are authoritative for CVE-2026-142748 here.
+    $allPatched = if ($v4FloorUnpinned) { $false } else { ($hasRelevant -and $below.Count -eq 0) }
 
     [pscustomobject]@{
         Inventory         = $inventory
         Checked           = $checked.ToArray()
         BelowFloor        = $below.ToArray()
-        HasRelevantDlls   = $(if ($v4FloorUnpinned) { $true } else { $hasRelevant })
+        HasRelevantDlls   = $(if ($v4FloorUnpinned) { $false } else { $hasRelevant })
         AllRelevantPatched = [bool]$allPatched
         MinimumV4         = $minV4
         MinimumV2         = $minV2
@@ -1004,9 +1005,11 @@ function Invoke-DotNetFrameworkUpdate {
         Write-DnLog ("{0}: KB/WU reports installed, but System.Web.dll is below the security floor. Do not trust KB alone." -f $FrameworkFixCve) 'WARN'
     }
 
-    # Hotpatch / superseded-KB false-negatives: patched DLL counts as installed even when the original KB ID is gone.
+    # Hotpatch / superseded-KB false-negatives: patched DLL counts as installed even when the
+    # original KB ID is gone -- but ONLY when a pinned file-version floor was actually met.
+    # Unpinned .NET 4.6.x floors must never clear a missing KB/UBR.
     $missing = @()
-    if ($filePatched -and $kbMissing.Count -gt 0) {
+    if ($filePatched -and -not $fileCheck.V4FloorUnpinned -and $kbMissing.Count -gt 0) {
         foreach ($r in $kbMissing) {
             Write-DnLog ("KB{0} not listed, but System.Web.dll meets the {1} file-version floor; treating as installed." -f $r.Kb, $FrameworkFixCve)
         }
@@ -1076,8 +1079,8 @@ function Invoke-DotNetFrameworkUpdate {
     $filePatched = [bool]$fileCheck.AllRelevantPatched
     $installedNow = @{}
     foreach ($r in @($required | Where-Object { -not (Test-FrameworkFixInstalled -Row $_ -Record $record) })) {
-        # Skip catalog when file versions already satisfy the floor (hotpatch / CU already applied).
-        if ($filePatched) {
+        # Skip catalog when a pinned floor is met (hotpatch / CU already applied). Never skip when unpinned.
+        if ($filePatched -and -not $fileCheck.V4FloorUnpinned) {
             Write-DnLog ("KB{0} not listed, but System.Web.dll is already at/above floor; skipping catalog install." -f $r.Kb)
             continue
         }

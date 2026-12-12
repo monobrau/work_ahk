@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,7 @@ MAIN_SCRIPTS = (
     NEMESIIS / "Repair-NemesIIS.ps1",
     NEMESIIS / "Check-NemesIIS.ps1",
 )
+START_PROCESS_SCAN_FILES = ASCII_PS1_FILES
 
 
 def test_every_nemesiis_ps1_is_strict_7bit_ascii():
@@ -71,3 +73,80 @@ def test_install_windows_ps1_is_strict_7bit_ascii_when_present():
     data = path.read_bytes()
     bad = [i for i, b in enumerate(data) if b > 0x7F]
     assert not bad, f"install-windows.ps1 has {len(bad)} non-ASCII byte(s)"
+
+
+def _start_process_calls_via_ast(path: Path) -> list[str]:
+    """Return Extent.Text for every Start-Process CommandAst in a .ps1 file."""
+    path_lit = str(path).replace("'", "''")
+    ps = f"""
+$Path = '{path_lit}'
+$tokens = $null; $errs = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errs)
+$calls = $ast.FindAll({{
+    $args[0] -is [System.Management.Automation.Language.CommandAst] -and
+    $args[0].GetCommandName() -eq 'Start-Process'
+}}, $true)
+foreach ($c in $calls) {{
+    Write-Output ('CALL<<' + $c.Extent.Text.Replace("`r"," ").Replace("`n"," ") + '>>CALL')
+}}
+"""
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", ps],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    return re.findall(r"CALL<<(.*?)>>CALL", result.stdout, flags=re.S)
+
+
+@pytest.mark.parametrize("script", START_PROCESS_SCAN_FILES, ids=lambda p: p.name)
+def test_start_process_never_combines_nonewwindow_and_windowstyle(script: Path):
+    """PS 5.1 rejects -NoNewWindow combined with -WindowStyle (mutually exclusive sets)."""
+    assert script.is_file(), script
+    for call in _start_process_calls_via_ast(script):
+        has_nonew = bool(re.search(r"(?i)-NoNewWindow\b", call))
+        has_style = bool(re.search(r"(?i)-WindowStyle\b", call))
+        assert not (has_nonew and has_style), (
+            f"{script.relative_to(REPO_ROOT)} combines -NoNewWindow and -WindowStyle: {call}"
+        )
+
+
+def test_stock_iis_cache_modules_are_allowlisted():
+    check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    for name in (
+        "UriCacheModule",
+        "FileCacheModule",
+        "TokenCacheModule",
+        "HttpCacheModule",
+        "RequestMonitorModule",
+        "CertificateMappingAuthenticationModule",
+    ):
+        assert name in check, f"expected {name} in IIS native module allowlist"
+
+
+def test_unpinned_systemweb_floor_never_clears_missing_kb():
+    text = DOTNET_UPDATE.read_text(encoding="ascii")
+    assert "V4FloorUnpinned" in text
+    assert re.search(
+        r"\$allPatched\s*=\s*if\s*\(\$v4FloorUnpinned\)\s*\{\s*\$false\s*\}",
+        text,
+    ), "unpinned floor must set AllRelevantPatched=$false"
+    assert re.search(
+        r"if\s*\(\$filePatched\s+-and\s+-not\s+\$fileCheck\.V4FloorUnpinned\s+-and\s+\$kbMissing\.Count\s+-gt\s+0\)",
+        text,
+    ), "missing-KB override must require a pinned floor"
+
+
+def test_autogen_paths_use_tolist_toarray():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "return @($paths.ToArray())" in repair
+    assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
+
+
+def test_suite_version_is_1_3_4():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "$ScriptVersion = '1.3.4'" in repair
+    assert "suite v1.3.4" in check
+    assert "$ScriptVersion = '1.3.4'" in DOTNET_UPDATE.read_text(encoding="ascii")
