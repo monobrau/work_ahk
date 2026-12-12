@@ -741,16 +741,35 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "AspKeys" in repair.flags
     assert "InterimMitigate" in repair.flags
     assert "ConvertExplicitKeys" in repair.flags
-    assert repair.ua_ver == "1.3.3"
+    assert repair.ua_ver == "1.3.6"
+    short_prefix = (
+        "[Net.ServicePointManager]::SecurityProtocol="
+        "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
+        "& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('"
+    )
     plain_cmd = build_snippet(repair, scan=False).splitlines()[3]
-    assert "$wc.Encoding=[Text.Encoding]::UTF8" in plain_cmd or "$wc.Encoding = [Text.Encoding]::UTF8" in plain_cmd
+    assert plain_cmd.startswith(short_prefix)
+    assert (
+        "https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Repair-NemesIIS.ps1"
+        in plain_cmd
+    )
+    assert "$wc.Encoding" not in plain_cmd
+    assert "User-Agent" not in plain_cmd
+    assert "ProgressPreference" not in plain_cmd
     check = tools["NemesIIS compromise check"]
-    assert check.ua_ver == "1.3.3"
+    assert check.ua_ver == "1.3.6"
     check_cmd = build_snippet(check, scan=True).splitlines()[3]
-    assert "$wc.Encoding=[Text.Encoding]::UTF8" in check_cmd or "$wc.Encoding = [Text.Encoding]::UTF8" in check_cmd
+    assert check_cmd.startswith(short_prefix)
+    assert (
+        "https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1"
+        in check_cmd
+    )
+    assert "$wc.Encoding" not in check_cmd
+    assert check_cmd.rstrip().endswith("-Exit")
     assert "-SaveEvidence" not in plain_cmd
     assert "-InterimMitigate" not in plain_cmd
     assert "-ConvertExplicitKeysToAutoGen" not in plain_cmd
+    assert "-GitHubRef" not in plain_cmd
     evidence = build_snippet(repair, scan=True, options=frozenset({"SaveEvidence", "AutoReboot"}))
     assert evidence.splitlines()[3].endswith("-CheckOnly -SaveEvidence -Exit")
     rebooted_cmd = build_snippet(repair, scan=False, options=frozenset({"SaveEvidence", "AutoReboot"})).splitlines()[3]
@@ -787,6 +806,28 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     opt_keys = {key for key, _label in option_specs(repair)}
     assert "InterimMitigate" in opt_keys
     assert "ConvertExplicitKeys" in opt_keys
+    # Non-NemesIIS Contents tools still use the UTF-8 / User-Agent bootstrap.
+    other = build_snippet(tools["Vulnerable software updater (catalog)"], scan=True).splitlines()[3]
+    assert "$wc.Encoding=[Text.Encoding]::UTF8" in other or "$wc.Encoding = [Text.Encoding]::UTF8" in other
+    assert "User-Agent" in other
+
+
+def test_nemesiis_repair_passes_github_ref_when_default_ref_is_not_main(monkeypatch):
+    from workshortcuts import sclauncher
+
+    path = sclauncher.sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = {item.name: item for item in parse_catalog(path.read_text(encoding="utf-8"))}
+    monkeypatch.setattr(sclauncher, "DEFAULT_REF", "abc1234deadbeef")
+    repair_cmd = build_snippet(tools["NemesIIS repair"], scan=False).splitlines()[3]
+    assert "/abc1234deadbeef/NemesIIS/Repair-NemesIIS.ps1" in repair_cmd
+    assert repair_cmd.rstrip().endswith("-GitHubRef abc1234deadbeef -Exit") or (
+        "-GitHubRef abc1234deadbeef" in repair_cmd and repair_cmd.rstrip().endswith("-Exit")
+    )
+    check_cmd = build_snippet(tools["NemesIIS compromise check"], scan=True).splitlines()[3]
+    assert "/abc1234deadbeef/NemesIIS/Check-NemesIIS.ps1" in check_cmd
+    assert "-GitHubRef" not in check_cmd
 
 
 def test_the_minimize_button_hides_a_new_launcher_and_leaves_an_old_one():

@@ -2704,7 +2704,7 @@ OpenSelectedToolDocs(*) {
 }
 
 BuildSwitches(tool, isScan, isCommands) {
-    global gCtrls
+    global gCtrls, DefaultRef
     sw := []
 
     if ToolHasFlag(tool, "PositionalDry") {
@@ -2979,6 +2979,10 @@ BuildSwitches(tool, isScan, isCommands) {
             sw.Push(choice["arg"])
     }
 
+    ; Repair-NemesIIS.ps1 re-fetches helpers using -GitHubRef when not on main.
+    if (tool["Script"] = "Repair-NemesIIS.ps1" && DefaultRef != "main")
+        sw.Push("-GitHubRef " DefaultRef)
+
     fetch := ToolGet(tool, "Fetch", "Contents")
     if (fetch = "Contents") {
         if isCommands
@@ -3238,10 +3242,6 @@ BuildSnippet(tool, isScan, isCommands) {
                 url .= "?v=" ver
             body := ps5 tls "; $url='" url "'; $script=(Invoke-WebRequest -Uri $url -UseBasicParsing).Content; & ([ScriptBlock]::Create($script))" switches
         } else {
-            uaPrefix := ToolGet(tool, "UaPrefix", "")
-            if (uaPrefix = "")
-                uaPrefix := ToolGet(tool, "Repo", DefaultRepo)
-            ua := uaPrefix "/" ToolGet(tool, "UaVer", "1.0.0")
             owner := ToolGet(tool, "Owner", DefaultOwner)
             repo := ToolGet(tool, "Repo", DefaultRepo)
             if (repo = "")
@@ -3252,7 +3252,17 @@ BuildSnippet(tool, isScan, isCommands) {
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" path "/" script
             else
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" script
-            body := ps5 "$ProgressPreference='SilentlyContinue'; " tls "; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','" ua "'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('" url "'); if ($script -match '(?i)<html|github.com/login|&redirect') { throw 'Download returned HTML, not a script.' }; & ([scriptblock]::Create($script))" switches
+            ; NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
+            ; (no PS5 relaunch / User-Agent / UTF-8 headers — scripts stay 7-bit ASCII).
+            if (path = "NemesIIS") {
+                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('" url "')))" switches
+            } else {
+                uaPrefix := ToolGet(tool, "UaPrefix", "")
+                if (uaPrefix = "")
+                    uaPrefix := ToolGet(tool, "Repo", DefaultRepo)
+                ua := uaPrefix "/" ToolGet(tool, "UaVer", "1.0.0")
+                body := ps5 "$ProgressPreference='SilentlyContinue'; " tls "; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $wc.Headers.Add('User-Agent','" ua "'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('" url "'); if ($script -match '(?i)<html|github.com/login|&redirect') { throw 'Download returned HTML, not a script.' }; & ([scriptblock]::Create($script))" switches
+            }
         }
     }
 

@@ -1228,6 +1228,14 @@ def _download_body(tool: ScTool) -> str:
             url = f"https://raw.githubusercontent.com/{owner}/{repo}/{DEFAULT_REF}/{prefix}"
     if "CacheBust" in tool.flags:
         url += f"?v={tool.ua_ver}"
+    # NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
+    # (no PS5 relaunch / User-Agent / UTF-8 headers — scripts stay 7-bit ASCII).
+    if tool.path == "NemesIIS":
+        return (
+            "[Net.ServicePointManager]::SecurityProtocol="
+            "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
+            f"& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('{url}')))"
+        )
     if tool.fetch == "IrmOutFile":
         temp = tool.temp_name or tool.script
         return (
@@ -1325,6 +1333,9 @@ def _switches(
         parts.append(tool.default_args)
     if "SkipFido" in chosen and "SkipFido" in flags:
         parts = [part.replace("-IsoFallbackUrl", "-IsoUrl") for part in parts]
+    # Repair-NemesIIS.ps1 re-fetches helpers using -GitHubRef when not on main.
+    if tool.script == "Repair-NemesIIS.ps1" and DEFAULT_REF != "main":
+        parts.append(f"-GitHubRef {DEFAULT_REF}")
     if tool.fetch == "Contents" and "BackstageOnly" not in flags:
         parts.append("-Exit")
     if not parts:
