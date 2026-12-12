@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.3).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.4).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -1193,7 +1193,10 @@ Invoke-Check 'Unexpected IIS native modules (non-Microsoft / unusual globalModul
         $c.Gaps.Add('No globalModules entries were read from applicationHost.config.')
         return
     }
-    $allowedNameRe = '(?i)^(AnonymousAuthenticationModule|BasicAuthenticationModule|CgiModule|ConfigurationValidationModule|CustomErrorModule|CustomLoggingModule|DefaultDocumentModule|DigestAuthenticationModule|DirectoryListingModule|DynamicCompressionModule|FailedRequestsTracingModule|FastCgiModule|FileAuthorizationModule|HttpCacheModule|HttpLoggingModule|HttpRedirectionModule|IISCertificateMappingAuthenticationModule|IpRestrictionModule|IsapiFilterModule|IsapiModule|ProtocolSupportModule|RequestFilteringModule|RoleManagerModule|ServerSideIncludeModule|SessionAuthorizationModule|StaticCompressionModule|StaticFileModule|TokenCacheModule|TracingModule|UrlAuthorizationModule|UrlRedirectionModule|WebDAVModule|WindowsAuthenticationModule|ApplicationRequestRouting|RewriteModule|ApplicationInitializationModule|WebSocketModule|HttpPlatformHandler|AspNetCoreModuleV2|AspNetCoreModule|ManagedEngine|ManagedEngine64|ManagedEngineV4\.0_32bit|ManagedEngineV4\.0_64bit|OutputCache|CachingModule|DynamicValidationModule)$'
+    # Stock Windows IIS globalModules (Server 2016/2019/2022/2025) plus common Microsoft add-ons
+    # (ARR, URL Rewrite, ANCM). UriCacheModule/FileCacheModule ship in a clean IIS install
+    # (cachuri.dll / cachfile.dll) and must not raise STRONG_IOC.
+    $allowedNameRe = '(?i)^(AnonymousAuthenticationModule|BasicAuthenticationModule|CertificateMappingAuthenticationModule|CgiModule|ConfigurationValidationModule|CustomErrorModule|CustomLoggingModule|DefaultDocumentModule|DigestAuthenticationModule|DirectoryListingModule|DynamicCompressionModule|DynamicIpRestrictionModule|FailedRequestsTracingModule|FastCgiModule|FileAuthorizationModule|FileCacheModule|HttpCacheModule|HttpLoggingModule|HttpRedirectionModule|IISCertificateMappingAuthenticationModule|IpRestrictionModule|IsapiFilterModule|IsapiModule|ProtocolSupportModule|RequestFilteringModule|RequestMonitorModule|RoleManagerModule|ServerSideIncludeModule|SessionAuthorizationModule|StaticCompressionModule|StaticFileModule|TokenCacheModule|TracingModule|UriCacheModule|UrlAuthorizationModule|UrlRedirectionModule|WebDAVModule|WindowsAuthenticationModule|ApplicationRequestRouting|RewriteModule|ApplicationInitializationModule|WebSocketModule|HttpPlatformHandler|AspNetCoreModuleV2|AspNetCoreModule|ManagedEngine|ManagedEngine64|ManagedEngineV4\.0_32bit|ManagedEngineV4\.0_64bit|OutputCache|CachingModule|DynamicValidationModule)$'
     foreach ($m in $Iis.GlobalModules) {
         $img = [string]$m.Image
         $name = [string]$m.Name
