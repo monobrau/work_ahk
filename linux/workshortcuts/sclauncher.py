@@ -346,6 +346,8 @@ def option_specs(tool: ScTool) -> list[tuple[str, str]]:
         rows.append(("AllowServer", "Allow Windows Server (asks before copy)"))
     if "SkipFido" in flags:
         rows.append(("SkipFido", "Skip Fido (download the hosted ISO)"))
+    if "SkipHosting" in flags:
+        rows.append(("SkipHosting", "Skip IIS hosting bundle (do not restart IIS)"))
     if "IncludeSummary" in flags:
         rows.append(("IncludeSummary", "Include summary and suggestions"))
     if "SaveEvidence" in flags:
@@ -1806,6 +1808,8 @@ def _switches(
         parts.append("-Reboot")
     if "AllowServer" in chosen and "AllowServer" in flags:
         parts.append("-AllowServer")
+    if "SkipHosting" in chosen and "SkipHosting" in flags:
+        parts.append("-SkipHosting")
     from .scfields import append_field_switches
 
     append_field_switches(flags, parts, fields or {}, scan=scan, product_list=tool.product_list)

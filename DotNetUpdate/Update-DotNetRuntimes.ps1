@@ -23,11 +23,23 @@
     Reinstall latest patchers even when versions already match.
 
 .PARAMETER Architecture
-    win-x64 and/or win-x86. Default: architectures that appear installed (fallback win-x64).
+    win-arm64, win-x64, and/or win-x86. Default: architectures that appear installed
+    (native Program Files on ARM64 is win-arm64; Program Files\dotnet\x64 is win-x64).
 
 .PARAMETER FrameworkOnly
     Patch .NET Framework 3.5 / 4.x only. Skips .NET 6+ and the IIS hosting bundle, whose
     installer restarts IIS.
+
+.PARAMETER SkipHosting
+    Do not install ASP.NET Core IIS Hosting Bundle updates. The hosting bundle
+    installer restarts IIS (WAS/W3SVC). Runtimes and SDKs are still patched.
+    A needed hosting update is logged as skipped and is not a clean all-clear.
+
+.PARAMETER RemoveStale
+    Uninstall stale side-by-side .NET 6+ patches and older SDK feature bands.
+    Uses the registered uninstaller, or dotnet-core-uninstall when that tool is
+    already on the machine. Never deletes directories. -CheckOnly only reports.
+    Default is report-only.
 
 .PARAMETER WorkingDirectory
     Download folder. Default: %ProgramData%\DotNetUpdate
@@ -54,6 +66,8 @@ param(
     [switch]$Force,
     [string[]]$Architecture,
     [switch]$FrameworkOnly,
+    [switch]$SkipHosting,
+    [switch]$RemoveStale,
     [string]$WorkingDirectory = (Join-Path $env:ProgramData 'DotNetUpdate'),
     [switch]$NoExit,
     [switch]$Exit,
@@ -65,13 +79,15 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.7'
+$ScriptVersion = '1.3.8'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
 
 # Security update floor for .NET Framework (MSRC CVE-2026-142748, released 2026-12-08).
-# Builds: Windows build number (28000 stands for 26H1 and newer). Fw: installed .NET Framework
+# Builds: exact Windows build number. Build 28000 is Windows 11 26H1 only.
+# Later builds (for example 29000 / 27H2) are not mapped to the 26H1 KBs.
+# Fw: installed .NET Framework
 # (481 = 4.8.1, 48 = 4.8, 472 = 4.7.2, older = 4.6.2-4.7.1, 35 = .NET Framework 3.5 enabled).
 # Cu rows are .NET Framework cumulative updates; a later month's .NET Framework update also satisfies them.
 # Also: later Windows cumulative updates that include the fix (KB5143581 is the 2026-12-10 out-of-band update).
@@ -107,7 +123,51 @@ catch {
 function Write-DnLog {
     param([string]$Message, [string]$Level = 'INFO')
     $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    Write-Host "[$ts][$Level] $Message"
+    $line = "[$ts][$Level] $Message"
+    if ($script:DnLogWriter) {
+        try {
+            $script:DnLogWriter.WriteLine($line)
+            $script:DnLogWriter.Flush()
+        }
+        catch { }
+    }
+    Write-Host $line
+}
+
+function Initialize-DnLog {
+    param([string]$LogFolder)
+    try {
+        if (-not (Test-Path -LiteralPath $LogFolder)) {
+            New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null
+        }
+        $name = "DotNetUpdate-{0}-{1:yyyyMMdd-HHmmss}.log" -f $env:COMPUTERNAME, (Get-Date)
+        $script:DnLogFile = Join-Path $LogFolder $name
+        $script:DnLogWriter = New-Object System.IO.StreamWriter($script:DnLogFile, $true, [System.Text.Encoding]::ASCII)
+        $script:DnLogWriter.AutoFlush = $true
+        return $script:DnLogFile
+    }
+    catch {
+        $script:DnLogFile = $null
+        $script:DnLogWriter = $null
+        return $null
+    }
+}
+
+function Close-DnLog {
+    if ($script:DnLogWriter) {
+        try {
+            $script:DnLogWriter.Flush()
+            $script:DnLogWriter.Dispose()
+        }
+        catch { }
+        $script:DnLogWriter = $null
+    }
+}
+
+function Add-DnSummaryLine {
+    param([string]$Line)
+    if (-not $script:DnSummaryLines -or [string]::IsNullOrWhiteSpace($Line)) { return }
+    [void]$script:DnSummaryLines.Add($Line.Trim())
 }
 
 function Write-DnVerdict {
@@ -117,6 +177,16 @@ function Write-DnVerdict {
     if ($Detail) { Write-Host $Detail }
     Write-Host '================================================'
     Write-Host ''
+    if ($Status -match 'FRAMEWORK|NEEDS_REVIEW') {
+        $first = ''
+        if ($Detail) { $first = ([string]$Detail -split "`n")[0] }
+        Add-DnSummaryLine (("{0} {1}" -f $Status, $first).Trim())
+    }
+}
+
+function Set-DnFrameworkToken {
+    param([string]$Token)
+    $script:DnFrameworkToken = $Token
 }
 
 function Test-DnShouldExitProcess {
@@ -147,18 +217,145 @@ function ConvertTo-DnVersion {
     }
 }
 
-function Get-DotNetInstallRoots {
-    @(
-        (Join-Path $env:ProgramFiles 'dotnet')
-        (Join-Path ${env:ProgramFiles(x86)} 'dotnet')
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+function Resolve-NativeProcessorArchitecture {
+    param(
+        [string]$Wow64Arch,
+        [string]$ProcessArch,
+        [string]$RegistryArch
+    )
+    foreach ($candidate in @($Wow64Arch, $RegistryArch, $ProcessArch)) {
+        if ($candidate -match '^(?i)ARM64$') { return 'arm64' }
+    }
+    foreach ($candidate in @($Wow64Arch, $RegistryArch, $ProcessArch)) {
+        if ($candidate -match '^(?i)AMD64$') { return 'x64' }
+    }
+    foreach ($candidate in @($Wow64Arch, $RegistryArch, $ProcessArch)) {
+        if ($candidate -match '^(?i)X86$') { return 'x86' }
+    }
+    return 'x64'
 }
 
-function Get-InstalledDotNetComponents {
-    $items = New-Object System.Collections.Generic.List[object]
-    $roots = @(Get-DotNetInstallRoots)
-    if ($roots.Count -eq 0) { return @() }
+function Get-NativeProcessorArchitecture {
+    $regArch = ''
+    try {
+        $regArch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE
+    }
+    catch { }
+    return Resolve-NativeProcessorArchitecture -Wow64Arch $env:PROCESSOR_ARCHITEW6432 -ProcessArch $env:PROCESSOR_ARCHITECTURE -RegistryArch $regArch
+}
 
+function Resolve-DotNetInstallLocations {
+    param(
+        [string]$NativeArch,
+        [string]$NativeProgramFiles,
+        [string]$ProgramFilesX86,
+        [string[]]$ExistingPaths
+    )
+    if (-not $NativeArch) { $NativeArch = Get-NativeProcessorArchitecture }
+    $NativeArch = $NativeArch.ToLowerInvariant()
+    if (-not $NativeProgramFiles) {
+        if ($env:ProgramW6432) { $NativeProgramFiles = $env:ProgramW6432 }
+        else { $NativeProgramFiles = $env:ProgramFiles }
+    }
+    if (-not $ProgramFilesX86) { $ProgramFilesX86 = ${env:ProgramFiles(x86)} }
+
+    $nativeRoot = Join-Path $NativeProgramFiles 'dotnet'
+    $rid = switch ($NativeArch) {
+        'arm64' { 'win-arm64' }
+        'x86' { 'win-x86' }
+        default { 'win-x64' }
+    }
+    $candidates = New-Object System.Collections.Generic.List[object]
+    [void]$candidates.Add([pscustomobject]@{ Root = $nativeRoot; Architecture = $rid })
+    if ($NativeArch -eq 'arm64') {
+        [void]$candidates.Add([pscustomobject]@{ Root = (Join-Path $nativeRoot 'x64'); Architecture = 'win-x64' })
+    }
+    if ($ProgramFilesX86) {
+        $x86Root = Join-Path $ProgramFilesX86 'dotnet'
+        $left = $x86Root.TrimEnd('\', '/').ToLowerInvariant()
+        $right = $nativeRoot.TrimEnd('\', '/').ToLowerInvariant()
+        if ($left -ne $right) {
+            [void]$candidates.Add([pscustomobject]@{ Root = $x86Root; Architecture = 'win-x86' })
+        }
+    }
+
+    $have = @{}
+    $useList = ($null -ne $ExistingPaths)
+    if ($useList) {
+        foreach ($p in @($ExistingPaths)) {
+            if ($p) { $have[$p.TrimEnd('\', '/').ToLowerInvariant()] = $true }
+        }
+    }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $candidates) {
+        $key = $c.Root.TrimEnd('\', '/').ToLowerInvariant()
+        $ok = $false
+        if ($useList) { $ok = [bool]$have[$key] }
+        else { $ok = [bool](Test-Path -LiteralPath $c.Root) }
+        if ($ok) { [void]$out.Add($c) }
+    }
+    return $out.ToArray()
+}
+
+function Get-DotNetInstallRoots {
+    @(Resolve-DotNetInstallLocations | ForEach-Object { $_.Root })
+}
+
+function Get-SdkFeatureBand {
+    param($VersionObj)
+    if (-not $VersionObj) { return $null }
+    $build = 0
+    try { $build = [int]$VersionObj.Build } catch { return $null }
+    if ($build -lt 0) { return $null }
+    if ($build -lt 100) { return $build }
+    return [int]([Math]::Floor($build / 100) * 100)
+}
+
+function Select-CurrentDotNetComponents {
+    param($Items)
+    @($Items) | Group-Object Kind, Major, Architecture | ForEach-Object {
+        $_.Group | Sort-Object VersionObj -Descending | Select-Object -First 1
+    }
+}
+
+function Get-StaleDotNetComponents {
+    param($Items)
+    $stale = New-Object System.Collections.Generic.List[object]
+    foreach ($g in @($Items | Group-Object Kind, Major, Architecture)) {
+        $ordered = @($g.Group | Sort-Object VersionObj -Descending)
+        if ($ordered.Count -lt 2) { continue }
+        $newest = $ordered[0]
+        foreach ($old in @($ordered | Select-Object -Skip 1)) {
+            $reason = 'older side-by-side runtime patch'
+            if ($old.Kind -eq 'SDK') {
+                $oldBand = Get-SdkFeatureBand -VersionObj $old.VersionObj
+                $newBand = Get-SdkFeatureBand -VersionObj $newest.VersionObj
+                if ($null -ne $oldBand -and $null -ne $newBand -and $oldBand -ne $newBand) {
+                    $reason = "older SDK feature band $oldBand (kept band $newBand)"
+                }
+                else {
+                    $reason = "older SDK patch in feature band $oldBand"
+                }
+            }
+            [void]$stale.Add([pscustomobject]@{
+                    Kind         = $old.Kind
+                    AkaSlug      = $old.AkaSlug
+                    Version      = $old.Version
+                    VersionObj   = $old.VersionObj
+                    Major        = $old.Major
+                    Architecture = $old.Architecture
+                    Path         = $old.Path
+                    KeptVersion  = $newest.Version
+                    Reason       = $reason
+                })
+        }
+    }
+    return $stale.ToArray()
+}
+
+function Get-InstalledDotNetComponentsFromLocations {
+    param($Locations)
+    $items = New-Object System.Collections.Generic.List[object]
     # Aka slugs must match aka.ms/dotnet/{major}.0/{slug}-{arch}.exe
     # Wrong: runtime-win-x64.exe (tiny non-EXE). Correct: dotnet-runtime-win-x64.exe
     $map = @(
@@ -168,16 +365,17 @@ function Get-InstalledDotNetComponents {
         [pscustomobject]@{ Kind = 'SDK'; Rel = 'sdk'; Aka = 'dotnet-sdk' }
     )
 
-    foreach ($root in $roots) {
-        $arch = if ($root -match ' \(x86\)|Program Files \(x86\)') { 'win-x86' } else { 'win-x64' }
+    foreach ($loc in @($Locations)) {
+        if (-not $loc -or -not $loc.Root) { continue }
+        $arch = [string]$loc.Architecture
         foreach ($m in $map) {
-            $dir = Join-Path $root $m.Rel
+            $dir = Join-Path $loc.Root $m.Rel
             if (-not (Test-Path -LiteralPath $dir)) { continue }
             Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
                 $ver = ConvertTo-DnVersion $_.Name
                 if (-not $ver) { return }
                 if ($ver.Major -lt $MinMajor) { return }
-                $items.Add([pscustomobject]@{
+                [void]$items.Add([pscustomobject]@{
                         Kind         = $m.Kind
                         AkaSlug      = $m.Aka
                         Version      = $_.Name
@@ -185,38 +383,66 @@ function Get-InstalledDotNetComponents {
                         Major        = [int]$ver.Major
                         Architecture = $arch
                         Path         = $_.FullName
-                    }) | Out-Null
+                    })
             }
         }
     }
+    return $items.ToArray()
+}
 
-    # IIS hosting bundle (ASP.NET Core Module). The aspnetcore-runtime installer does not update it.
+function ConvertTo-DotNetHostingComponent {
+    param(
+        [string]$DisplayName,
+        [string]$Architecture
+    )
+    if ($DisplayName -notmatch '^Microsoft \.NET (?:Core )?(\d+\.\d+\.\d+)\S* - Windows Server Hosting$') { return $null }
+    $ver = ConvertTo-DnVersion $Matches[1]
+    if (-not $ver -or $ver.Major -lt $MinMajor) { return $null }
+    if (-not $Architecture) { $Architecture = 'win-x64' }
+    [pscustomobject]@{
+        Kind         = 'Hosting'
+        AkaSlug      = 'dotnet-hosting'
+        Version      = $Matches[1]
+        VersionObj   = $ver
+        Major        = [int]$ver.Major
+        Architecture = $Architecture
+        Path         = $DisplayName
+    }
+}
+
+function Get-InstalledHostingBundles {
+    param([string]$Architecture = 'win-x64')
+    $items = New-Object System.Collections.Generic.List[object]
     $uninstallKeys = @(
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     )
     foreach ($key in $uninstallKeys) {
         foreach ($entry in @(Get-ItemProperty -Path $key -ErrorAction SilentlyContinue)) {
-            $name = [string]$entry.DisplayName
-            if ($name -notmatch '^Microsoft \.NET (?:Core )?(\d+\.\d+\.\d+)\S* - Windows Server Hosting$') { continue }
-            $ver = ConvertTo-DnVersion $Matches[1]
-            if (-not $ver -or $ver.Major -lt $MinMajor) { continue }
-            $items.Add([pscustomobject]@{
-                    Kind         = 'Hosting'
-                    AkaSlug      = 'dotnet-hosting'
-                    Version      = $Matches[1]
-                    VersionObj   = $ver
-                    Major        = [int]$ver.Major
-                    Architecture = 'win'
-                    Path         = $name
-                }) | Out-Null
+            $component = ConvertTo-DotNetHostingComponent -DisplayName ([string]$entry.DisplayName) -Architecture $Architecture
+            if ($component) { [void]$items.Add($component) }
         }
     }
+    return $items.ToArray()
+}
 
-    # Prefer highest patch per Kind/Major/Arch
-    $items | Group-Object Kind, Major, Architecture | ForEach-Object {
-        $_.Group | Sort-Object VersionObj -Descending | Select-Object -First 1
+function Get-InstalledDotNetComponents {
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($component in @(Get-InstalledDotNetComponentsFromLocations -Locations (Resolve-DotNetInstallLocations))) {
+        [void]$items.Add($component)
     }
+    $native = Get-NativeProcessorArchitecture
+    $hostRid = switch ($native) {
+        'arm64' { 'win-arm64' }
+        'x86' { 'win-x86' }
+        default { 'win-x64' }
+    }
+    foreach ($component in @(Get-InstalledHostingBundles -Architecture $hostRid)) {
+        [void]$items.Add($component)
+    }
+    # Every installed version is returned. Callers that patch use the newest
+    # per Kind/Major/Arch and report the rest as stale side-by-side copies.
+    return $items.ToArray()
 }
 
 function Get-DotNetReleaseMetadata {
@@ -232,8 +458,40 @@ function Get-AkaMsDownloadUrl {
         [Parameter(Mandatory)][string]$AkaSlug,
         [Parameter(Mandatory)][string]$Architecture
     )
-    # https://aka.ms/dotnet/8.0/dotnet-runtime-win-x64.exe
+    # Runtime/SDK: https://aka.ms/dotnet/8.0/dotnet-runtime-win-arm64.exe
+    # Hosting x64 keeps the historical dotnet-hosting-win.exe link.
+    # Hosting arm64/x86 use dotnet-hosting-win-arm64.exe and dotnet-hosting-win-x86.exe.
+    if ($AkaSlug -eq 'dotnet-hosting') {
+        $suffix = switch ($Architecture) {
+            'win-arm64' { 'win-arm64' }
+            'win-x86' { 'win-x86' }
+            default { 'win' }
+        }
+        return ("https://aka.ms/dotnet/{0}.0/{1}-{2}.exe" -f $Major, $AkaSlug, $suffix)
+    }
     return ("https://aka.ms/dotnet/{0}.0/{1}-{2}.exe" -f $Major, $AkaSlug, $Architecture)
+}
+
+function Test-DotNetInstallerFileMatch {
+    param($File, [string]$Kind, [string]$Architecture)
+    if (-not $File -or -not $File.url) { return $false }
+    $name = [string]$File.name
+    if ($name -notlike '*.exe') { return $false }
+    if ($Kind -eq 'Hosting') {
+        if ($name -notlike 'dotnet-hosting*') { return $false }
+        $rid = [string]$File.rid
+        if ($rid -and ($rid -eq $Architecture)) { return $true }
+        switch ($Architecture) {
+            'win-arm64' { return ($name -match '(?i)arm64') }
+            'win-x86' { return ($name -match '(?i)win-x86|(?i)-x86') }
+            'win-x64' {
+                if ($name -match '(?i)arm64|win-x86|-x86') { return $false }
+                return ($name -match '(?i)dotnet-hosting-.+-win\.exe$')
+            }
+            default { return $false }
+        }
+    }
+    return ([string]$File.rid -eq $Architecture)
 }
 
 function Resolve-DotNetInstallerUrl {
@@ -263,12 +521,7 @@ function Resolve-DotNetInstallerUrl {
                 }
             }
         }
-        $exe = @($files) | Where-Object {
-                $_.url -and
-                ($_.name -like '*.exe') -and
-                (($Kind -eq 'Hosting' -and $_.name -like 'dotnet-hosting*') -or
-                 ($Kind -ne 'Hosting' -and $_.rid -eq $Architecture))
-            } | Select-Object -First 1
+        $exe = @($files) | Where-Object { Test-DotNetInstallerFileMatch -File $_ -Kind $Kind -Architecture $Architecture } | Select-Object -First 1
         if ($exe -and $exe.url) { return [string]$exe.url }
     }
     catch { }
@@ -302,47 +555,45 @@ function Find-CurrentDotNetComponent {
     param($Plan)
     @(Get-InstalledDotNetComponents | Where-Object {
             $_.Kind -eq $Plan.Kind -and $_.Major -eq $Plan.Major -and $_.Architecture -eq $Plan.Architecture
-        }) | Select-Object -First 1
+        } | Sort-Object VersionObj -Descending) | Select-Object -First 1
 }
 
-function Invoke-DotNetCoreUpdate {
-    Write-DnLog 'Policy: same-major security patches only for .NET 6+ (Runtime / Desktop / ASP.NET Core / IIS hosting bundle / SDK). Never jumps majors.'
+function Get-DotNetSupportPhase {
+    param($Meta)
+    if (-not $Meta) { return '' }
+    $phase = ''
+    try { $phase = [string]$Meta.'support-phase' } catch { }
+    if ([string]::IsNullOrWhiteSpace($phase)) { return '' }
+    return $phase.Trim().ToLowerInvariant()
+}
 
-    $installed = @(Get-InstalledDotNetComponents)
-    if ($installed.Count -eq 0) {
-        Write-DnVerdict -Status 'SKIPPED - NO .NET 6+ DETECTED' -Detail 'No Microsoft.NETCore / Desktop / AspNetCore / SDK majors >= 6 found under Program Files\dotnet.'
-        return 0
-    }
+function Format-DotNetAssessmentLine {
+    param($PlanItem)
+    $local = [string]$PlanItem.Installed
+    $latest = [string]$PlanItem.Target
+    $state = [string]$PlanItem.State
+    return ("{0,-12} {1}.x {2,-8} local={3,-12} latest={4,-12} {5}" -f $PlanItem.Kind, $PlanItem.Major, $PlanItem.Architecture, $local, $latest, $state)
+}
 
-    if ($Architecture -and $Architecture.Count -gt 0) {
-        $wantArch = @($Architecture | ForEach-Object { $_.ToLowerInvariant() })
-        $installed = @($installed | Where-Object { $_.Architecture -eq 'win' -or $wantArch -contains $_.Architecture })
-    }
-
-    Write-DnLog ("Detected {0} component(s):" -f $installed.Count)
-    foreach ($c in ($installed | Sort-Object Major, Kind, Architecture)) {
-        Write-DnLog ("  {0,-12} major={1} arch={2} installed={3}" -f $c.Kind, $c.Major, $c.Architecture, $c.Version)
-    }
-
-    $metaCache = @{}
+function Get-DotNetCoreUpdatePlan {
+    param(
+        $Installed,
+        $MetadataByMajor,
+        [switch]$SkipHosting,
+        [switch]$Force
+    )
     $plan = New-Object System.Collections.Generic.List[object]
+    $toUpdate = New-Object System.Collections.Generic.List[object]
+    $hostingSkipped = New-Object System.Collections.Generic.List[object]
+    $eol = New-Object System.Collections.Generic.List[int]
     $unknown = 0
+    $current = @(Select-CurrentDotNetComponents -Items $Installed)
 
-    foreach ($c in $installed) {
-        if (-not $metaCache.ContainsKey($c.Major)) {
-            try {
-                $metaCache[$c.Major] = Get-DotNetReleaseMetadata -Major $c.Major
-            }
-            catch {
-                Write-DnLog ("Failed metadata for {0}.0: {1}" -f $c.Major, $_.Exception.Message) 'ERROR'
-                $metaCache[$c.Major] = $null
-                $unknown++
-                continue
-            }
-        }
-        $meta = $metaCache[$c.Major]
-        if (-not $meta) { continue }
-
+    foreach ($c in $current) {
+        $meta = $null
+        if ($MetadataByMajor -and $MetadataByMajor.ContainsKey($c.Major)) { $meta = $MetadataByMajor[$c.Major] }
+        if (-not $meta) { $unknown++; continue }
+        $phase = Get-DotNetSupportPhase -Meta $meta
         $targetText = if ($c.Kind -eq 'SDK') { [string]$meta.'latest-sdk' } else { [string]$meta.'latest-runtime' }
         $target = ConvertTo-DnVersion $targetText
         $local = $c.VersionObj
@@ -351,44 +602,536 @@ function Invoke-DotNetCoreUpdate {
         elseif ($local -and $target -and ($local -lt $target)) { $needs = $true }
         elseif (-not $target) { $unknown++; continue }
 
-        $url = Resolve-DotNetInstallerUrl -Meta $meta -Kind $c.Kind -TargetVersion $targetText `
-            -Architecture $c.Architecture -Major $c.Major -AkaSlug $c.AkaSlug
-        $plan.Add([pscustomobject]@{
-                Kind         = $c.Kind
-                Major        = $c.Major
-                Architecture = $c.Architecture
-                Installed    = $c.Version
-                Target       = $targetText
-                NeedsUpdate  = $needs
-                AkaSlug      = $c.AkaSlug
-                Url          = $url
-            }) | Out-Null
+        $skipped = $false
+        if ($SkipHosting -and $c.Kind -eq 'Hosting' -and $needs) {
+            $skipped = $true
+            $needs = $false
+        }
+        $state = 'UP_TO_DATE'
+        if ($skipped) { $state = 'SKIPPED_HOSTING' }
+        elseif ($needs -and $phase -eq 'eol') { $state = 'UPDATE_AVAILABLE EOL' }
+        elseif ($needs) { $state = 'UPDATE_AVAILABLE' }
+        elseif ($phase -eq 'eol') { $state = 'EOL' }
+
+        $url = ''
+        try {
+            $url = Resolve-DotNetInstallerUrl -Meta $meta -Kind $c.Kind -TargetVersion $targetText `
+                -Architecture $c.Architecture -Major $c.Major -AkaSlug $c.AkaSlug
+        }
+        catch { $url = '' }
+
+        $item = [pscustomobject]@{
+            Kind         = $c.Kind
+            Major        = $c.Major
+            Architecture = $c.Architecture
+            Installed    = $c.Version
+            Target       = $targetText
+            NeedsUpdate  = $needs
+            SupportPhase = $phase
+            State        = $state
+            AkaSlug      = $c.AkaSlug
+            Url          = $url
+        }
+        [void]$plan.Add($item)
+        if ($needs) { [void]$toUpdate.Add($item) }
+        if ($skipped) { [void]$hostingSkipped.Add($item) }
+        if ($phase -eq 'eol' -and -not $eol.Contains([int]$c.Major)) { [void]$eol.Add([int]$c.Major) }
     }
 
-    Write-Host ''
-    Write-DnLog '===== ASSESSMENT (.NET 6+) ====='
-    foreach ($p in $plan) {
-        $state = if ($p.NeedsUpdate) { 'UPDATE_AVAILABLE' } else { 'UP_TO_DATE' }
-        Write-DnLog ("{0,-12} {1}.x {2,-8} local={3,-12} latest={4,-12} {5}" -f `
-                $p.Kind, $p.Major, $p.Architecture, $p.Installed, $p.Target, $state)
+    [pscustomobject]@{
+        Plan            = $plan.ToArray()
+        ToUpdate        = $toUpdate.ToArray()
+        HostingSkipped  = $hostingSkipped.ToArray()
+        EolMajors       = $eol.ToArray()
+        Unknown         = $unknown
+    }
+}
+
+function Get-DotNetCoreVerdict {
+    param(
+        [int]$ToUpdateCount = 0,
+        [int]$Unknown = 0,
+        [int[]]$EolMajors = @(),
+        [int]$StaleCount = 0,
+        [int]$HostingSkipped = 0,
+        [switch]$CheckOnly,
+        [switch]$AfterInstall,
+        [int]$Failures = 0,
+        [int]$StillBehind = 0,
+        [int]$Updated = 0
+    )
+    $eol = @($EolMajors | Where-Object { $null -ne $_ -and "$_" -ne '' })
+    $attention = ($eol.Count -gt 0) -or ($StaleCount -gt 0) -or ($HostingSkipped -gt 0)
+    $eolText = if ($eol.Count) { ($eol -join ', ') } else { 'none' }
+    $extra = @()
+    if ($eol.Count) { $extra += ("EOL major(s) still installed: {0}." -f $eolText) }
+    if ($StaleCount -gt 0) { $extra += ("{0} stale side-by-side version(s) remain on disk." -f $StaleCount) }
+    if ($HostingSkipped -gt 0) { $extra += ("{0} Hosting Bundle update(s) skipped (-SkipHosting). IIS (WAS/W3SVC) was not restarted." -f $HostingSkipped) }
+    $extraText = ($extra -join ' ')
+
+    if ($AfterInstall -and $StillBehind -gt 0 -and $Failures -gt 0) {
+        return [pscustomobject]@{
+            Code = 1; Attention = $attention; Token = 'ERROR'
+            Status = 'ERROR - ONE OR MORE INSTALLS FAILED'
+            Detail = ("updated={0} failures={1} stillBehind={2}. {3}" -f $Updated, $Failures, $StillBehind, $extraText).Trim()
+        }
+    }
+    if ($AfterInstall -and $StillBehind -gt 0) {
+        return [pscustomobject]@{
+            Code = 2; Attention = $true; Token = 'STILL_BEHIND'
+            Status = 'UPDATE AVAILABLE - STILL BEHIND AFTER ATTEMPT'
+            Detail = ("updated={0} stillBehind={1}. Reboot or re-run -CheckOnly. {2}" -f $Updated, $StillBehind, $extraText).Trim()
+        }
+    }
+    if (-not $AfterInstall -and $ToUpdateCount -gt 0) {
+        $suffix = if ($CheckOnly) { 'CheckOnly did not install.' } else { '' }
+        return [pscustomobject]@{
+            Code = 2; Attention = $true; Token = 'UPDATE_AVAILABLE'
+            Status = 'UPDATE AVAILABLE - UPDATES NEEDED'
+            Detail = ("{0} component(s) behind latest same-major security release. {1} {2}" -f $ToUpdateCount, $suffix, $extraText).Trim()
+        }
+    }
+    if (-not $AfterInstall -and $Unknown -gt 0 -and $ToUpdateCount -eq 0) {
+        return [pscustomobject]@{
+            Code = 1; Attention = $true; Token = 'UNKNOWN'
+            Status = 'UNKNOWN - COULD NOT VERIFY'
+            Detail = 'One or more majors failed release-metadata lookup.'
+        }
+    }
+    if ($eol.Count -gt 0) {
+        $status = 'EOL INSTALLED - SUPPORTED VERSIONS UP TO DATE'
+        $detail = "Supported .NET majors are on the latest patch, but this is not an all-clear. $extraText"
+        $token = 'UP_TO_DATE'
+        $code = 0
+        if ($AfterInstall) {
+            $status = 'PATCHED - EOL MAJORS STILL INSTALLED'
+            $detail = ("Patched {0} component(s). Supported majors are current, but this is not an all-clear. {1}" -f $Updated, $extraText).Trim()
+        }
+        return [pscustomobject]@{ Code = $code; Attention = $true; Token = $token; Status = $status; Detail = $detail.Trim() }
+    }
+    if ($StaleCount -gt 0) {
+        return [pscustomobject]@{
+            Code = 0; Attention = $true; Token = 'UP_TO_DATE'
+            Status = 'STALE SIDE-BY-SIDE VERSIONS PRESENT'
+            Detail = "The newest patch of each installed major is current, but this is not an all-clear. $extraText".Trim()
+        }
+    }
+    if ($HostingSkipped -gt 0) {
+        return [pscustomobject]@{
+            Code = 0; Attention = $true; Token = 'UP_TO_DATE'
+            Status = 'HOSTING UPDATE SKIPPED'
+            Detail = "Runtimes and SDKs were not left behind by an installable update. $extraText".Trim()
+        }
+    }
+    if ($AfterInstall) {
+        return [pscustomobject]@{
+            Code = 0; Attention = $false; Token = 'UPDATED'
+            Status = 'UPDATED - ON LATEST SAME-MAJOR PATCHES'
+            Detail = ("Successfully patched {0} component(s)." -f $Updated)
+        }
+    }
+    return [pscustomobject]@{
+        Code = 0; Attention = $false; Token = 'UP_TO_DATE'
+        Status = 'UP TO DATE - NO UPDATES NEEDED'
+        Detail = 'All installed .NET 6+ components are on/above the latest patch for their major.'
+    }
+}
+
+function Get-DnRunHeadline {
+    param(
+        [int]$ExitCode,
+        [string]$CoreToken = 'UNKNOWN',
+        [string]$FrameworkToken = 'UNKNOWN',
+        [switch]$EolInstalled,
+        [switch]$StaleInstalled,
+        [switch]$HostingSkipped
+    )
+    if ($ExitCode -eq 1 -or $CoreToken -eq 'ERROR' -or $FrameworkToken -eq 'ERROR') { return 'ERROR' }
+    if ($CoreToken -in @('UPDATE_AVAILABLE', 'STILL_BEHIND') -or $FrameworkToken -in @('UPDATE_AVAILABLE', 'NO_PATCH', 'NEEDS_REVIEW')) {
+        return 'UPDATE_AVAILABLE'
+    }
+    if ($ExitCode -eq 3 -or $CoreToken -eq 'PENDING_REBOOT' -or $FrameworkToken -eq 'PENDING_REBOOT') { return 'PENDING_REBOOT' }
+    if ($EolInstalled) { return 'UP_TO_DATE_WITH_EOL' }
+    if ($StaleInstalled) { return 'STALE_SIDE_BY_SIDE' }
+    if ($HostingSkipped) { return 'HOSTING_SKIPPED' }
+    if ($ExitCode -eq 0) { return 'UP_TO_DATE' }
+    return 'UPDATE_AVAILABLE'
+}
+
+function Format-DnResultLine {
+    param(
+        [Parameter(Mandatory)][int]$ExitCode,
+        [string]$CoreToken = 'UNKNOWN',
+        [string]$FrameworkToken = 'UNKNOWN',
+        [int[]]$EolMajors = @(),
+        [int]$StaleCount = 0,
+        [string]$HostingStatus = 'none'
+    )
+    $eol = @($EolMajors | Where-Object { $null -ne $_ -and "$_" -ne '' })
+    $eolText = if ($eol.Count) { ($eol -join ',') } else { 'none' }
+    $headline = Get-DnRunHeadline -ExitCode $ExitCode -CoreToken $CoreToken -FrameworkToken $FrameworkToken `
+        -EolInstalled:($eol.Count -gt 0) -StaleInstalled:($StaleCount -gt 0) -HostingSkipped:($HostingStatus -eq 'skipped')
+    return ("RESULT: {0} exit={1} core={2} framework={3} eol={4} stale={5} hosting={6}" -f `
+            $headline, $ExitCode, $CoreToken, $FrameworkToken, $eolText, $StaleCount, $HostingStatus)
+}
+
+function Format-DnRunSummary {
+    param(
+        [string[]]$Lines,
+        [Parameter(Mandatory)][string]$ResultLine,
+        [int]$MaxChars = 5000
+    )
+    $result = $ResultLine.Trim()
+    if ($result -notmatch '^RESULT:') { $result = "RESULT: $result" }
+    $header = '======== DOTNET UPDATE SUMMARY ========'
+    $footer = '========================================'
+    $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @($Lines)) {
+        if (-not [string]::IsNullOrWhiteSpace($line)) { [void]$kept.Add($line.Trim()) }
+    }
+    $original = $kept.Count
+    function Join-DnSummaryText {
+        param($Items, [int]$OriginalCount, [string]$ResultText)
+        $prefix = ''
+        if ($Items.Count -lt $OriginalCount) { $prefix = "(summary truncated)`n" }
+        $body = ''
+        if ($Items.Count -gt 0) { $body = ($Items -join "`n") + "`n" }
+        return ($header + "`n" + $prefix + $body + $ResultText + "`n" + $footer)
+    }
+    $text = Join-DnSummaryText -Items @($kept) -OriginalCount $original -ResultText $result
+    while ($kept.Count -gt 0 -and $text.Length -ge $MaxChars) {
+        $kept.RemoveAt(0)
+        $text = Join-DnSummaryText -Items @($kept) -OriginalCount $original -ResultText $result
+    }
+    if ($text.Length -ge $MaxChars) {
+        $text = $header + "`n" + $result + "`n" + $footer
+    }
+    if ($text.Length -ge $MaxChars) {
+        $text = $result.Substring(0, [Math]::Min($result.Length, ($MaxChars - 1)))
+    }
+    return $text
+}
+
+function Test-DotNetUninstallNameMatches {
+    param($Component, [string]$DisplayName)
+    if ([string]::IsNullOrWhiteSpace($DisplayName) -or -not $Component) { return $false }
+    $ver = [regex]::Escape([string]$Component.Version)
+    if ($DisplayName -notmatch "(?<![\d.])$ver(?![\d.])") { return $false }
+    $archOk = $false
+    switch ($Component.Architecture) {
+        'win-arm64' { $archOk = $DisplayName -match '(?i)\barm64\b' }
+        'win-x86' { $archOk = $DisplayName -match '(?i)\bx86\b' }
+        'win-x64' { $archOk = ($DisplayName -match '(?i)\bx64\b') -and ($DisplayName -notmatch '(?i)\barm64\b') }
+        default { $archOk = $true }
+    }
+    if (-not $archOk) { return $false }
+    switch ($Component.Kind) {
+        'Runtime' { return (($DisplayName -match '(?i)\.NET (?:Core )?Runtime') -and ($DisplayName -notmatch '(?i)Desktop|ASP\.NET|SDK|Hosting')) }
+        'Desktop' { return ($DisplayName -match '(?i)Desktop Runtime') }
+        'AspNetCore' { return (($DisplayName -match '(?i)ASP\.NET Core') -and ($DisplayName -match '(?i)Shared Framework')) }
+        'SDK' { return ($DisplayName -match '(?i)\.NET (?:Core )?SDK') }
+        'Hosting' { return ($DisplayName -match '(?i)Windows Server Hosting') }
+        default { return $false }
+    }
+}
+
+function Split-DnUninstallCommand {
+    param([string]$Command)
+    $cmd = [string]$Command
+    if ([string]::IsNullOrWhiteSpace($cmd)) {
+        return [pscustomobject]@{ FilePath = ''; ArgumentList = @() }
+    }
+    $cmd = $cmd.Trim()
+    $file = ''
+    $rest = ''
+    if ($cmd.StartsWith('"')) {
+        $end = $cmd.IndexOf('"', 1)
+        if ($end -gt 1) {
+            $file = $cmd.Substring(1, $end - 1)
+            $rest = $cmd.Substring($end + 1).Trim()
+        }
+        else { $file = $cmd.Trim('"') }
+    }
+    else {
+        $space = $cmd.IndexOf(' ')
+        if ($space -lt 0) { $file = $cmd }
+        else {
+            $file = $cmd.Substring(0, $space)
+            $rest = $cmd.Substring($space + 1).Trim()
+        }
+    }
+    $args = New-Object System.Collections.Generic.List[string]
+    if ($rest) {
+        foreach ($part in @($rest.Split(' '))) {
+            if (-not [string]::IsNullOrWhiteSpace($part)) { [void]$args.Add($part) }
+        }
+    }
+    $joined = ($args -join ' ')
+    if ($joined -notmatch '(?i)(^|\s)/quiet(\s|$)') { [void]$args.Add('/quiet') }
+    if ($joined -notmatch '(?i)norestart') { [void]$args.Add('/norestart') }
+    if ($file -match '^(?i)msiexec(\.exe)?$') {
+        if ($env:SystemRoot) {
+            $sys = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+            if ($sys -and (Test-Path -LiteralPath $sys)) { $file = $sys }
+        }
+    }
+    [pscustomobject]@{ FilePath = $file; ArgumentList = @($args) }
+}
+
+function Find-DotNetCoreUninstallPath {
+    $cmd = Get-Command -Name 'dotnet-core-uninstall.exe' -ErrorAction SilentlyContinue
+    if (-not $cmd) { $cmd = Get-Command -Name 'dotnet-core-uninstall' -ErrorAction SilentlyContinue }
+    if ($cmd -and $cmd.Source) { return [string]$cmd.Source }
+    $roots = New-Object System.Collections.Generic.List[string]
+    if ($env:ProgramFiles) {
+        [void]$roots.Add((Join-Path $env:ProgramFiles 'dotnet-core-uninstall\dotnet-core-uninstall.exe'))
+    }
+    if (${env:ProgramFiles(x86)}) {
+        [void]$roots.Add((Join-Path ${env:ProgramFiles(x86)} 'dotnet-core-uninstall\dotnet-core-uninstall.exe'))
+    }
+    if ($env:LOCALAPPDATA) {
+        [void]$roots.Add((Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet-core-uninstall\dotnet-core-uninstall.exe'))
+    }
+    foreach ($path in $roots) {
+        if ($path -and (Test-Path -LiteralPath $path)) { return $path }
+    }
+    return ''
+}
+
+function Get-StaleDotNetUninstallPlan {
+    param(
+        $Component,
+        $UninstallEntries,
+        [string]$DotNetCoreUninstallPath
+    )
+    foreach ($entry in @($UninstallEntries)) {
+        if (-not $entry) { continue }
+        $name = [string]$entry.DisplayName
+        if (-not (Test-DotNetUninstallNameMatches -Component $Component -DisplayName $name)) { continue }
+        $command = [string]$entry.QuietUninstallString
+        if ([string]::IsNullOrWhiteSpace($command)) { $command = [string]$entry.UninstallString }
+        if ([string]::IsNullOrWhiteSpace($command)) { continue }
+        $split = Split-DnUninstallCommand -Command $command
+        return [pscustomobject]@{
+            Method          = 'Registry'
+            FilePath        = $split.FilePath
+            ArgumentList    = @($split.ArgumentList)
+            DeletesDirectory = $false
+            Reason          = ("Registered uninstaller for {0}." -f $name)
+        }
+    }
+    $toolKinds = @('Runtime', 'AspNetCore', 'SDK', 'Hosting')
+    if ($DotNetCoreUninstallPath -and ($toolKinds -contains [string]$Component.Kind)) {
+        $flag = switch ($Component.Kind) {
+            'Runtime' { '--runtime' }
+            'AspNetCore' { '--aspnet-runtime' }
+            'SDK' { '--sdk' }
+            'Hosting' { '--hosting-bundle' }
+            default { '' }
+        }
+        if ($flag) {
+            return [pscustomobject]@{
+                Method          = 'DotNetCoreUninstall'
+                FilePath        = $DotNetCoreUninstallPath
+                ArgumentList    = @('remove', $flag, [string]$Component.Version, '--yes')
+                DeletesDirectory = $false
+                Reason          = 'dotnet-core-uninstall is installed; directories are not deleted.'
+            }
+        }
+    }
+    [pscustomobject]@{
+        Method          = 'Unavailable'
+        FilePath        = ''
+        ArgumentList    = @()
+        DeletesDirectory = $false
+        Reason          = 'No registered uninstaller or dotnet-core-uninstall. Will not delete the directory.'
+    }
+}
+
+function Start-DnUninstall {
+    param([string]$FilePath, [string[]]$ArgumentList)
+    $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -PassThru -Wait -WindowStyle Hidden
+    if ($null -eq $p -or $null -eq $p.ExitCode) { return 1 }
+    return [int]$p.ExitCode
+}
+
+function Invoke-StaleDotNetCleanup {
+    param(
+        $StaleItems,
+        [switch]$RemoveStale,
+        [switch]$CheckOnly,
+        $UninstallEntries,
+        [string]$DotNetCoreUninstallPath
+    )
+    if (-not $DotNetCoreUninstallPath) { $DotNetCoreUninstallPath = Find-DotNetCoreUninstallPath }
+    $results = New-Object System.Collections.Generic.List[object]
+    foreach ($item in @($StaleItems)) {
+        if (-not $item) { continue }
+        $plan = Get-StaleDotNetUninstallPlan -Component $item -UninstallEntries $UninstallEntries -DotNetCoreUninstallPath $DotNetCoreUninstallPath
+        $row = [pscustomobject]@{
+            Action  = 'ReportOnly'
+            Kind    = $item.Kind
+            Version = $item.Version
+            Method  = $plan.Method
+            Reason  = $plan.Reason
+        }
+        if (-not $RemoveStale -or $CheckOnly) {
+            [void]$results.Add($row)
+            continue
+        }
+        if ($plan.Method -eq 'Unavailable' -or $plan.DeletesDirectory -or [string]::IsNullOrWhiteSpace($plan.FilePath)) {
+            $row.Action = 'SkippedUnsafe'
+            if (-not $row.Reason) { $row.Reason = 'No safe uninstaller. Will not delete the directory.' }
+            [void]$results.Add($row)
+            continue
+        }
+        try {
+            $code = Start-DnUninstall -FilePath $plan.FilePath -ArgumentList @($plan.ArgumentList)
+            if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1605) { $row.Action = 'Uninstalled' }
+            else {
+                $row.Action = 'Failed'
+                $row.Reason = "uninstaller exit $code"
+            }
+        }
+        catch {
+            $row.Action = 'Failed'
+            $row.Reason = $_.Exception.Message
+        }
+        [void]$results.Add($row)
+    }
+    return $results.ToArray()
+}
+
+function Get-DotNetUninstallEntries {
+    $items = New-Object System.Collections.Generic.List[object]
+    $keys = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    foreach ($key in $keys) {
+        foreach ($entry in @(Get-ItemProperty -Path $key -ErrorAction SilentlyContinue)) {
+            if (-not $entry.DisplayName) { continue }
+            [void]$items.Add([pscustomobject]@{
+                    DisplayName          = [string]$entry.DisplayName
+                    UninstallString      = [string]$entry.UninstallString
+                    QuietUninstallString = [string]$entry.QuietUninstallString
+                })
+        }
+    }
+    return $items.ToArray()
+}
+
+function Invoke-DotNetCoreUpdate {
+    Write-DnLog 'Policy: same-major security patches only for .NET 6+ (Runtime / Desktop / ASP.NET Core / IIS hosting bundle / SDK). Never jumps majors.'
+    if ($SkipHosting) {
+        Write-DnLog 'SkipHosting: ASP.NET Core Hosting Bundle updates will not be installed, so IIS (WAS/W3SVC) will not be restarted by this run.' 'WARN'
+        Add-DnSummaryLine 'SkipHosting: Hosting Bundle updates skipped. IIS will not be restarted.'
     }
 
-    # The hosting bundle also installs the x64/x86 runtimes, so it goes first.
-    $toUpdate = @($plan | Where-Object { $_.NeedsUpdate } | Sort-Object @{ Expression = { $_.Kind -ne 'Hosting' } })
-    if ($toUpdate.Count -eq 0 -and $unknown -eq 0) {
-        Write-DnVerdict -Status 'UP TO DATE - NO UPDATES NEEDED' `
-            -Detail 'All installed .NET 6+ components are on/above the latest patch for their major.'
+    $installed = @(Get-InstalledDotNetComponents)
+    if ($installed.Count -eq 0) {
+        $script:DnCoreToken = 'NO_RUNTIME'
+        $script:DnEolMajors = @()
+        $script:DnStaleCount = 0
+        $script:DnHostingStatus = 'none'
+        $script:DnCoreAttention = $false
+        Write-DnVerdict -Status 'SKIPPED - NO .NET 6+ DETECTED' -Detail 'No Microsoft.NETCore / Desktop / AspNetCore / SDK majors >= 6 found under Program Files\dotnet.'
+        Add-DnSummaryLine '.NET 6+: none installed.'
         return 0
     }
 
-    if ($CheckOnly) {
-        if ($toUpdate.Count -gt 0) {
-            Write-DnVerdict -Status 'UPDATE AVAILABLE - UPDATES NEEDED' `
-                -Detail ("{0} component(s) behind latest same-major security release." -f $toUpdate.Count)
-            return 2
+    if ($Architecture -and $Architecture.Count -gt 0) {
+        $wantArch = @($Architecture | ForEach-Object { $_.ToLowerInvariant() })
+        $installed = @($installed | Where-Object { $wantArch -contains $_.Architecture })
+    }
+
+    $stale = @(Get-StaleDotNetComponents -Items $installed)
+    $script:DnStaleCount = $stale.Count
+    Write-DnLog ("Detected {0} component version(s), {1} stale side-by-side:" -f $installed.Count, $stale.Count)
+    foreach ($c in ($installed | Sort-Object Major, Kind, Architecture, Version)) {
+        Write-DnLog ("  {0,-12} major={1} arch={2} installed={3}" -f $c.Kind, $c.Major, $c.Architecture, $c.Version)
+    }
+    foreach ($s in $stale) {
+        Write-DnLog ("STALE {0} {1}.x {2} version={3} kept={4} ({5})" -f $s.Kind, $s.Major, $s.Architecture, $s.Version, $s.KeptVersion, $s.Reason) 'WARN'
+        Add-DnSummaryLine ("STALE {0} {1}.x {2} {3} (kept {4})" -f $s.Kind, $s.Major, $s.Architecture, $s.Version, $s.KeptVersion)
+    }
+
+    $metaCache = @{}
+    foreach ($major in @($installed | Select-Object -ExpandProperty Major -Unique)) {
+        try { $metaCache[[int]$major] = Get-DotNetReleaseMetadata -Major ([int]$major) }
+        catch {
+            Write-DnLog ("Failed metadata for {0}.0: {1}" -f $major, $_.Exception.Message) 'ERROR'
+            $metaCache[[int]$major] = $null
         }
-        Write-DnVerdict -Status 'UNKNOWN - COULD NOT VERIFY' -Detail 'One or more majors failed release-metadata lookup.'
-        return 1
+    }
+
+    $planResult = Get-DotNetCoreUpdatePlan -Installed $installed -MetadataByMajor $metaCache -SkipHosting:$SkipHosting -Force:$Force
+    $script:DnEolMajors = @($planResult.EolMajors)
+    $hostingStatus = 'none'
+    $hostingPlans = @($planResult.Plan | Where-Object { $_.Kind -eq 'Hosting' })
+    if ($hostingPlans.Count -gt 0) {
+        if (@($planResult.HostingSkipped).Count -gt 0) { $hostingStatus = 'skipped' }
+        elseif (@($planResult.ToUpdate | Where-Object { $_.Kind -eq 'Hosting' }).Count -gt 0) { $hostingStatus = 'behind' }
+        else { $hostingStatus = 'current' }
+    }
+    $script:DnHostingStatus = $hostingStatus
+
+    Write-Host ''
+    Write-DnLog '===== ASSESSMENT (.NET 6+) ====='
+    foreach ($p in @($planResult.Plan)) {
+        $level = if ($p.State -eq 'UP_TO_DATE') { 'INFO' } else { 'WARN' }
+        $line = Format-DotNetAssessmentLine -PlanItem $p
+        Write-DnLog $line $level
+        Add-DnSummaryLine $line
+    }
+    foreach ($major in @($planResult.EolMajors)) {
+        Write-DnLog ("WARNING: .NET {0} support-phase is eol. The newest patch does not make this major supported. Upgrade or remove it." -f $major) 'WARN'
+        Add-DnSummaryLine ("EOL .NET {0} is still installed." -f $major)
+    }
+
+    $entries = @()
+    if ($RemoveStale -and -not $CheckOnly) { $entries = @(Get-DotNetUninstallEntries) }
+    $cleanup = @(Invoke-StaleDotNetCleanup -StaleItems $stale -RemoveStale:$RemoveStale -CheckOnly:$CheckOnly -UninstallEntries $entries)
+    $failedCleanup = 0
+    foreach ($c in $cleanup) {
+        if ($c.Action -eq 'ReportOnly') {
+            Write-DnLog ("Stale {0} {1} left in place (report only; pass -RemoveStale to uninstall via the registered uninstaller)." -f $c.Kind, $c.Version)
+        }
+        elseif ($c.Action -eq 'Uninstalled') {
+            Write-DnLog ("Uninstalled stale {0} {1} via {2}. Directories were not deleted." -f $c.Kind, $c.Version, $c.Method)
+            Add-DnSummaryLine ("Removed stale {0} {1}." -f $c.Kind, $c.Version)
+        }
+        elseif ($c.Action -eq 'SkippedUnsafe') {
+            Write-DnLog ("Stale {0} {1} was not removed: {2}" -f $c.Kind, $c.Version, $c.Reason) 'WARN'
+        }
+        elseif ($c.Action -eq 'Failed') {
+            Write-DnLog ("Stale {0} {1} uninstall failed: {2}" -f $c.Kind, $c.Version, $c.Reason) 'ERROR'
+            $failedCleanup++
+        }
+    }
+
+    $toUpdate = @($planResult.ToUpdate | Sort-Object @{ Expression = { $_.Kind -ne 'Hosting' } })
+    $pre = Get-DotNetCoreVerdict -ToUpdateCount $toUpdate.Count -Unknown $planResult.Unknown `
+        -EolMajors @($planResult.EolMajors) -StaleCount $stale.Count -HostingSkipped @($planResult.HostingSkipped).Count -CheckOnly:$CheckOnly
+    $script:DnCoreAttention = [bool]$pre.Attention
+
+    if ($toUpdate.Count -eq 0 -and $planResult.Unknown -eq 0) {
+        if ($failedCleanup -gt 0) {
+            $script:DnCoreToken = 'ERROR'
+            Write-DnVerdict -Status 'ERROR - STALE UNINSTALL FAILED' -Detail ("{0} stale uninstall(s) failed. {1}" -f $failedCleanup, $pre.Detail)
+            return 1
+        }
+        $script:DnCoreToken = $pre.Token
+        Write-DnVerdict -Status $pre.Status -Detail $pre.Detail
+        Add-DnSummaryLine $pre.Status
+        return $pre.Code
+    }
+
+    if ($CheckOnly) {
+        $script:DnCoreToken = $pre.Token
+        Write-DnVerdict -Status $pre.Status -Detail $pre.Detail
+        Add-DnSummaryLine $pre.Status
+        return $pre.Code
     }
 
     if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
@@ -430,7 +1173,6 @@ function Invoke-DotNetCoreUpdate {
         }
     }
 
-    # Re-scan
     $stillBehind = 0
     foreach ($p in $toUpdate) {
         $now = Find-CurrentDotNetComponent -Plan $p
@@ -444,26 +1186,22 @@ function Invoke-DotNetCoreUpdate {
             $stillBehind++
         }
     }
+    if ($failedCleanup -gt 0) { $failures += $failedCleanup }
 
-    if ($stillBehind -gt 0) {
-        if ($failures -gt 0) {
-            Write-DnVerdict -Status 'ERROR - ONE OR MORE INSTALLS FAILED' `
-                -Detail ("updated={0} failures={1} stillBehind={2}" -f $updated, $failures, $stillBehind)
-            return 1
-        }
-        Write-DnVerdict -Status 'UPDATE AVAILABLE - STILL BEHIND AFTER ATTEMPT' `
-            -Detail ("updated={0} stillBehind={1}. Reboot or re-run -CheckOnly." -f $updated, $stillBehind)
-        return 2
-    }
-
-    # Host is current: do not ERROR on download attempts that Desktop (or another package) already covered.
-    if ($failures -gt 0) {
+    $post = Get-DotNetCoreVerdict -ToUpdateCount 0 -Unknown $planResult.Unknown -EolMajors @($planResult.EolMajors) `
+        -StaleCount $stale.Count -HostingSkipped @($planResult.HostingSkipped).Count -AfterInstall `
+        -Failures $failures -StillBehind $stillBehind -Updated $updated
+    $script:DnCoreToken = $post.Token
+    $script:DnCoreAttention = [bool]$post.Attention -or ($failedCleanup -gt 0)
+    if ($failures -gt 0 -and $stillBehind -eq 0 -and $post.Code -eq 0) {
         Write-DnLog ("Note: {0} install attempt(s) failed, but all targets are current after re-scan." -f $failures) 'WARN'
     }
-    Write-DnVerdict -Status 'UPDATED - ON LATEST SAME-MAJOR PATCHES' `
-        -Detail ("Successfully patched {0} component(s)." -f $updated)
-    return 0
+    Write-DnVerdict -Status $post.Status -Detail $post.Detail
+    Add-DnSummaryLine $post.Status
+    if ($failedCleanup -gt 0 -and $post.Code -eq 0) { return 1 }
+    return $post.Code
 }
+
 
 function Get-DotNetFrameworkState {
     $release = 0
@@ -473,10 +1211,9 @@ function Get-DotNetFrameworkState {
     $fw = if ($release -ge 533320) { '481' } elseif ($release -ge 528040) { '48' } elseif ($release -ge 461808) { '472' } elseif ($release -gt 0) { 'older' } else { $null }
     $label = switch ($fw) { '481' { '4.8.1' } '48' { '4.8' } '472' { '4.7.2' } 'older' { '4.6.2-4.7.1' } default { 'none' } }
     $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    $nativeArch = $null
-    try { $nativeArch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
-    if (-not $nativeArch) { $nativeArch = $env:PROCESSOR_ARCHITECTURE }
-    $arch = switch -Regex ($nativeArch) { '^ARM64$' { 'arm64' } '^x86$' { 'x86' } default { 'x64' } }
+    $regArch = ''
+    try { $regArch = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
+    $arch = Resolve-NativeProcessorArchitecture -Wow64Arch $env:PROCESSOR_ARCHITEW6432 -ProcessArch $env:PROCESSOR_ARCHITECTURE -RegistryArch $regArch
     [pscustomobject]@{
         Release        = $release
         Fw             = $fw
@@ -489,9 +1226,15 @@ function Get-DotNetFrameworkState {
     }
 }
 
+function Get-FrameworkFixBuildKey {
+    param([int]$Build)
+    # Exact Windows build. 28000 is Windows 11 26H1 only, not 26H1 and newer.
+    return [int]$Build
+}
+
 function Get-FrameworkRequiredFixes {
     param([Parameter(Mandatory)]$State)
-    $key = if ($State.Build -ge 28000) { 28000 } else { $State.Build }
+    $key = Get-FrameworkFixBuildKey -Build ([int]$State.Build)
     $rows = @($FrameworkFixTable | Where-Object {
             $_.Builds -contains $key -and (
                 ($State.Fw -and $_.Fw -contains $State.Fw) -or
@@ -505,6 +1248,67 @@ function Get-FrameworkRequiredFixes {
     }
 }
 
+function Get-FrameworkFamiliesInTitle {
+    param([string]$Title)
+    $fams = New-Object System.Collections.Generic.List[string]
+    if ($Title -match '4\.8\.1') { [void]$fams.Add('481') }
+    if ($Title -match '4\.8(?!\.1)') { [void]$fams.Add('48') }
+    if ($Title -match '4\.7\.2') { [void]$fams.Add('472') }
+    if ($Title -match '4\.6(\.\d)?' -or $Title -match '4\.7\.1' -or $Title -match '4\.7(?!\.)') { [void]$fams.Add('older') }
+    if ($Title -match '(?<![\d.])3\.5(?![\d.])') { [void]$fams.Add('35') }
+    return @($fams | Select-Object -Unique)
+}
+
+function Test-FrameworkHistoryTitleCoversV4Cu {
+    param([string]$Title)
+    if ([string]::IsNullOrWhiteSpace($Title)) { return $false }
+    if ($Title -notmatch '(?i)\.NET Framework') { return $false }
+    if ($Title -match '(?i)\bPreview\b') { return $false }
+    if ($Title -notmatch '^(\d{4}-\d{2})\s') { return $false }
+    $fams = @(Get-FrameworkFamiliesInTitle -Title $Title | Where-Object { $_ -and $_ -ne '35' })
+    return ($fams.Count -gt 0)
+}
+
+function Add-FrameworkHistoryTitle {
+    param($Kbs, $LatestByFw, [string]$Title)
+    if ([string]::IsNullOrWhiteSpace($Title)) { return }
+    foreach ($m in [regex]::Matches($Title, 'KB(\d{6,8})')) { [void]$Kbs.Add($m.Groups[1].Value) }
+    if (-not (Test-FrameworkHistoryTitleCoversV4Cu -Title $Title)) { return }
+    $monthMatch = [regex]::Match($Title, '^(\d{4}-\d{2})\s')
+    if (-not $monthMatch.Success) { return }
+    $month = $monthMatch.Groups[1].Value
+    foreach ($fw in @(Get-FrameworkFamiliesInTitle -Title $Title)) {
+        if (-not $fw -or $fw -eq '35') { continue }
+        $prev = [string]$LatestByFw[$fw]
+        if (-not $prev -or $month -gt $prev) { $LatestByFw[$fw] = $month }
+    }
+}
+
+function Get-FrameworkMonthFromMap {
+    param($LatestByFw)
+    $latest = ''
+    if (-not $LatestByFw) { return $latest }
+    foreach ($key in @($LatestByFw.Keys)) {
+        $one = [string]$LatestByFw[$key]
+        if ($one -and ($one -gt $latest)) { $latest = $one }
+    }
+    return $latest
+}
+
+function Get-FrameworkUpdateRecordFromTitles {
+    param([string[]]$Titles)
+    $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $latestByFw = @{}
+    foreach ($title in @($Titles)) {
+        Add-FrameworkHistoryTitle -Kbs $kbs -LatestByFw $latestByFw -Title $title
+    }
+    [pscustomobject]@{
+        Kbs                   = $kbs
+        LatestFrameworkMonth = (Get-FrameworkMonthFromMap -LatestByFw $latestByFw)
+        LatestByFw            = $latestByFw
+    }
+}
+
 function Get-InstalledUpdateRecord {
     $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     try {
@@ -513,35 +1317,47 @@ function Get-InstalledUpdateRecord {
         }
     }
     catch { }
-    $latestMonth = ''
+    $latestByFw = @{}
     try {
         $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
         $count = $searcher.GetTotalHistoryCount()
         if ($count -gt 0) {
             foreach ($h in @($searcher.QueryHistory(0, $count))) {
                 if ($h.Operation -ne 1 -or $h.ResultCode -notin 2, 3) { continue }
-                $title = [string]$h.Title
-                foreach ($m in [regex]::Matches($title, 'KB(\d{6,8})')) { [void]$kbs.Add($m.Groups[1].Value) }
-                if ($title -match '\.NET Framework' -and $title -match '^(\d{4}-\d{2}) ') {
-                    if ($Matches[1] -gt $latestMonth) { $latestMonth = $Matches[1] }
-                }
+                Add-FrameworkHistoryTitle -Kbs $kbs -LatestByFw $latestByFw -Title ([string]$h.Title)
             }
         }
     }
     catch { }
+    $latestMonth = Get-FrameworkMonthFromMap -LatestByFw $latestByFw
     # Caller-staged KBs (e.g. Repair Step 2 KB5143581 pending reboot) satisfy Also= rows.
     foreach ($extra in @($InstalledWindowsKbs)) {
         $n = ([string]$extra -replace '(?i)^KB', '').Trim()
         if ($n) { [void]$kbs.Add($n) }
     }
-    [pscustomobject]@{ Kbs = $kbs; LatestFrameworkMonth = $latestMonth }
+    [pscustomobject]@{ Kbs = $kbs; LatestFrameworkMonth = $latestMonth; LatestByFw = $latestByFw }
 }
 
 function Test-FrameworkFixInstalled {
     param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)]$Record)
     if ($Record.Kbs.Contains([string]$Row.Kb)) { return $true }
     foreach ($kb in @($Row.Also)) { if ($kb -and $Record.Kbs.Contains([string]$kb)) { return $true } }
-    if ($Row.Cu -and $Record.LatestFrameworkMonth -and ($Record.LatestFrameworkMonth -ge $FrameworkFixMonth)) { return $true }
+    if ($Row.Cu) {
+        $month = ''
+        $byFw = $null
+        if ($Record.PSObject.Properties['LatestByFw']) { $byFw = $Record.LatestByFw }
+        if ($null -ne $byFw) {
+            foreach ($fw in @($Row.Fw)) {
+                if (-not $fw -or $fw -eq '35') { continue }
+                $one = [string]$byFw[$fw]
+                if ($one -and ($one -gt $month)) { $month = $one }
+            }
+        }
+        elseif ($Record.LatestFrameworkMonth) {
+            $month = [string]$Record.LatestFrameworkMonth
+        }
+        if ($month -and ($month -ge $FrameworkFixMonth)) { return $true }
+    }
     return $false
 }
 
@@ -831,6 +1647,249 @@ function Install-FrameworkWuUpdates {
     return [pscustomobject]@{ Failed = $failed; RebootRequired = [bool]$inst.RebootRequired }
 }
 
+function Get-CatalogCandidateValue {
+    param($Candidate, [string]$Name)
+    if (-not $Candidate) { return $null }
+    $prop = $Candidate.PSObject.Properties[$Name]
+    if ($prop) { return $prop.Value }
+    return $null
+}
+
+function Get-FrameworkOsMatchTokens {
+    param([int]$Build, [string]$DisplayVersion)
+    switch ($Build) {
+        28000 { return [pscustomobject]@{ Any = @('26H1'); All = @() } }
+        26300 { return [pscustomobject]@{ Any = @('26H2'); All = @() } }
+        26200 { return [pscustomobject]@{ Any = @('25H2'); All = @() } }
+        26100 { return [pscustomobject]@{ Any = @('24H2', 'Windows Server 2025', 'Server 2025'); All = @() } }
+        22631 { return [pscustomobject]@{ Any = @('23H2'); All = @() } }
+        20348 { return [pscustomobject]@{ Any = @('Windows Server 2022', 'Server 2022'); All = @() } }
+        19045 { return [pscustomobject]@{ Any = @(); All = @('Windows 10', '22H2') } }
+        19044 { return [pscustomobject]@{ Any = @(); All = @('Windows 10', '21H2') } }
+        17763 { return [pscustomobject]@{ Any = @('1809', 'Windows Server 2019', 'Server 2019'); All = @() } }
+        14393 { return [pscustomobject]@{ Any = @('1607', 'Windows Server 2016', 'Server 2016'); All = @() } }
+        default {
+            $any = New-Object System.Collections.Generic.List[string]
+            if ($DisplayVersion -match '^(?i)\d{2}H[12]$') { [void]$any.Add($DisplayVersion.ToUpperInvariant()) }
+            if ($Build -gt 0) { [void]$any.Add([string]$Build) }
+            return [pscustomobject]@{ Any = @($any); All = @() }
+        }
+    }
+}
+
+function Test-FrameworkCatalogTitleMatchesOs {
+    param([string]$Title, [int]$Build, [string]$DisplayVersion)
+    $rule = Get-FrameworkOsMatchTokens -Build $Build -DisplayVersion $DisplayVersion
+    if (-not $rule) { return $false }
+    foreach ($need in @($rule.All)) {
+        if ($need -and ($Title -notmatch [regex]::Escape([string]$need))) { return $false }
+    }
+    $any = @($rule.Any | Where-Object { $_ })
+    if ($any.Count -eq 0) { return $true }
+    foreach ($token in $any) {
+        if ($Title -match [regex]::Escape([string]$token)) { return $true }
+    }
+    return $false
+}
+
+function Get-CatalogTitleArchitectures {
+    param([string]$Title)
+    $archs = New-Object System.Collections.Generic.List[string]
+    if ($Title -match '(?i)\barm64\b') { [void]$archs.Add('arm64') }
+    if ($Title -match '(?i)\bx86\b') { [void]$archs.Add('x86') }
+    if ($Title -match '(?i)\bx64\b') { [void]$archs.Add('x64') }
+    return @($archs)
+}
+
+function ConvertFrom-CatalogSearchHtml {
+    param([string]$Html)
+    $list = New-Object System.Collections.Generic.List[object]
+    if ([string]::IsNullOrWhiteSpace($Html)) { return @() }
+    $decoded = $Html.Replace('&quot;', '"').Replace('&#34;', '"').Replace('&amp;', '&')
+    $rx = [regex]'goToDetails\("([0-9a-fA-F\-]{36})"\)[^>]*>([^<]+)<'
+    foreach ($m in $rx.Matches($decoded)) {
+        $title = $m.Groups[2].Value.Trim()
+        $kb = ''
+        $kbMatch = [regex]::Match($title, 'KB(\d{6,8})')
+        if ($kbMatch.Success) { $kb = $kbMatch.Groups[1].Value }
+        $month = ''
+        $monthMatch = [regex]::Match($title, '^(\d{4}-\d{2})\b')
+        if ($monthMatch.Success) { $month = $monthMatch.Groups[1].Value }
+        [void]$list.Add([pscustomobject]@{
+                UpdateId = $m.Groups[1].Value
+                Title    = $title
+                Kb       = $kb
+                Month    = $month
+                Preview  = [bool]($title -match '(?i)\bPreview\b')
+            })
+    }
+    return $list.ToArray()
+}
+
+function Test-FrameworkCatalogCandidateFw {
+    param($Candidate, [string]$Fw, [string]$Title)
+    $explicit = @(Get-CatalogCandidateValue -Candidate $Candidate -Name 'Fw')
+    $explicit = @($explicit | Where-Object { $_ })
+    if ($explicit.Count -gt 0) { return ($explicit -contains $Fw) }
+    switch ($Fw) {
+        '481' { return ($Title -match '4\.8\.1') }
+        '48' { return ($Title -match '4\.8(?!\.1)') }
+        '472' { return ($Title -match '4\.7\.2') }
+        '35' { return ($Title -match '(?<![\d.])3\.5(?![\d.])') }
+        'older' { return ($Title -match '4\.6' -or $Title -match '4\.7\.1' -or $Title -match '4\.7(?!\.)') }
+        default { return $false }
+    }
+}
+
+function Select-CurrentFrameworkCatalogUpdate {
+    param(
+        $Candidates,
+        [int]$Build,
+        [string]$Arch,
+        [string]$Fw,
+        [string]$DisplayVersion = '',
+        [string]$MinimumMonth = ''
+    )
+    $best = $null
+    foreach ($candidate in @($Candidates)) {
+        if (-not $candidate) { continue }
+        $title = [string](Get-CatalogCandidateValue -Candidate $candidate -Name 'Title')
+        $previewValue = Get-CatalogCandidateValue -Candidate $candidate -Name 'Preview'
+        $isPreview = $false
+        if ($null -ne $previewValue -and "$previewValue" -ne '') { $isPreview = [bool]$previewValue }
+        elseif ($title -match '(?i)\bPreview\b') { $isPreview = $true }
+        if ($isPreview) { continue }
+
+        $archValue = Get-CatalogCandidateValue -Candidate $candidate -Name 'Arch'
+        $archOk = $false
+        if ($archValue -is [System.Array] -or ($archValue -is [System.Collections.IEnumerable] -and $archValue -isnot [string])) {
+            foreach ($one in @($archValue)) { if ("$one" -eq $Arch) { $archOk = $true } }
+        }
+        elseif ($archValue) { $archOk = ("$archValue".ToLowerInvariant() -eq $Arch.ToLowerInvariant()) }
+        else {
+            $archOk = (@(Get-CatalogTitleArchitectures -Title $title) -contains $Arch.ToLowerInvariant())
+        }
+        if (-not $archOk) { continue }
+        if (-not (Test-FrameworkCatalogCandidateFw -Candidate $candidate -Fw $Fw -Title $title)) { continue }
+
+        $builds = @(Get-CatalogCandidateValue -Candidate $candidate -Name 'Builds')
+        $builds = @($builds | Where-Object { $_ })
+        if ($builds.Count -gt 0) {
+            $buildOk = $false
+            foreach ($b in $builds) { if ([int]$b -eq $Build) { $buildOk = $true } }
+            if (-not $buildOk) { continue }
+        }
+        elseif (-not (Test-FrameworkCatalogTitleMatchesOs -Title $title -Build $Build -DisplayVersion $DisplayVersion)) { continue }
+
+        $kb = [string](Get-CatalogCandidateValue -Candidate $candidate -Name 'Kb')
+        if (-not $kb) {
+            $kbMatch = [regex]::Match($title, 'KB(\d{6,8})')
+            if ($kbMatch.Success) { $kb = $kbMatch.Groups[1].Value }
+        }
+        $month = [string](Get-CatalogCandidateValue -Candidate $candidate -Name 'Month')
+        if (-not $month) {
+            $monthMatch = [regex]::Match($title, '^(\d{4}-\d{2})\b')
+            if ($monthMatch.Success) { $month = $monthMatch.Groups[1].Value }
+        }
+        if ($MinimumMonth -and $month -and ($month -lt $MinimumMonth)) { continue }
+        $better = $false
+        if (-not $best) { $better = $true }
+        elseif ($month -gt [string]$best.Month) { $better = $true }
+        elseif ($month -eq [string]$best.Month -and $kb -and [int64]$kb -gt [int64]$best.Kb) { $better = $true }
+        if ($better) {
+            $best = [pscustomobject]@{
+                Kb       = $kb
+                Month    = $month
+                Title    = $title
+                UpdateId = [string](Get-CatalogCandidateValue -Candidate $candidate -Name 'UpdateId')
+                Arch     = $Arch
+                Fw       = $Fw
+                Preview  = $false
+            }
+        }
+    }
+    return $best
+}
+
+function Resolve-FrameworkCatalogInstallChoice {
+    param(
+        [string]$FloorKb,
+        $CurrentUpdate
+    )
+    $currentKb = ''
+    $currentMonth = ''
+    if ($CurrentUpdate) {
+        $currentKb = [string]$CurrentUpdate.Kb
+        $currentMonth = [string]$CurrentUpdate.Month
+    }
+    if ($currentKb -and ($currentKb -ne $FloorKb) -and $currentMonth -and ($currentMonth -ge $FrameworkFixMonth)) {
+        return [pscustomobject]@{ Kb = $currentKb; Source = 'CurrentMonthly'; FallbackKb = $FloorKb }
+    }
+    if ($FloorKb) {
+        return [pscustomobject]@{ Kb = $FloorKb; Source = 'FloorKb'; FallbackKb = $null }
+    }
+    if ($currentKb) {
+        return [pscustomobject]@{ Kb = $currentKb; Source = 'CurrentMonthly'; FallbackKb = $null }
+    }
+    return [pscustomobject]@{ Kb = $null; Source = 'None'; FallbackKb = $null }
+}
+
+function New-FrameworkCatalogFallbackRow {
+    param($Selected, $State)
+    if (-not $Selected -or -not $Selected.Kb) { return $null }
+    $fw = @()
+    if ($Selected.PSObject.Properties['Fw'] -and $Selected.Fw) { $fw = @($Selected.Fw) }
+    $fw = @($fw | Where-Object { $_ })
+    if ($fw.Count -eq 0) {
+        if ($State.Fw) { $fw = @([string]$State.Fw) }
+        elseif ($State.Net35) { $fw = @('35') }
+    }
+    $title = ''
+    if ($Selected.PSObject.Properties['Title']) { $title = [string]$Selected.Title }
+    if (-not $title) { $title = ("Catalog .NET Framework cumulative update KB{0}" -f $Selected.Kb) }
+    [pscustomobject]@{
+        Builds          = @([int]$State.Build)
+        Fw              = @($fw)
+        Kb              = [string]$Selected.Kb
+        Cu              = $true
+        Product         = $title
+        CatalogResolved = $true
+    }
+}
+
+function Get-FrameworkRowPrimaryFw {
+    param($Row)
+    foreach ($fw in @($Row.Fw)) {
+        if ($fw -and $fw -ne '35') { return [string]$fw }
+    }
+    if (@($Row.Fw) -contains '35') { return '35' }
+    return ''
+}
+
+function Get-CatalogSearchHtml {
+    param([Parameter(Mandatory)][string]$Query)
+    $q = [uri]::EscapeDataString($Query)
+    $resp = Invoke-WebRequest -Uri ("{0}/Search.aspx?q={1}" -f $CatalogBase, $q) -UseBasicParsing -TimeoutSec 60
+    return [string]$resp.Content
+}
+
+function Resolve-CurrentFrameworkCatalogUpdate {
+    param($State, [string]$Fw)
+    $rule = Get-FrameworkOsMatchTokens -Build ([int]$State.Build) -DisplayVersion ([string]$State.DisplayVersion)
+    $hint = ''
+    $any = @($rule.Any | Where-Object { $_ })
+    if ($any.Count -gt 0) { $hint = [string]$any[0] }
+    else {
+        $all = @($rule.All | Where-Object { $_ })
+        if ($all.Count -gt 0) { $hint = ($all -join ' ') }
+    }
+    $query = ('.NET Framework {0} {1}' -f $hint, $State.Arch).Trim()
+    Write-DnLog ("Catalog: searching current .NET Framework CU for build {0} ({1}) {2}" -f $State.Build, $hint, $State.Arch)
+    $html = Get-CatalogSearchHtml -Query $query
+    $candidates = @(ConvertFrom-CatalogSearchHtml -Html $html)
+    return Select-CurrentFrameworkCatalogUpdate -Candidates $candidates -Build ([int]$State.Build) -Arch ([string]$State.Arch) -Fw $Fw -DisplayVersion ([string]$State.DisplayVersion) -MinimumMonth $FrameworkFixMonth
+}
+
 function Get-CatalogPackageUrls {
     param([Parameter(Mandatory)][string]$Kb, [Parameter(Mandatory)][string]$Arch)
     $search = Invoke-WebRequest -Uri ("{0}/Search.aspx?q=KB{1}" -f $CatalogBase, $Kb) -UseBasicParsing -TimeoutSec 60
@@ -959,6 +2018,7 @@ function Invoke-DotNetFrameworkUpdate {
     $state = Get-DotNetFrameworkState
     if (-not $state.Fw -and -not $state.Net35) {
         Write-DnVerdict -Status '.NET FRAMEWORK - NOT DETECTED' -Detail 'No .NET Framework 3.5 or 4.x registration found.'
+        Set-DnFrameworkToken -Token 'NOT_DETECTED'
         return 0
     }
     Write-DnLog ("Windows build {0}.{1} ({2}) {3} | .NET Framework 4.x={4} (Release {5}) | 3.5 enabled={6}" -f `
@@ -975,7 +2035,26 @@ function Invoke-DotNetFrameworkUpdate {
         Write-DnLog ("Caller staged/installed Windows KBs: {0} (PendingWindowsReboot={1})" -f $listed, [bool]$PendingWindowsReboot)
     }
     if ($required.Count -eq 0) {
-        Write-DnLog ("No {0} security update is published for Windows build {1} with .NET Framework {2}. Upgrade Windows to a supported version." -f $FrameworkFixCve, $state.Build, $state.FwLabel) 'WARN'
+        $synth = $null
+        $fwKey = $null
+        if ($state.Fw) { $fwKey = [string]$state.Fw }
+        elseif ($state.Net35) { $fwKey = '35' }
+        if ($fwKey) {
+            try {
+                $found = Resolve-CurrentFrameworkCatalogUpdate -State $state -Fw $fwKey
+                $synth = New-FrameworkCatalogFallbackRow -Selected $found -State $state
+            }
+            catch {
+                Write-DnLog ("Catalog lookup for Windows build {0} failed: {1}" -f $state.Build, $_.Exception.Message) 'WARN'
+            }
+        }
+        if ($synth) {
+            Write-DnLog ("No {0} table row for Windows build {1}. Catalog resolved current .NET Framework CU KB{2}." -f $FrameworkFixCve, $state.Build, $synth.Kb)
+            $required = @($synth)
+        }
+        else {
+            Write-DnLog ("No {0} security update is published for Windows build {1} with .NET Framework {2}. Upgrade Windows to a supported version." -f $FrameworkFixCve, $state.Build, $state.FwLabel) 'WARN'
+        }
     }
     foreach ($r in $required) {
         $have = Test-FrameworkFixInstalled -Row $r -Record $record
@@ -1051,34 +2130,41 @@ function Invoke-DotNetFrameworkUpdate {
                 Write-DnLog ("{0}: System.Web.dll still below floor because a reboot is pending ({1}); treating as PendingRestart (ResultCode=3), not NEEDS_REVIEW." -f $FrameworkFixCve, $below) 'WARN'
                 Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE (REBOOT PENDING)' `
                     -Detail ("{0} security update is installed/staged; System.Web.dll updates after reboot. ResultCode=3 (PendingRestart)." -f $FrameworkFixCve)
+                Set-DnFrameworkToken -Token 'PENDING_REBOOT'
                 return 3
             }
             try { $global:DotNetUpdateNeedsReview = $true } catch { }
             $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
             Write-DnVerdict -Status 'NEEDS_REVIEW' `
                 -Detail ("{0}: KB/WU says installed but System.Web.dll is below floor. {1}. ResultCode=2 (Repair: check DotNetUpdateNeedsReview)." -f $FrameworkFixCve, $below)
+            Set-DnFrameworkToken -Token 'NEEDS_REVIEW'
             return 2
         }
         if ($missing.Count -gt 0 -or $offered.Count -gt 0) {
             Write-DnVerdict -Status '.NET FRAMEWORK - UPDATE AVAILABLE' `
                 -Detail ("{0} missing: {1}. Windows Update offers {2} .NET Framework update(s)." -f $FrameworkFixCve, $(if ($missing.Count) { ($missing | ForEach-Object { "KB$($_.Kb)" }) -join ', ' } else { 'none' }), $offered.Count)
+            Set-DnFrameworkToken -Token 'UPDATE_AVAILABLE'
             return 2
         }
         if ($required.Count -eq 0) {
             if ($fileChecked -and $filePatched) {
                 Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' `
                     -Detail ("No published KB row for build {0}, but System.Web.dll meets the {1} file-version floor." -f $state.Build, $FrameworkFixCve)
+                Set-DnFrameworkToken -Token 'UP_TO_DATE'
                 return 0
             }
             Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
                 -Detail ("Build {0} has no {1} update. Upgrade Windows." -f $state.Build, $FrameworkFixCve)
+            Set-DnFrameworkToken -Token 'NO_PATCH'
             return 2
         }
         if ($PendingWindowsReboot) {
             Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE (REBOOT PENDING)' -Detail ("{0} security update is installed (KB/WU and/or caller-staged Also KB); reboot required." -f $FrameworkFixCve)
+            Set-DnFrameworkToken -Token 'PENDING_REBOOT'
             return 3
         }
         Write-DnVerdict -Status '.NET FRAMEWORK - UP TO DATE' -Detail ("{0} security update is installed (KB/WU and/or System.Web.dll file versions)." -f $FrameworkFixCve)
+        Set-DnFrameworkToken -Token 'UP_TO_DATE'
         return 0
     }
 
@@ -1110,18 +2196,27 @@ function Invoke-DotNetFrameworkUpdate {
             Write-DnLog ("KB{0} not listed, but System.Web.dll is already at/above floor; skipping catalog install." -f $r.Kb)
             continue
         }
-        Write-DnLog ("KB{0} is still missing. Trying the Microsoft Update Catalog." -f $r.Kb)
+        $rowFw = Get-FrameworkRowPrimaryFw -Row $r
+        $current = $null
+        try { $current = Resolve-CurrentFrameworkCatalogUpdate -State $state -Fw $rowFw }
+        catch { Write-DnLog ("Catalog lookup for KB{0} failed: {1}" -f $r.Kb, $_.Exception.Message) 'WARN' }
+        $choice = Resolve-FrameworkCatalogInstallChoice -FloorKb $r.Kb -CurrentUpdate $current
+        Write-DnLog ("KB{0} is still missing. Catalog choice KB{1} ({2})." -f $r.Kb, $choice.Kb, $choice.Source)
         try {
-            $res = Install-FrameworkCatalogFix -Kb $r.Kb -Arch $state.Arch
+            $res = Install-FrameworkCatalogFix -Kb $choice.Kb -Arch $state.Arch
+            if ($res.Failed -and $choice.FallbackKb) {
+                Write-DnLog ("Current monthly KB{0} did not install. Falling back to KB{1}." -f $choice.Kb, $choice.FallbackKb) 'WARN'
+                $res = Install-FrameworkCatalogFix -Kb $choice.FallbackKb -Arch $state.Arch
+            }
             if ($res.Installed) { $installedNow[$r.Kb] = $true }
             if ($res.RebootRequired) { $reboot = $true }
             if ($res.Failed) { $failures++ }
             elseif ($res.CatalogMissing) {
-                Write-DnLog ("Catalog package for KB{0} unavailable; continuing without treating it as a hard install failure." -f $r.Kb) 'WARN'
+                Write-DnLog ("Catalog package for KB{0} unavailable; continuing without treating it as a hard install failure." -f $choice.Kb) 'WARN'
             }
         }
         catch {
-            Write-DnLog ("Catalog install of KB{0} failed: {1}" -f $r.Kb, $_.Exception.Message) 'ERROR'
+            Write-DnLog ("Catalog install of KB{0} failed: {1}" -f $choice.Kb, $_.Exception.Message) 'ERROR'
             $failures++
         }
     }
@@ -1149,64 +2244,125 @@ function Invoke-DotNetFrameworkUpdate {
             Write-DnLog ("{0}: System.Web.dll still below floor because a reboot is pending ({1}); treating as PendingRestart (ResultCode=3), not NEEDS_REVIEW." -f $FrameworkFixCve, $below) 'WARN'
             Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED (PENDING REBOOT)' `
                 -Detail ("{0} security update is installed/staged; System.Web.dll updates after reboot.{1}" -f $FrameworkFixCve, $rebootText)
+            Set-DnFrameworkToken -Token 'PENDING_REBOOT'
             return 3
         }
         try { $global:DotNetUpdateNeedsReview = $true } catch { }
         $below = ($fileCheck.BelowFloor | ForEach-Object { "{0}={1} (min {2})" -f $_.Path, $_.FileVersion, $_.Minimum }) -join '; '
         Write-DnVerdict -Status 'NEEDS_REVIEW' `
             -Detail ("{0}: KB/WU reports installed but System.Web.dll remains below floor. {1}.{2} ResultCode=2; DotNetUpdateNeedsReview=true." -f $FrameworkFixCve, $below, $rebootText)
+        Set-DnFrameworkToken -Token 'NEEDS_REVIEW'
         return 2
     }
     if ($stillMissing.Count -gt 0) {
         $list = ($stillMissing | ForEach-Object { "KB$($_.Kb)" }) -join ', '
         if ($failures -gt 0) {
             Write-DnVerdict -Status '.NET FRAMEWORK - ERROR, PATCH NOT INSTALLED' -Detail ("{0} still missing: {1}.{2}" -f $FrameworkFixCve, $list, $rebootText)
+            Set-DnFrameworkToken -Token 'ERROR'
             return 1
         }
         Write-DnVerdict -Status '.NET FRAMEWORK - STILL MISSING AFTER ATTEMPT' -Detail ("{0} still missing: {1}. Reboot or re-run -CheckOnly.{2}" -f $FrameworkFixCve, $list, $rebootText)
+        Set-DnFrameworkToken -Token 'UPDATE_AVAILABLE'
         return 2
     }
     if ($required.Count -eq 0) {
         if ($fileChecked -and $filePatched) {
             Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' `
                 -Detail ("No published KB row for build {0}, but System.Web.dll meets the {1} file-version floor.{2}" -f $state.Build, $FrameworkFixCve, $rebootText)
-            if ($reboot) { return 3 }
+            if ($reboot) {
+                Set-DnFrameworkToken -Token 'PENDING_REBOOT'
+                return 3
+            }
+            Set-DnFrameworkToken -Token 'UP_TO_DATE'
             return 0
         }
         Write-DnVerdict -Status '.NET FRAMEWORK - NO PATCH FOR THIS WINDOWS VERSION' `
             -Detail ("Build {0} has no {1} update. Upgrade Windows.{2}" -f $state.Build, $FrameworkFixCve, $rebootText)
+        Set-DnFrameworkToken -Token 'NO_PATCH'
         return 2
     }
     if ($failures -gt 0) {
         Write-DnLog ("Note: {0} install step(s) failed, but the {1} update is installed." -f $failures, $FrameworkFixCve) 'WARN'
     }
     Write-DnVerdict -Status '.NET FRAMEWORK - PATCHED' -Detail ("{0} security update is installed (KB/WU and/or System.Web.dll file versions).{1}" -f $FrameworkFixCve, $rebootText)
-    if ($reboot) { return 3 }
+    if ($reboot) {
+        Set-DnFrameworkToken -Token 'PENDING_REBOOT'
+        return 3
+    }
+    Set-DnFrameworkToken -Token 'UP_TO_DATE'
     return 0
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 # --- main ---
-Write-DnLog ("DotNetUpdate {0}" -f $ScriptVersion)
-Write-DnLog ("User: {0} | CheckOnly={1} Force={2} FrameworkOnly={3}" -f `
-        [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $FrameworkOnly)
+$script:DnSummaryLines = New-Object System.Collections.Generic.List[string]
+$script:DnCoreToken = 'SKIPPED'
+$script:DnFrameworkToken = 'UNKNOWN'
+$script:DnEolMajors = @()
+$script:DnStaleCount = 0
+$script:DnHostingStatus = 'none'
+$script:DnCoreAttention = $false
+$dnLogFolder = Join-Path $env:ProgramData 'DotNetUpdate\Logs'
+Initialize-DnLog -LogFolder $dnLogFolder
+try {
+    Write-DnLog ("DotNetUpdate {0}" -f $ScriptVersion)
+    Write-DnLog ("User: {0} | CheckOnly={1} Force={2} FrameworkOnly={3} SkipHosting={4} RemoveStale={5}" -f `
+            [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $FrameworkOnly, $SkipHosting, $RemoveStale)
+    if ($SkipHosting) {
+        Write-DnLog 'SkipHosting: ASP.NET Core Hosting Bundle updates will not be installed. IIS (WAS/W3SVC) will not be restarted by this run.' 'WARN'
+        Add-DnSummaryLine 'SkipHosting is set. Hosting Bundle updates are skipped so IIS is not restarted.'
+    }
+    if ($RemoveStale -and $CheckOnly) {
+        Write-DnLog 'RemoveStale with -CheckOnly: stale side-by-side versions are reported and not uninstalled.'
+    }
+    elseif ($RemoveStale) {
+        Write-DnLog 'RemoveStale: stale side-by-side versions are uninstalled only through a registered uninstaller or dotnet-core-uninstall. Directories are not deleted.'
+    }
 
-$coreCode = 0
-if (-not $FrameworkOnly) {
-    $coreCode = 1
-    try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
-    catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
+    $coreCode = 0
+    if (-not $FrameworkOnly) {
+        $coreCode = 1
+        $script:DnCoreToken = 'ERROR'
+        try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
+        catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
+    }
+    else {
+        Add-DnSummaryLine '.NET 6+ skipped (-FrameworkOnly).'
+    }
+
+    $frameworkCode = 1
+    try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }
+    catch {
+        Write-DnLog (".NET Framework check failed: {0}" -f $_.Exception.Message) 'ERROR'
+        $script:DnFrameworkToken = 'ERROR'
+    }
+
+    $finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 }
+        elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 }
+        elseif ($coreCode -eq 3 -or $frameworkCode -eq 3) { 3 }
+        else { 0 }
+    # Attention (EOL, stale copies, skipped hosting) is not a clean all-clear.
+    # It raises a clean 0 to 2 and does not replace an error (1) or a pending reboot (3).
+    if ($finalCode -eq 0 -and $script:DnCoreAttention) {
+        $finalCode = 2
+        Write-DnLog 'Supported patches are current, but EOL majors, stale side-by-side copies, or a skipped Hosting Bundle still need attention. ResultCode=2.' 'WARN'
+    }
+
+    $eolMajors = @()
+    if ($script:DnEolMajors) { $eolMajors = @($script:DnEolMajors) }
+    $resultLine = Format-DnResultLine -ExitCode $finalCode -CoreToken ([string]$script:DnCoreToken) `
+        -FrameworkToken ([string]$script:DnFrameworkToken) -EolMajors $eolMajors `
+        -StaleCount ([int]$script:DnStaleCount) -HostingStatus ([string]$script:DnHostingStatus)
+    $summary = Format-DnRunSummary -Lines @($script:DnSummaryLines) -ResultLine $resultLine
+    Write-Host ''
+    Write-Host $summary
+    Write-Host ''
+    Write-DnLog (".NET 6+ result={0} | .NET Framework result={1} | ResultCode={2}" -f $coreCode, $frameworkCode, $finalCode)
+    Write-DnLog $resultLine
 }
-
-$frameworkCode = 1
-try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }
-catch { Write-DnLog (".NET Framework check failed: {0}" -f $_.Exception.Message) 'ERROR' }
-
-$finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 }
-    elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 }
-    elseif ($coreCode -eq 3 -or $frameworkCode -eq 3) { 3 }
-    else { 0 }
-Write-DnLog (".NET 6+ result={0} | .NET Framework result={1} | ResultCode={2}" -f $coreCode, $frameworkCode, $finalCode)
+finally {
+    Close-DnLog
+}
 Complete-Dn -Code $finalCode
 return

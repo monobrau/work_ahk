@@ -28,7 +28,7 @@ Categories start **collapsed**. Related tools sit in **subfolders** (Webroot, Hu
 | Vulnerable software updater (catalog) | this repo |
 | Vulnerable Python cleanup | this repo `PythonCleanup` — uninstalls end-of-life CPython and builds older than the current security release. A newer copy does not keep the old one. Does not install a replacement |
 | Microsoft 365 Apps (Click-to-Run) | this repo |
-| .NET runtime / SDK patches | this repo `DotNetUpdate` — .NET Framework 3.5/4.x and ASP.NET security updates (Windows Update, catalog fallback for CVE-2026-142748), plus .NET 6+ and the IIS hosting bundle on the installed major. Default no reboot |
+| .NET runtime / SDK patches | this repo `DotNetUpdate` v1.3.8 — .NET Framework 3.5/4.x and ASP.NET security updates (Windows Update, catalog fallback for the current monthly CU and the CVE-2026-142748 floor), plus .NET 6+ and the IIS hosting bundle on the installed major. Warns on EOL majors and stale side-by-side copies. Optional Skip IIS hosting bundle (`-SkipHosting`) so IIS is not restarted. Default no reboot |
 | Visual C++ 2005-2013 redistributables | this repo `VisualCppUpdate` — last security build per installed year |
 | EOL dependency use | this repo `EolDependencyAudit` — which processes load EOL runtimes. Scan measures Security-log size; apply audits sentinel DLLs and keeps hit counts |
 | EOL dependency audit GPO | this repo `EolDependencyAudit` — run on a DC. Downloads the audit script, stages it on NETLOGON, and creates the GPO |
