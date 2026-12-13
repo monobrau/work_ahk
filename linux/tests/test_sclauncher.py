@@ -882,6 +882,18 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "famousashtray" not in hosted
     huntress = input_specs(tools["Huntress silent install"].flags)
     assert huntress[0].label == "Huntress account key (HUNTRESS_ACCOUNT_KEY)"
+    dotnet = tools[".NET runtime / SDK patches"]
+    assert "SkipHosting" in dotnet.flags
+    assert dotnet.ua_ver == "1.3.8"
+    assert [key for key, _label in option_specs(dotnet) if key == "SkipHosting"] == ["SkipHosting"]
+    skipped = build_snippet(dotnet, scan=False, options=frozenset({"SkipHosting"}))
+    assert "-SkipHosting" in skipped
+    assert "-CheckOnly" not in skipped
+    scan_skipped = build_snippet(dotnet, scan=True, options=frozenset({"SkipHosting"}))
+    assert "-CheckOnly" in scan_skipped
+    assert "-SkipHosting" in scan_skipped
+    for line in fit_button_label("Skip IIS hosting bundle (do not restart IIS)").split("\n"):
+        assert len(line) <= 32
     repair = tools["NemesIIS repair"]
     assert repair.category == "Updates"
     assert "AspKeys" in repair.flags

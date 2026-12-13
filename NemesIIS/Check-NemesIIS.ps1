@@ -1502,9 +1502,11 @@ Invoke-Check 'Compiled ASP.NET markers (#ExternalSource breakout, U+2028/2029, S
 # 9. CVE-2026-142748 .NET Framework patch
 # --------------------------------------------------------------------------------------
 # Same fix table as DotNetUpdate\Update-DotNetRuntimes.ps1; keep the two in step.
-# Build 28000 stands for 26H1 and newer. Fw: 481 = 4.8.1, 48 = 4.8, 472 = 4.7.2,
-# older = 4.6.2-4.7.1, 35 = .NET Framework 3.5. Cu rows are also met by any later
-# month's .NET Framework update. Also: later Windows cumulative updates that include the fix.
+# Build 28000 is Windows 11 26H1 only. Later builds are not mapped to the 26H1 KBs.
+# Fw: 481 = 4.8.1, 48 = 4.8, 472 = 4.7.2, older = 4.6.2-4.7.1, 35 = .NET Framework 3.5.
+# A Cu row is met by a later non-preview cumulative update for that same 4.x family.
+# A Preview title or a 3.5-only title does not satisfy a 4.x row.
+# Also: later Windows cumulative updates that include the fix.
 Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
     param($c)
     $fixMonth = '2026-12'
@@ -1529,7 +1531,7 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
     try { $net35 = ([int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5' -ErrorAction Stop).Install -eq 1) } catch { }
     $fw = if ($release -ge 533320) { '481' } elseif ($release -ge 528040) { '48' } elseif ($release -ge 461808) { '472' } elseif ($release -gt 0) { 'older' } else { $null }
     $build = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
-    $key = if ($build -ge 28000) { 28000 } else { $build }
+    $key = [int]$build
     $c.Info.Add("Windows build $build, .NET Framework 4.x release $release, .NET Framework 3.5 enabled: $net35")
 
     $rows = @($table | Where-Object { $_.Builds -contains $key -and (($fw -and $_.Fw -contains $fw) -or ($net35 -and $_.Fw -contains '35')) })
@@ -1541,7 +1543,7 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
     $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     try { foreach ($h in @(Get-HotFix -ErrorAction Stop)) { [void]$kbs.Add((([string]$h.HotFixID) -replace '(?i)^KB', '')) } }
     catch { $c.Info.Add("Could not list installed hotfixes: $($_.Exception.Message)") }
-    $latestMonth = ''
+    $latestByFw = @{}
     try {
         $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
         $count = $searcher.GetTotalHistoryCount()
@@ -1550,7 +1552,19 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
                 if ($h.Operation -ne 1 -or $h.ResultCode -notin 2, 3) { continue }
                 $title = [string]$h.Title
                 foreach ($m in [regex]::Matches($title, 'KB(\d{6,8})')) { [void]$kbs.Add($m.Groups[1].Value) }
-                if ($title -match '\.NET Framework' -and $title -match '^(\d{4}-\d{2}) ' -and $Matches[1] -gt $latestMonth) { $latestMonth = $Matches[1] }
+                if ($title -notmatch '(?i)\.NET Framework') { continue }
+                if ($title -match '(?i)\bPreview\b') { continue }
+                if ($title -notmatch '^(\d{4}-\d{2})\s') { continue }
+                $histMonth = $Matches[1]
+                $histFams = @()
+                if ($title -match '4\.8\.1') { $histFams += '481' }
+                if ($title -match '4\.8(?!\.1)') { $histFams += '48' }
+                if ($title -match '4\.7\.2') { $histFams += '472' }
+                if ($title -match '4\.6(\.\d)?' -or $title -match '4\.7\.1' -or $title -match '4\.7(?!\.)') { $histFams += 'older' }
+                foreach ($histFam in $histFams) {
+                    $histPrev = [string]$latestByFw[$histFam]
+                    if (-not $histPrev -or $histMonth -gt $histPrev) { $latestByFw[$histFam] = $histMonth }
+                }
             }
         }
     } catch { $c.Info.Add("Could not read Windows Update history: $($_.Exception.Message)") }
@@ -1560,7 +1574,13 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
         if ($seen.ContainsKey($r.Kb)) { continue }
         $seen[$r.Kb] = 1
         $also = @($r.Also | Where-Object { $_ -and $kbs.Contains($_) })
-        if ($kbs.Contains($r.Kb) -or $also.Count -or ($r.Cu -and $latestMonth -and $latestMonth -ge $fixMonth)) {
+        $monthForRow = ''
+        foreach ($rowFam in @($r.Fw)) {
+            if (-not $rowFam -or $rowFam -eq '35') { continue }
+            $rowMonth = [string]$latestByFw[$rowFam]
+            if ($rowMonth -and ($rowMonth -gt $monthForRow)) { $monthForRow = $rowMonth }
+        }
+        if ($kbs.Contains($r.Kb) -or $also.Count -or ($r.Cu -and $monthForRow -and $monthForRow -ge $fixMonth)) {
             $c.Info.Add("KB$($r.Kb), or a later .NET Framework update, is installed.")
         } else {
             if ($CalledFromRepair) {

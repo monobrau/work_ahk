@@ -147,9 +147,10 @@ def test_autogen_paths_use_tolist_toarray():
 def test_suite_version_is_1_3_7():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    dotnet = DOTNET_UPDATE.read_text(encoding="ascii")
     assert "$ScriptVersion = '1.3.7'" in repair
     assert "suite v1.3.7" in check
-    assert "$ScriptVersion = '1.3.7'" in DOTNET_UPDATE.read_text(encoding="ascii")
+    assert "$ScriptVersion = '1.3.8'" in dotnet
 
 
 def test_screenconnect_bootstrap_uses_downloadfile_not_iex():

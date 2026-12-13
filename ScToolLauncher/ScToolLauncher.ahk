@@ -42,7 +42,7 @@ if FileExist(LauncherEnabledPath) {
 ;        ScanOnly RunOnly PositionalDry Domain CacheBust RebootAdvisory AlwaysNote ConnectSecure
 ;        SkipIfRunning ResetPlatform SentinelOneInstall SentinelOneUnload HuntressInstall AutomateGpo ScreenConnectGpo WebrootUninstallGpo BackupsOnlyDefault ClearAllBackupContent
 ;        PowerIdle FastStartup EolAudit EolAuditGpo PupBlock
-;        BackstageOnly AutoReboot AllowServer SkipFido IncludeSummary SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys Help StaleAge
+;        BackstageOnly AutoReboot AllowServer SkipFido SkipHosting IncludeSummary SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys Help StaleAge
 HelpIntroText := Format("
 (
 SC Tool Launcher copies a ScreenConnect-ready snippet to the clipboard.
@@ -117,17 +117,17 @@ Tools := [
     Map(
         "Category", "Updates",
         "Name", ".NET runtime / SDK patches",
-        "Summary", "Patches .NET Framework 3.5/4.x (ASP.NET) from Windows Update, with a Microsoft Update Catalog fallback for the CVE-2026-142748 fix. Patches installed .NET 6+ Runtime/Desktop/ASP.NET Core/IIS hosting bundle/SDK to the latest same-major security release only.",
+        "Summary", "Patches .NET Framework 3.5/4.x (ASP.NET) from Windows Update, with a Microsoft Update Catalog fallback for the current monthly CU (CVE-2026-142748 floor). Patches installed .NET 6+ Runtime/Desktop/ASP.NET Core/IIS hosting bundle/SDK to the latest same-major security release only. Warns on EOL majors and stale side-by-side copies.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/DotNetUpdate",
         "Fetch", "Contents",
         "Path", "DotNetUpdate",
         "Script", "Update-DotNetRuntimes.ps1",
         "UaPrefix", "DotNetUpdate-bootstrap",
-        "UaVer", "1.1.1",
+        "UaVer", "1.3.8",
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
-        "Flags", "CheckOnly Force NoExit",
-        "Note", ".NET Framework updates need a restart to finish. Does not reboot. The IIS hosting bundle installer restarts IIS."
+        "Flags", "CheckOnly Force SkipHosting NoExit",
+        "Note", ".NET Framework updates need a restart to finish. Does not reboot. The IIS hosting bundle installer restarts IIS unless SkipHosting is checked."
     ),
     Map(
         "Category", "Updates",
@@ -1738,6 +1738,7 @@ ShowGui(*) {
     gCtrls["AutoReboot"].OnEvent("Click", OnAutoRebootOptClick)
     gCtrls["AllowServer"] := gGui.Add("Checkbox", "vOptAllowServer", "Allow Windows Server (asks before copy)")
     gCtrls["SkipFido"] := gGui.Add("Checkbox", "vOptSkipFido", "Skip Fido (download the hosted ISO)")
+    gCtrls["SkipHosting"] := gGui.Add("Checkbox", "vOptSkipHosting", "Skip IIS hosting bundle (do not restart IIS)")
     gCtrls["IncludeSummary"] := gGui.Add("Checkbox", "vOptIncludeSummary", "Include summary and suggestions")
     gCtrls["SaveEvidence"] := gGui.Add("Checkbox", "vOptSaveEvidence", "Save evidence first (before any change or restart)")
     gCtrls["IgnoreExchange"] := gGui.Add("Checkbox", "vOptIgnoreExchange", "Include Exchange servers in restart")
@@ -1857,7 +1858,7 @@ ShowGui(*) {
         "LblMode", "ModeScan", "ModeUpdate",
         "LblOptions", "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
         "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning", "ResetPlatform",
-        "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
+        "AutoReboot", "AllowServer", "SkipFido", "SkipHosting", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
         "InterimMitigate", "ConvertExplicitKeys",
         "LblAspKeys", "AspKeysMode",
         "LblHuntressRebootAt", "HuntressRebootAt",
@@ -1960,7 +1961,7 @@ ReflowGui() {
         else if (InStr(key, "Mode") = 1 || InStr(key, "Fmt") = 1 || key = "Force" || key = "ForceAppShutdown"
             || key = "IncludeBrowsers" || key = "Uninstall" || key = "Detailed" || key = "BlockReinstall"
             || key = "RemoveSupportAssistant" || key = "ClearAllBackupContent" || key = "SkipIfRunning"
-            || key = "ResetPlatform" || key = "AutoReboot" || key = "AllowServer" || key = "SkipFido" || key = "IncludeSummary" || key = "SaveEvidence" || key = "IgnoreExchange"
+            || key = "ResetPlatform" || key = "AutoReboot" || key = "AllowServer" || key = "SkipFido" || key = "SkipHosting" || key = "IncludeSummary" || key = "SaveEvidence" || key = "IgnoreExchange"
             || key = "InterimMitigate" || key = "ConvertExplicitKeys"
             || key = "S1Quiet" || key = "AutomateLinkToDomain")
             ch := 20
@@ -2282,7 +2283,7 @@ RefreshOptionEnable(*) {
             "LblMode", "ModeScan", "ModeUpdate", "LblOptions",
             "Force", "ForceAppShutdown", "IncludeBrowsers", "Uninstall", "Detailed",
             "BlockReinstall", "RemoveSupportAssistant", "ClearAllBackupContent", "SkipIfRunning",
-            "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
+            "ResetPlatform", "AutoReboot", "AllowServer", "SkipFido", "SkipHosting", "IncludeSummary", "SaveEvidence", "IgnoreExchange",
             "InterimMitigate", "ConvertExplicitKeys",
             "LblAspKeys", "AspKeysMode",
             "LblHuntressRebootAt", "HuntressRebootAt",
@@ -2350,6 +2351,7 @@ RefreshOptionEnable(*) {
     showAutoReboot := ToolHasFlag(t, "AutoReboot") && (ToolHasFlag(t, "RunOnly") || !gCtrls["ModeScan"].Value)
     showAllowServer := ToolHasFlag(t, "AllowServer")
     showSkipFido := ToolHasFlag(t, "SkipFido")
+    showSkipHosting := ToolHasFlag(t, "SkipHosting")
     showIncludeSummary := ToolHasFlag(t, "IncludeSummary")
     showSaveEvidence := ToolHasFlag(t, "SaveEvidence")
     showIgnoreExchange := ToolHasFlag(t, "IgnoreExchange")
@@ -2398,6 +2400,7 @@ RefreshOptionEnable(*) {
     if !showAllowServer
         gCtrls["AllowServer"].Value := 0
     SetCtrlShown(gCtrls["SkipFido"], showSkipFido)
+    SetCtrlShown(gCtrls["SkipHosting"], showSkipHosting)
     SetCtrlShown(gCtrls["IncludeSummary"], showIncludeSummary)
     SetCtrlShown(gCtrls["SaveEvidence"], showSaveEvidence)
     SetCtrlShown(gCtrls["IgnoreExchange"], showIgnoreExchange)
@@ -2518,7 +2521,7 @@ RefreshOptionEnable(*) {
 
     anyOpt := showForce || showForceApp || showBrowsers || showUninstall || showDetailed
         || showBlock || showRmHpsa || showClearAllBackup || showSkipIfRunning || showResetPlatform
-        || showAutoReboot || showAllowServer || showSkipFido || showIncludeSummary || showSaveEvidence || showIgnoreExchange || showInterimMitigate || showConvertExplicitKeys || showAspKeys || showGpoLink
+        || showAutoReboot || showAllowServer || showSkipFido || showSkipHosting || showIncludeSummary || showSaveEvidence || showIgnoreExchange || showInterimMitigate || showConvertExplicitKeys || showAspKeys || showGpoLink
     SetCtrlShown(gCtrls["LblOptions"], anyOpt)
 
     ; Find-only tools: hide "Apply" mode entirely
@@ -2868,6 +2871,8 @@ BuildSwitches(tool, isScan, isCommands) {
 
     if CtrlActive(gCtrls["Force"]) && gCtrls["Force"].Value
         sw.Push("-Force")
+    if ToolHasFlag(tool, "SkipHosting") && CtrlActive(gCtrls["SkipHosting"]) && gCtrls["SkipHosting"].Value
+        sw.Push("-SkipHosting")
     if CtrlActive(gCtrls["ForceAppShutdown"]) && gCtrls["ForceAppShutdown"].Value
         sw.Push("-ForceAppShutdown")
     if CtrlActive(gCtrls["IncludeBrowsers"]) && gCtrls["IncludeBrowsers"].Value
@@ -3583,6 +3588,8 @@ DescribeSelection(tool, isScan) {
         parts.Push("ASP.NET keys=" gCtrls["AspKeysMode"].Text)
     if CtrlActive(gCtrls["SkipFido"]) && gCtrls["SkipFido"].Value
         parts.Push("Skip Fido")
+    if CtrlActive(gCtrls["SkipHosting"]) && gCtrls["SkipHosting"].Value
+        parts.Push("Skip IIS hosting bundle")
     if ToolHasFlag(tool, "BackupsOnlyDefault") {
         if CtrlActive(gCtrls["ClearAllBackupContent"]) && gCtrls["ClearAllBackupContent"].Value
             parts.Push("All Backup content")
