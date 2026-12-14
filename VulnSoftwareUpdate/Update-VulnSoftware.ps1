@@ -58,7 +58,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.15'
+$ScriptVersion = '1.4.16'
 # Bump whenever the catalog changes (new Id, floor, URL, or Method). Launchers read this.
 $CatalogUpdated = '2026-12-14'
 $MyToolsRepo = 'monobrau/work_ahk'
@@ -213,7 +213,7 @@ function ConvertTo-VulnVersion {
     # differ in defined field count (e.g. FileVersion 15.76.5.0 vs floor 15.84.7).
     $build = if ($parsed.Build -lt 0) { 0 } else { $parsed.Build }
     $rev = if ($parsed.Revision -lt 0) { 0 } else { $parsed.Revision }
-    return [version]::new($parsed.Major, $parsed.Minor, $build, $rev)
+    return (New-Object System.Version $parsed.Major, $parsed.Minor, $build, $rev)
 }
 
 function ConvertTo-VulnVersionObject {
@@ -222,7 +222,7 @@ function ConvertTo-VulnVersionObject {
     if ($Value -is [version]) {
         $build = if ($Value.Build -lt 0) { 0 } else { $Value.Build }
         $rev = if ($Value.Revision -lt 0) { 0 } else { $Value.Revision }
-        return [version]::new($Value.Major, $Value.Minor, $build, $rev)
+        return (New-Object System.Version $Value.Major, $Value.Minor, $build, $rev)
     }
     return ConvertTo-VulnVersion ([string]$Value)
 }
@@ -234,12 +234,43 @@ function Compare-VulnVersion {
     if ($null -eq $a -and $null -eq $b) { return 0 }
     if ($null -eq $a) { return -1 }
     if ($null -eq $b) { return 1 }
+    # Use .NET CompareTo only. Never PowerShell -lt/-ge or Sort-Object on [version]:
+    # Windows PowerShell 5.1 LanguagePrimitives / Sort-Object throw
+    # "Argument types do not match" for Version keys (even when both are four-part).
     return $a.CompareTo($b)
 }
 
 function Test-VulnVersionOlder {
     param($Left, $Right)
     return ((Compare-VulnVersion -Left $Left -Right $Right) -lt 0)
+}
+
+function Get-VulnVersionSortKey {
+    param($Value)
+    $v = ConvertTo-VulnVersionObject $Value
+    if (-not $v) { $v = New-Object System.Version 0, 0, 0, 0 }
+    # Fixed-width decimal string: safe for Sort-Object on PS 5.1 (strings only).
+    return ('{0:D10}.{1:D10}.{2:D10}.{3:D10}' -f $v.Major, $v.Minor, $v.Build, $v.Revision)
+}
+
+function Select-VulnNewestItem {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Items,
+        [Parameter(Mandatory)][scriptblock]$VersionScript
+    )
+    $best = $null
+    $bestVer = $null
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $raw = & $VersionScript $item
+        $ver = ConvertTo-VulnVersionObject $raw
+        if (-not $ver) { $ver = New-Object System.Version 0, 0, 0, 0 }
+        if ($null -eq $best -or $ver.CompareTo($bestVer) -gt 0) {
+            $best = $item
+            $bestVer = $ver
+        }
+    }
+    return $best
 }
 
 function Format-VulnErrorDetail {
@@ -716,7 +747,7 @@ function Get-WingetPath {
         }
         catch { }
     }
-    foreach ($pkg in ($packages | Sort-Object { $v = ConvertTo-VulnVersion ([string]$_.Version); if ($v) { $v } else { [version]::new(0, 0, 0, 0) } } -Descending)) {
+    foreach ($pkg in ($packages | Sort-Object { Get-VulnVersionSortKey $_.Version } -Descending)) {
         if (-not $pkg.InstallLocation) { continue }
         $exe = Resolve-RealExecutable (Join-Path $pkg.InstallLocation 'winget.exe')
         if ($exe) { return $exe }
@@ -1013,8 +1044,11 @@ function Select-SevenZipKeeper {
     param($Installs)
     $known = @($Installs | Where-Object { $_.Version })
     if ($known.Count -eq 0) { return $null }
-    $max = ($known | Sort-Object Version -Descending | Select-Object -First 1).Version
-    $top = @($known | Where-Object { $_.Version -eq $max })
+    # Do not Sort-Object on [version] (PS 5.1 ArgumentException). Pick max via CompareTo.
+    $maxItem = Select-VulnNewestItem -Items $known -VersionScript { param($i) $i.Version }
+    if (-not $maxItem) { return $null }
+    $max = ConvertTo-VulnVersionObject $maxItem.Version
+    $top = @($known | Where-Object { (Compare-VulnVersion -Left $_.Version -Right $max) -eq 0 })
     $x64 = @($top | Where-Object { $_.Arch -eq 'x64' })
     if ($x64.Count -ge 1) { return $x64[0] }
     return $top[0]
@@ -1577,25 +1611,25 @@ function Get-TeamViewerInstall {
 }
 
 function Select-TeamViewerPreferredInstall {
-    param([object[]]$Rows)
-    if (-not $Rows -or $Rows.Count -eq 0) { return $null }
+    param($Rows)
     # Prefer Host when both Full and Host appear (corporate Host is the managed endpoint).
-    # Do not use a single -Descending Sort-Object: that reverses a numeric edition key too.
-    # Sort key is always a four-part [version] (never $null) so PS 5.1 Sort-Object
-    # cannot throw "Argument types do not match" on mixed/stale DisplayVersion rows.
-    $hostRows = @($Rows | Where-Object { $_.Edition -eq 'Host' })
-    $pool = if ($hostRows.Count -gt 0) { $hostRows } else { @($Rows) }
-    return @(
-        $pool |
-            Sort-Object @{
-                Expression = {
-                    $v = ConvertTo-VulnVersion ([string]$_.DisplayVersion)
-                    if ($v) { $v } else { [version]::new(0, 0, 0, 0) }
-                }
-                Descending = $true
-            } |
-            Select-Object -First 1
-    )[0]
+    # Never Sort-Object on [version]: PS 5.1 Sort-Object throws "Argument types do not match"
+    # even for four-part Version keys (RENO-APP1 failure at Get-TeamViewerInstall -> here).
+    $all = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @($Rows)) {
+        if ($null -eq $r) { continue }
+        # Skip scalar debris if a single PSCustomObject was wrongly expanded into [object[]].
+        if ($r -is [string] -or $r -is [ValueType]) { continue }
+        if (-not ($r.PSObject.Properties.Name -contains 'DisplayVersion')) { continue }
+        [void]$all.Add($r)
+    }
+    if ($all.Count -eq 0) { return $null }
+    $hostRows = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $all) {
+        if ($r.Edition -eq 'Host') { [void]$hostRows.Add($r) }
+    }
+    $pool = if ($hostRows.Count -gt 0) { @($hostRows.ToArray()) } else { @($all.ToArray()) }
+    return (Select-VulnNewestItem -Items $pool -VersionScript { param($row) $row.DisplayVersion })
 }
 
 function Find-TeamViewerPortableOrQs {

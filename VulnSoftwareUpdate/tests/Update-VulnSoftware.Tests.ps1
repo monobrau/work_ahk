@@ -125,6 +125,66 @@ Describe 'TeamViewer preferred install selection' {
         { $script:pickMixed = Select-TeamViewerPreferredInstall -Rows $rows } | Should -Not -Throw
         $script:pickMixed.DisplayVersion | Should -Be '15.76.5'
     }
+
+    It 'RENO-APP1: registry 15.76.5 + file 15.76.5.0 x86 rows do not throw' {
+        # Matches Get-TeamViewerInstall when uninstall InstallLocation is empty/mismatched
+        # so both the WOW6432Node EXE entry and the Program Files (x86) file probe remain.
+        $rows = @(
+            [pscustomobject]@{
+                Edition         = 'Full'
+                DisplayVersion  = '15.76.5'
+                DisplayName     = 'TeamViewer'
+                InstallLocation = 'C:\Program Files (x86)\TeamViewer'
+                ExePath         = 'C:\Program Files (x86)\TeamViewer\TeamViewer.exe'
+                Hive            = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+                IsMsi           = $false
+            }
+            [pscustomobject]@{
+                Edition         = 'Full'
+                DisplayVersion  = '15.76.5.0'
+                DisplayName     = 'TeamViewer'
+                InstallLocation = 'C:\Program Files (x86)\TeamViewer'
+                ExePath         = 'C:\Program Files (x86)\TeamViewer\TeamViewer.exe'
+                Hive            = 'File'
+                IsMsi           = $false
+            }
+        )
+        { $script:pickReno = Select-TeamViewerPreferredInstall -Rows $rows } | Should -Not -Throw
+        $script:pickReno | Should -Not -BeNullOrEmpty
+        $script:pickReno.DisplayVersion | Should -Match '^15\.76\.5'
+        $installed = ConvertTo-VulnVersion '15.76.5.0'
+        $target = Get-TeamViewerFixedTarget -InstalledVersion $installed -Edition Full -Arch x86 -LegacyOs:$false
+        { $null = Test-VulnVersionOlder -Left $installed -Right $target.FixedVersion } | Should -Not -Throw
+        (Test-VulnVersionOlder -Left $installed -Right $target.FixedVersion) | Should -BeTrue
+        $target.Url | Should -Match 'TeamViewer_Setup\.exe$'
+    }
+
+    It 'RENO-APP1: single registry row alone still selects without Sort-Object' {
+        $rows = @(
+            [pscustomobject]@{
+                Edition         = 'Full'
+                DisplayVersion  = '15.76.5'
+                DisplayName     = 'TeamViewer'
+                InstallLocation = 'C:\Program Files (x86)\TeamViewer'
+                ExePath         = 'C:\Program Files (x86)\TeamViewer\TeamViewer.exe'
+                Hive            = 'WOW6432Node'
+                IsMsi           = $false
+            }
+        )
+        { $script:pickOne = Select-TeamViewerPreferredInstall -Rows $rows } | Should -Not -Throw
+        $script:pickOne.DisplayVersion | Should -Be '15.76.5'
+    }
+
+    It 'does not use Sort-Object with Version typed keys in TeamViewer helpers' {
+        $raw = Get-Content -LiteralPath $script:VulnScript -Raw
+        $raw | Should -Match 'Select-VulnNewestItem'
+        $raw | Should -Match 'Get-VulnVersionSortKey'
+        $tvFn = [regex]::Match($raw, '(?s)function Select-TeamViewerPreferredInstall \{.*?^\}', 'Multiline').Value
+        $tvFn | Should -Not -BeNullOrEmpty
+        # Comments may mention Sort-Object; the function body must not invoke it.
+        $tvFn | Should -Not -Match '(?m)^\s*[^#\r\n]*\|?\s*Sort-Object'
+        $tvFn | Should -Match 'Select-VulnNewestItem'
+    }
 }
 
 Describe 'TeamViewer version compare' {
@@ -221,8 +281,8 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         @($cat | Where-Object { $_.OptionalGroup -eq 'Browsers' }).Id | Should -Not -Contain 'TeamViewer'
     }
 
-    It 'is version 1.4.15, emits RESULT, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.15'
+    It 'is version 1.4.16, emits RESULT, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.16'
         $CatalogUpdated | Should -Match '^\d{4}-\d{2}-\d{2}$'
         $raw = Get-Content -LiteralPath $script:VulnScript -Raw
         $raw | Should -Match 'RESULT:'
