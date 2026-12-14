@@ -7,7 +7,7 @@ Copies a ready-to-paste Commands `#!ps` (or PowerShell one-liner) bootstrap onto
 - Hotkey: **Ctrl+Shift+Alt+S** (edit `HotkeySpec` / `HotkeyLabel` at the top of the script; Win+Alt combos are often reserved by Windows/OEM)
 - Tray: clipboard icon from `ScToolLauncher.ico` (taskbar and window use it too). Menu still includes **Reload Script**, plus **Open SC Tool Launcher**
 - After editing `ScToolLauncher.ahk`, use GUI **Reload**, tray **Reload Script**, or exit and re-run. The hotkey alone does **not** reload the catalog from disk.
-- On startup, if this checkout is on `main` and GitHub is ahead, a prompt offers `git pull --ff-only` and a restart. Tray **Update launcher** runs the same check. Offline, a missing git repo, or local commits that are not on GitHub are left alone.
+- Installed copies (for example `%LOCALAPPDATA%\WorkShortcuts\app` via Keeper Fill) are not git checkouts. Update them with Keeper Fill tray **Check for updates now**. When this copy is a git checkout on `main` and GitHub is ahead, a startup prompt offers `git pull --ff-only` and a restart; tray **Update launcher** runs the same check. Offline or local commits that are not on GitHub are left alone. When the launcher is not a checkout, the tray item is **Update via Keeper Fill…** and points at that Keeper Fill menu path.
 - Starts in the tray (window stays hidden until **Open** or the hotkey)
 - Keeper Fill’s tray **SC Tool Launcher enabled** can turn this off. Preference: `%LOCALAPPDATA%\WorkShortcuts\sc_tool_launcher_enabled`. When `false`, this script exits on start; Keeper Fill stops any running copy and starts it again when you re-enable.
 - First open selects **Help** (root item) with intro / how-to on the right; categories stay collapsed
