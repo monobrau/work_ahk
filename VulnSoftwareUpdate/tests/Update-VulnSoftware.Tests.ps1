@@ -256,6 +256,43 @@ Describe 'TeamViewer version compare' {
     }
 }
 
+Describe 'TeamViewer service preserve-after-update' {
+    It 'does not restart when prior snapshot was Stopped/Manual (RENO-APP1 shape)' {
+        $snap = @(
+            [pscustomobject]@{
+                Name       = 'TeamViewer'
+                Status     = 'Stopped'
+                StartType  = 'Manual'
+                WasRunning = $false
+            }
+        )
+        (Test-TeamViewerServiceShouldRestart -PriorSnapshot $snap) | Should -BeFalse
+    }
+
+    It 'restarts only when prior snapshot was Running' {
+        $snap = @(
+            [pscustomobject]@{
+                Name       = 'TeamViewer'
+                Status     = 'Running'
+                StartType  = 'Auto'
+                WasRunning = $true
+            }
+        )
+        (Test-TeamViewerServiceShouldRestart -PriorSnapshot $snap) | Should -BeTrue
+    }
+
+    It 'wires snapshot capture and conditional sync (no unconditional Restart-TeamViewerService)' {
+        $raw = Get-Content -LiteralPath $script:VulnScript -Raw
+        $raw | Should -Match 'function Get-TeamViewerServiceSnapshot'
+        $raw | Should -Match 'function Sync-TeamViewerServiceAfterUpdate'
+        $raw | Should -Match 'leaving it as is'
+        $raw | Should -Match 'Get-TeamViewerServiceSnapshot'
+        $raw | Should -Match 'Sync-TeamViewerServiceAfterUpdate -PriorSnapshot'
+        $raw | Should -Not -Match 'function Restart-TeamViewerService'
+        $raw | Should -Not -Match 'Restart-TeamViewerService \|'
+    }
+}
+
 Describe 'Vuln error diagnostics' {
     It 'Format-VulnErrorDetail includes type, line, and stack' {
         $err = $null
@@ -281,8 +318,8 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         @($cat | Where-Object { $_.OptionalGroup -eq 'Browsers' }).Id | Should -Not -Contain 'TeamViewer'
     }
 
-    It 'is version 1.4.17, emits RESULT, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.17'
+    It 'is version 1.4.18, emits RESULT, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.18'
         $CatalogUpdated | Should -Match '^\d{4}-\d{2}-\d{2}$'
         $raw = Get-Content -LiteralPath $script:VulnScript -Raw
         $raw | Should -Match 'RESULT:'
