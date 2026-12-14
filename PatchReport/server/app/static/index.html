@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PatchReport</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>PatchReport</h1>
+      <p class="muted">Signed in as {{USER}}</p>
+    </div>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{CSRF}}">
+      <button type="submit" class="secondary">Sign out</button>
+    </form>
+  </header>
+
+  <section class="filters">
+    <form method="get" action="/" id="filter-form">
+      <label>View
+        <select name="view">
+          <option value="latest" {{VIEW_LATEST}}>Latest per device/product</option>
+          <option value="history" {{VIEW_HISTORY}}>Full history</option>
+          <option value="outstanding" {{VIEW_OUTSTANDING}}>Outstanding</option>
+        </select>
+      </label>
+      <label>Client
+        <select name="client">{{CLIENT_OPTIONS}}</select>
+      </label>
+      <label>Product
+        <select name="product">{{PRODUCT_OPTIONS}}</select>
+      </label>
+      <label>Status
+        <select name="status">{{STATUS_OPTIONS}}</select>
+      </label>
+      <label>From
+        <input type="date" name="date_from" value="{{DATE_FROM}}">
+      </label>
+      <label>To
+        <input type="date" name="date_to" value="{{DATE_TO}}">
+      </label>
+      <button type="submit">Apply</button>
+      <a class="button secondary" href="/export.csv?{{EXPORT_QS}}">CSV export</a>
+    </form>
+    <p class="muted">{{COUNT}} row(s)</p>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Received (UTC)</th>
+          <th>Hostname</th>
+          <th>Client</th>
+          <th>Product</th>
+          <th>Status</th>
+          <th>Mode</th>
+          <th>Before</th>
+          <th>After</th>
+          <th>Script</th>
+          <th>OS</th>
+          <th>Exit</th>
+          <th>Summary</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{ROWS}}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="password">
+    <details>
+      <summary>Change password</summary>
+      <form id="pw-form">
+        <input type="hidden" name="csrf_token" value="{{CSRF}}">
+        <label>Current <input type="password" name="current_password" required></label>
+        <label>New (8+) <input type="password" name="new_password" required minlength="8"></label>
+        <button type="submit">Update password</button>
+        <p id="pw-msg" class="muted"></p>
+      </form>
+    </details>
+  </section>
+  <script src="/static/app.js"></script>
+</body>
+</html>

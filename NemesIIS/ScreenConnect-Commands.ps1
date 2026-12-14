@@ -11,7 +11,7 @@
 # Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/.
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'NemesIIS-Repair'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Check-NemesIIS.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -Exit
 
-# NemesIIS repair v1.3.8: installs the CVE-2026-105519 out-of-band Windows update and the
+# NemesIIS repair v1.3.9: installs the CVE-2026-105519 out-of-band Windows update and the
 # CVE-2026-142748 .NET Framework update on any Windows PC or server. Verifies System.Web.dll
 # file versions; auto-preserves evidence on strong IOCs and prints ISOLATE AND REBUILD (skips
 # auto-reboot/key rotation). Ends with a RESULT: line for RMM.

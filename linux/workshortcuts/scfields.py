@@ -252,6 +252,13 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
                 ("Off", "Audit only", "Rotate with repair", "Rotate keys only"),
             )
         )
+    if "PatchReport" in flags:
+        rows.extend(
+            (
+                InputSpec("report_url", "PatchReport URL (local-defaults.ini [PatchReport] ReportUrl=)", "entry"),
+                InputSpec("report_token", "PatchReport write token (not shown in logs)", "secret"),
+            )
+        )
     return rows
 
 
@@ -288,6 +295,19 @@ def default_values(flags: frozenset[str], defaults_path: Path | None = None) -> 
         values["vendor"] = "All"
     if "AspKeys" in flags:
         values["asp_keys"] = "Off"
+    if "PatchReport" in flags:
+        url = os.environ.get("PATCHREPORT_URL", "").strip() or os.environ.get("PATCHREPORT_REPORT_URL", "").strip()
+        if not url:
+            url = _ini_get(defaults_path, "PatchReport", "ReportUrl")
+        if url:
+            values["report_url"] = url
+        token = os.environ.get("PATCHREPORT_TOKEN", "").strip() or os.environ.get(
+            "PATCHREPORT_REPORT_TOKEN", ""
+        ).strip()
+        if not token:
+            token = _ini_get(defaults_path, "PatchReport", "ReportToken")
+        if token:
+            values["report_token"] = token
     return values
 
 
@@ -479,6 +499,9 @@ def append_field_switches(
                 parts.remove("-CheckOnly")
             while "-Reboot" in parts:
                 parts.remove("-Reboot")
+    if "PatchReport" in flags:
+        _push_quoted(parts, "-ReportUrl", fields.get("report_url", ""))
+        _push_quoted(parts, "-ReportToken", fields.get("report_token", ""))
 
 
 def special_body(

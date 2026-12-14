@@ -126,6 +126,9 @@ param(
     [switch]$ConvertExplicitKeysToAutoGen,
     [switch]$NoExit,
     [switch]$Exit,
+    [string]$ReportUrl,
+    [string]$ReportToken,
+    [string]$Client,
     # Automate-friendly bag of extra switch tokens (e.g. "-Reboot -SaveEvidence").
     # Empty / leftover @Variable@ tokens are ignored so Automate substitution cannot break parsing.
     [string]$ExtraSwitches = ''
@@ -136,7 +139,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.8'
+$ScriptVersion = '1.3.9'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -144,6 +147,9 @@ $script:NrSingleInstanceName = 'Global\NemesIIS-Repair-1.3'
 $script:NrLastResultLine = $null
 $script:NrLogFile = $null
 $script:NrLogWriter = $null
+$script:NrReportUrl = $ReportUrl
+$script:NrReportToken = $ReportToken
+$script:NrReportClient = $Client
 
 function Resolve-NrAutomateText {
     # ConnectWise Automate substitutes @Var@; missing vars can leave the literal token.
@@ -194,6 +200,9 @@ function Set-NrExtraSwitchFlags {
             '(?i)^-?IgnoreSharePoint$' { $name = 'IgnoreSharePoint' }
             '(?i)^-?ConfirmHost$' { $name = 'ConfirmHost'; $needsValue = $true }
             '(?i)^-?GitHubRef$' { $name = 'GitHubRef'; $needsValue = $true }
+            '(?i)^-?ReportUrl$' { $name = 'ReportUrl'; $needsValue = $true }
+            '(?i)^-?ReportToken$' { $name = 'ReportToken'; $needsValue = $true }
+            '(?i)^-?Client$' { $name = 'Client'; $needsValue = $true }
             '(?i)^-?RebootWindowMinutes$' { $name = 'RebootWindowMinutes'; $needsValue = $true }
             '(?i)^-?ServicingWaitMinutes$' { $name = 'ServicingWaitMinutes'; $needsValue = $true }
             default {
@@ -234,6 +243,12 @@ function Set-NrExtraSwitchFlags {
 Set-NrExtraSwitchFlags -Raw $ExtraSwitches
 $GitHubRef = Resolve-NrAutomateText -Value $GitHubRef -Default 'main'
 $ConfirmHost = Resolve-NrAutomateText -Value $ConfirmHost -Default ''
+$ReportUrl = Resolve-NrAutomateText -Value $ReportUrl -Default ''
+$ReportToken = Resolve-NrAutomateText -Value $ReportToken -Default ''
+$Client = Resolve-NrAutomateText -Value $Client -Default ''
+$script:NrReportUrl = $ReportUrl
+$script:NrReportToken = $ReportToken
+$script:NrReportClient = $Client
 
 # Convenience aliases for keys-only modes
 if ($AuditAspKeysOnly) { $AspKeysOnly = $true; $AuditAspKeys = $true }
@@ -337,6 +352,83 @@ function Write-NrLastResultJson {
     }
 }
 
+function Import-NrPatchReport {
+    if (Get-Command Send-PatchCheckin -ErrorAction SilentlyContinue) { return $true }
+    try {
+        $local = $null
+        if ($PSScriptRoot) {
+            $local = Join-Path $PSScriptRoot '..\PatchReport\client\Send-PatchCheckin.ps1'
+        }
+        if ($local -and (Test-Path -LiteralPath $local)) {
+            . $local
+            return [bool](Get-Command Send-PatchCheckin -ErrorAction SilentlyContinue)
+        }
+        $ref = if ($GitHubRef) { $GitHubRef } else { 'main' }
+        $url = "https://raw.githubusercontent.com/monobrau/work_ahk/$ref/PatchReport/client/Send-PatchCheckin.ps1"
+        $wc = New-Object Net.WebClient
+        try {
+            $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
+            $wc.Headers.Add('Accept', 'application/vnd.github.raw')
+            $txt = $wc.DownloadString($url)
+            . ([scriptblock]::Create($txt))
+        }
+        finally { $wc.Dispose() }
+        return [bool](Get-Command Send-PatchCheckin -ErrorAction SilentlyContinue)
+    }
+    catch {
+        return $false
+    }
+}
+
+function ConvertTo-NrPatchStatus {
+    param([Nullable[int]]$ExitCode, [string]$ResultLine)
+    if ($ResultLine -match 'ALREADY_RUNNING') { return 'error' }
+    if ($null -eq $ExitCode) { return 'error' }
+    switch ([int]$ExitCode) {
+        0 { return 'patched' }
+        1 { return 'error' }
+        2 { return 'still-needed' }
+        3 { return 'restart-needed' }
+        default { return 'error' }
+    }
+}
+
+function Invoke-NrPatchReport {
+    param(
+        [string]$ResultLine,
+        [System.Collections.IDictionary]$Summary,
+        [string]$LogPath
+    )
+    try {
+        if (-not (Import-NrPatchReport)) { return }
+        $code = $null
+        if ($Summary -and $Summary.Contains('exit')) {
+            try { $code = [int]$Summary['exit'] } catch { $code = $null }
+        }
+        elseif ($ResultLine -match 'exit=(\d+)') {
+            $code = [int]$Matches[1]
+        }
+        $mode = 'repair'
+        if ($CheckOnly -or $AuditAspKeysOnly) { $mode = 'check-only' }
+        $status = ConvertTo-NrPatchStatus -ExitCode $code -ResultLine $ResultLine
+        $sumText = if ($Summary) { ($Summary | ConvertTo-Json -Compress -Depth 4) } else { $ResultLine }
+        Send-PatchCheckin `
+            -ReportUrl $script:NrReportUrl `
+            -ReportToken $script:NrReportToken `
+            -Client $script:NrReportClient `
+            -ScriptName 'Repair-NemesIIS.ps1' `
+            -ScriptVersion $ScriptVersion `
+            -ProductId 'NemesIIS' `
+            -Mode $mode `
+            -Status $status `
+            -ExitCode $code `
+            -ResultLine $ResultLine `
+            -Summary $sumText `
+            -LogPath $LogPath
+    }
+    catch { }
+}
+
 function Write-NrAutomateFooter {
     # Automate truncates %shellresult%; keep RESULT as the final stdout line.
     param(
@@ -348,6 +440,7 @@ function Write-NrAutomateFooter {
     if ($LogPath) { Write-Host ("Full log: {0}" -f $LogPath) }
     $jsonPath = Write-NrLastResultJson -Data $Summary
     if ($jsonPath) { Write-Host ("Result JSON: {0}" -f $jsonPath) }
+    Invoke-NrPatchReport -ResultLine $ResultLine -Summary $Summary -LogPath $LogPath
     Write-Host $ResultLine
 }
 

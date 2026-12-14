@@ -41,6 +41,15 @@
 
 .PARAMETER Exit
     Always exit with a result code (Commands tab).
+
+.PARAMETER ReportUrl
+    Optional PatchReport collector base URL (e.g. https://patchreport.lab.river-run.com).
+
+.PARAMETER ReportToken
+    Optional write-only bearer token for PatchReport. Never logged in full.
+
+.PARAMETER Client
+    Optional client / company label for PatchReport (else env or config.json).
 #>
 [CmdletBinding()]
 param(
@@ -51,16 +60,20 @@ param(
     [switch]$Force,
     [switch]$ForceAppShutdown,
     [switch]$NoExit,
-    [switch]$Exit
+    [switch]$Exit,
+    [string]$ReportUrl,
+    [string]$ReportToken,
+    [string]$Client
 )
 
 Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.12'
+$ScriptVersion = '1.4.14'
 $MyToolsRepo = 'monobrau/work_ahk'
 $MyToolsRef = 'main'
+$script:VulnReportLog = Join-Path $env:ProgramData 'VulnSoftwareUpdate\Logs\patchreport.log'
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = (
@@ -101,8 +114,81 @@ function Complete-Vuln {
     param([Parameter(Mandatory)][int]$Code)
     $global:LASTEXITCODE = $Code
     try { $global:VulnSoftwareUpdateResultCode = $Code } catch { }
-    if (Test-VulnShouldExitProcess) { exit $Code }
+    if (Test-VulnShouldExitProcess) {
+        # Keep RESULT as the final stdout line (Automate / SC truncation).
+        Write-Host ("RESULT: exit={0}" -f $Code)
+        exit $Code
+    }
     Write-VulnLog ("Done. ResultCode={0} (PowerShell host kept open)." -f $Code)
+    Write-Host ("RESULT: exit={0}" -f $Code)
+}
+
+function Import-VulnPatchReport {
+    if (Get-Command Send-PatchCheckin -ErrorAction SilentlyContinue) { return $true }
+    try {
+        $local = $null
+        if ($PSScriptRoot) {
+            $local = Join-Path $PSScriptRoot '..\PatchReport\client\Send-PatchCheckin.ps1'
+        }
+        if ($local -and (Test-Path -LiteralPath $local)) {
+            . $local
+            return [bool](Get-Command Send-PatchCheckin -ErrorAction SilentlyContinue)
+        }
+        $url = "https://raw.githubusercontent.com/$MyToolsRepo/$MyToolsRef/PatchReport/client/Send-PatchCheckin.ps1"
+        $wc = New-Object Net.WebClient
+        try {
+            $wc.Headers.Add('User-Agent', "VulnSoftwareUpdate/$ScriptVersion")
+            $wc.Headers.Add('Accept', 'application/vnd.github.raw')
+            $txt = $wc.DownloadString($url)
+            . ([scriptblock]::Create($txt))
+        }
+        finally { $wc.Dispose() }
+        return [bool](Get-Command Send-PatchCheckin -ErrorAction SilentlyContinue)
+    }
+    catch {
+        return $false
+    }
+}
+
+function ConvertTo-VulnPatchStatus {
+    param([string]$Status)
+    switch -Regex ($Status) {
+        '^(UPDATED)$' { return 'patched' }
+        '^(UP_TO_DATE|SKIPPED_NOT_INSTALLED)$' { return 'clean' }
+        '^(UPDATE_AVAILABLE|UNKNOWN)$' { return 'still-needed' }
+        '^(MANUAL)$' { return 'manual' }
+        '^(ERROR)$' { return 'error' }
+        default { return 'still-needed' }
+    }
+}
+
+function Invoke-VulnPatchReport {
+    param(
+        [string]$ProductId,
+        [string]$Status,
+        [string]$Detail,
+        [string]$InstalledVersion,
+        [string]$TargetVersion
+    )
+    try {
+        if (-not (Import-VulnPatchReport)) { return }
+        $mode = if ($CheckOnly) { 'check-only' } else { 'update' }
+        $reportStatus = ConvertTo-VulnPatchStatus -Status $Status
+        Send-PatchCheckin `
+            -ReportUrl $ReportUrl `
+            -ReportToken $ReportToken `
+            -Client $Client `
+            -ScriptName 'Update-VulnSoftware.ps1' `
+            -ScriptVersion $ScriptVersion `
+            -ProductId $ProductId `
+            -Mode $mode `
+            -VersionBefore $InstalledVersion `
+            -VersionAfter $(if ($Status -eq 'UPDATED') { $InstalledVersion } else { $TargetVersion }) `
+            -Status $reportStatus `
+            -Summary $Detail `
+            -LogPath $script:VulnReportLog
+    }
+    catch { }
 }
 
 function ConvertTo-VulnVersion {
@@ -1208,6 +1294,8 @@ function Add-Result {
             TargetVersion    = $TargetVersion
         }) | Out-Null
     Write-VulnVerdict -ProductName $Name -Status $Status -Detail $Detail
+    Invoke-VulnPatchReport -ProductId $Id -Status $Status -Detail $Detail `
+        -InstalledVersion $InstalledVersion -TargetVersion $TargetVersion
 }
 
 # --- main ---

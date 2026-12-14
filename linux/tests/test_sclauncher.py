@@ -1292,7 +1292,8 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "AspKeys" in repair.flags
     assert "InterimMitigate" in repair.flags
     assert "ConvertExplicitKeys" in repair.flags
-    assert repair.ua_ver == "1.3.8"
+    assert repair.ua_ver == "1.3.9"
+    assert "PatchReport" in repair.flags
     short_prefix = (
         "[Net.ServicePointManager]::SecurityProtocol="
         "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
@@ -1369,6 +1370,47 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     other = build_snippet(tools["Vulnerable software updater (catalog)"], scan=True).splitlines()[3]
     assert "$wc.Encoding=[Text.Encoding]::UTF8" in other or "$wc.Encoding = [Text.Encoding]::UTF8" in other
     assert "User-Agent" in other
+
+
+
+def test_patchreport_fields_append_report_switches():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+    from workshortcuts.scfields import input_specs
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = {item.name: item for item in parse_catalog(path.read_text(encoding="utf-8"))}
+    vuln = tools["Vulnerable software updater (catalog)"]
+    repair = tools["NemesIIS repair"]
+    assert "PatchReport" in vuln.flags
+    assert "PatchReport" in repair.flags
+    specs = input_specs(vuln.flags)
+    assert any(spec.key == "report_url" for spec in specs)
+    assert any(spec.key == "report_token" for spec in specs)
+    bare = build_snippet(vuln, scan=True)
+    assert "-ReportUrl" not in bare
+    assert "-ReportToken" not in bare
+    reported = build_snippet(
+        vuln,
+        scan=True,
+        fields={
+            "report_url": "https://patchreport.lab.river-run.com",
+            "report_token": "tok-example",
+        },
+    )
+    assert "-ReportUrl 'https://patchreport.lab.river-run.com'" in reported
+    assert "-ReportToken 'tok-example'" in reported
+    repair_reported = build_snippet(
+        repair,
+        scan=False,
+        fields={
+            "report_url": "https://patchreport.lab.river-run.com",
+            "report_token": "tok-example",
+        },
+    )
+    assert "-ReportUrl 'https://patchreport.lab.river-run.com'" in repair_reported
+    assert "-ReportToken 'tok-example'" in repair_reported
 
 
 def test_nemesiis_repair_passes_github_ref_when_default_ref_is_not_main(monkeypatch):

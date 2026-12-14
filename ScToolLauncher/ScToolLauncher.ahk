@@ -336,12 +336,12 @@ Tools := [
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.3.8",
+        "UaVer", "1.3.9",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
-        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
+        "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys PatchReport NoExit AlwaysNote",
         "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. For ConnectWise Automate, use NemesIIS\AUTOMATE.md. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair v1.3.8 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error. Automate: see NemesIIS/AUTOMATE.md."
+        "ClipboardNote", "NOTE: NemesIIS repair v1.3.9 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error. Automate: see NemesIIS/AUTOMATE.md."
     ),
     Map(
         "Category", "Updates",
@@ -413,10 +413,10 @@ Mozilla Firefox
         "Path", "VulnSoftwareUpdate",
         "Script", "Update-VulnSoftware.ps1",
         "UaPrefix", "VulnSoftwareUpdate-bootstrap",
-        "UaVer", "1.4.12",
+        "UaVer", "1.4.14",
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
-        "Flags", "CheckOnly Force ForceAppShutdown IncludeBrowsers ProductMulti NoExit",
+        "Flags", "CheckOnly Force ForceAppShutdown IncludeBrowsers ProductMulti PatchReport NoExit",
         "ProductList", "All|7-Zip=SevenZip|.NET Framework / .NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP|Zoom Workplace=Zoom"
     ),
     Map(
@@ -1897,6 +1897,11 @@ ShowGui(*) {
     gCtrls["LblRoToken"] := gGui.Add("Text", , "One-time token from the portal — not saved; paste each time")
     gCtrls["RoToken"] := gGui.Add("Edit", "w" UiContentW " Password vRoToken", "")
 
+    gCtrls["LblReportUrl"] := gGui.Add("Text", "Section", "PatchReport URL (prefill: local-defaults.ini [PatchReport] ReportUrl=)")
+    gCtrls["ReportUrl"] := gGui.Add("Edit", "w" UiContentW " vReportUrl", LoadPatchReportUrl())
+    gCtrls["LblReportToken"] := gGui.Add("Text", , "PatchReport write token (prefill: [PatchReport] ReportToken= or PATCHREPORT_TOKEN)")
+    gCtrls["ReportToken"] := gGui.Add("Edit", "w" UiContentW " Password vReportToken", LoadPatchReportToken())
+
     gCtrls["LblAdTarget"] := gGui.Add("Text", "Section", "Target tunnel address (Peer IP on the RemoteOps portal)")
     gCtrls["AdTarget"] := gGui.Add("Edit", "w" UiContentW " vAdTarget", "")
     gCtrls["LblAdInactiveDays"] := gGui.Add("Text", , "Stale after this many days without a logon")
@@ -1952,6 +1957,7 @@ ShowGui(*) {
         "LblAutomateDomain", "AutomateDomain", "LblAutomateOu", "AutomateTargetOu", "AutomateLinkToDomain",
         "LblWebrootKeyCode", "WebrootKeyCode",
         "LblRoPortal", "RoPortal", "LblRoToken", "RoToken",
+        "LblReportUrl", "ReportUrl", "LblReportToken", "ReportToken",
         "LblAdTarget", "AdTarget", "LblAdInactiveDays", "AdInactiveDays",
         "LblStaleAge", "StaleAgeAmount", "StaleAgeUnit",
         "LblPaste", "FmtCommands", "FmtAutomate", "FmtBackstage",
@@ -2032,7 +2038,8 @@ ReflowGui() {
             || key = "AutomateServer" || key = "AutomateLocationId" || key = "AutomateToken"
             || key = "AutomateClientName" || key = "AutomateLocationName" || key = "AutomateDomain"
             || key = "AutomateTargetOu" || key = "WebrootKeyCode"
-            || key = "RoPortal" || key = "RoToken" || key = "AdTarget" || key = "AdInactiveDays"
+            || key = "RoPortal" || key = "RoToken" || key = "ReportUrl" || key = "ReportToken"
+            || key = "AdTarget" || key = "AdInactiveDays"
             || key = "StaleAgeAmount" || key = "StaleAgeUnit" || key = "AspKeysMode")
             ch := 22
         else if (InStr(key, "Lbl") = 1)
@@ -2220,6 +2227,32 @@ LoadRemoteOpsPortal() {
     return ""
 }
 
+LoadPatchReportUrl() {
+    global LocalDefaultsPath
+    if FileExist(LocalDefaultsPath) {
+        ini := Trim(IniRead(LocalDefaultsPath, "PatchReport", "ReportUrl", ""))
+        if (ini != "")
+            return ini
+    }
+    env := EnvGet("PATCHREPORT_URL")
+    if (env != "")
+        return env
+    return EnvGet("PATCHREPORT_REPORT_URL")
+}
+
+LoadPatchReportToken() {
+    global LocalDefaultsPath
+    if FileExist(LocalDefaultsPath) {
+        ini := Trim(IniRead(LocalDefaultsPath, "PatchReport", "ReportToken", ""))
+        if (ini != "")
+            return ini
+    }
+    env := EnvGet("PATCHREPORT_TOKEN")
+    if (env != "")
+        return env
+    return EnvGet("PATCHREPORT_REPORT_TOKEN")
+}
+
 ToolHasFlag(tool, flag) {
     return InStr(" " tool["Flags"] " ", " " flag " ")
 }
@@ -2381,6 +2414,7 @@ RefreshOptionEnable(*) {
             "LblAutomateLocation", "AutomateLocationName", "LblAutomateDomain", "AutomateDomain",
             "LblAutomateOu", "AutomateTargetOu", "AutomateLinkToDomain", "LblWebrootKeyCode", "WebrootKeyCode",
             "LblRoPortal", "RoPortal", "LblRoToken", "RoToken",
+            "LblReportUrl", "ReportUrl", "LblReportToken", "ReportToken",
             "LblAdTarget", "AdTarget", "LblAdInactiveDays", "AdInactiveDays",
             "LblStaleAge", "StaleAgeAmount", "StaleAgeUnit",
             "LblPaste", "FmtCommands", "FmtAutomate", "FmtBackstage", "Note", "BtnAffects"
@@ -2585,11 +2619,16 @@ RefreshOptionEnable(*) {
     SetCtrlShown(gCtrls["WebrootKeyCode"], showWebrootGpo)
     showRoPortal := ToolHasFlag(t, "RemoteOpsEnroll") || ToolHasFlag(t, "RemoteOpsRemove")
     showRoToken := ToolHasFlag(t, "RemoteOpsEnroll")
+    showPatchReport := ToolHasFlag(t, "PatchReport")
     showAdReview := ToolHasFlag(t, "AdReview")
     SetCtrlShown(gCtrls["LblRoPortal"], showRoPortal)
     SetCtrlShown(gCtrls["RoPortal"], showRoPortal)
     SetCtrlShown(gCtrls["LblRoToken"], showRoToken)
     SetCtrlShown(gCtrls["RoToken"], showRoToken)
+    SetCtrlShown(gCtrls["LblReportUrl"], showPatchReport)
+    SetCtrlShown(gCtrls["ReportUrl"], showPatchReport)
+    SetCtrlShown(gCtrls["LblReportToken"], showPatchReport)
+    SetCtrlShown(gCtrls["ReportToken"], showPatchReport)
     SetCtrlShown(gCtrls["LblAdTarget"], showAdReview)
     SetCtrlShown(gCtrls["AdTarget"], showAdReview)
     SetCtrlShown(gCtrls["LblAdInactiveDays"], showAdReview)
@@ -3016,6 +3055,15 @@ BuildSwitches(tool, isScan, isCommands) {
         fam := Trim(gCtrls["PupFamily"].Text)
         if (fam != "" && fam != "All on host" && fam != "All catalog")
             sw.Push("-Name " fam)
+    }
+
+    if ToolHasFlag(tool, "PatchReport") {
+        reportUrl := Trim(gCtrls["ReportUrl"].Value)
+        reportToken := Trim(gCtrls["ReportToken"].Value)
+        if (reportUrl != "")
+            sw.Push("-ReportUrl '" StrReplace(reportUrl, "'", "''") "'")
+        if (reportToken != "")
+            sw.Push("-ReportToken '" StrReplace(reportToken, "'", "''") "'")
     }
 
     if ToolHasFlag(tool, "Domain") && CtrlActive(gCtrls["DomainController"]) {

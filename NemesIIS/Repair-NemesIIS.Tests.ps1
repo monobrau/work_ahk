@@ -937,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.8'''
+        $c | Should -Match '\$ScriptVersion = ''1.3.9'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1704,7 +1704,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.8'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1.3.9'''
     }
 }
 
@@ -1723,7 +1723,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.8'
+        $script:ScriptVersion = '1.3.9'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -1888,7 +1888,7 @@ Describe 'Suite v1.3.8 Server 2019 live-test fixes' {
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.8'
+        $script:ScriptVersion = '1.3.9'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -2044,12 +2044,14 @@ Describe 'Suite v1.3.8 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.8 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate is 1.3.8' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
+    It 'Suite version is 1.3.9 for Repair; Check/DotNet remain 1.3.8' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.9'"
+        $script:RepairContent | Should -Match '\[string\]\$ReportUrl' # regex: [string]$ReportUrl
+        $script:RepairContent | Should -Match 'Send-PatchCheckin'
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
         (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.8'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.8'
+        $sc | Should -Match '1\.3\.9'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }

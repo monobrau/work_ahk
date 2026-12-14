@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PatchReport — Sign in</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <h1>PatchReport</h1>
+    <p class="muted">River Run lab — remediation check-ins</p>
+    {{ERROR}}
+    <form method="post" action="/login" autocomplete="username">
+      <input type="hidden" name="csrf_token" value="{{CSRF}}">
+      <label>Username
+        <input name="username" required autofocus>
+      </label>
+      <label>Password
+        <input type="password" name="password" required autocomplete="current-password">
+      </label>
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>

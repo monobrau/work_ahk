@@ -67,3 +67,7 @@ config.ini
 
 # Huntress account key and other launcher overrides. Use local-defaults.example.ini.
 ScToolLauncher/local-defaults.ini
+
+# PatchReport local data (SQLite, secrets, bootstrap note)
+PatchReport/server/data/
+PatchReport/server/.venv/

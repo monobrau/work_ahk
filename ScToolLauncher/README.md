@@ -94,7 +94,7 @@ AV passwords/keys are only embedded in the clipboard snippet if you type them �
 | Automate → agent uninstall | this repo `AutomateUninstall` — scan or remove the LabTech / Automate remote agent. ScreenConnect stays. Force = allow a probe agent |
 | Automate → agent reinstall | this repo `AutomateUninstall` — reinstall from the server, location, and cached MSI already on the PC. No token. New agent ID, same location |
 
-Huntress account key is the user environment variable `HUNTRESS_ACCOUNT_KEY`. The launcher reads it when copying a snippet. Org keys, ConnectSecure tokens, SentinelOne tokens and uninstall passphrases, Automate installer tokens, and the RemoteOps enroll token stay GUI-only. The RemoteOps portal URL is `[RemoteOps] Portal=` in `local-defaults.ini`. Do not paste live tokens into tickets or git.
+Huntress account key is the user environment variable `HUNTRESS_ACCOUNT_KEY`. The launcher reads it when copying a snippet. Org keys, ConnectSecure tokens, SentinelOne tokens and uninstall passphrases, Automate installer tokens, and the RemoteOps enroll token stay GUI-only. The RemoteOps portal URL is `[RemoteOps] Portal=` in `local-defaults.ini`. Optional PatchReport fields (`[PatchReport] ReportUrl=` / `ReportToken=`, or `PATCHREPORT_URL` / `PATCHREPORT_TOKEN`) prefills `-ReportUrl` / `-ReportToken` on VulnSoftwareUpdate and NemesIIS repair. Do not paste live tokens into tickets or git.
 
 ### Forensics
 
