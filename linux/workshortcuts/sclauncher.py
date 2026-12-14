@@ -2897,15 +2897,15 @@ def _stage_dir_name(tool: ScTool) -> str:
 def _download_body(tool: ScTool, *, include_ps5: bool = True) -> str:
     url = _tool_url(tool)
     ps5 = _PS5 if include_ps5 else ""
-    # NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
     # DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
     # scriptblock::Create(DownloadString) under SysWOW64\\powershell.exe).
-    if tool.path == "NemesIIS":
+    if tool.path in {"NemesIIS", "VulnSoftwareUpdate"}:
         script_name = tool.script
+        stage = _stage_dir_name(tool)
         return (
             "[Net.ServicePointManager]::SecurityProtocol="
             "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
-            "$d=Join-Path $env:ProgramData 'NemesIIS-Repair'; "
+            f"$d=Join-Path $env:ProgramData '{stage}'; "
             "New-Item -ItemType Directory -Force -Path $d|Out-Null; "
             f"$f=Join-Path $d '{script_name}'; "
             f"(New-Object Net.WebClient).DownloadFile('{url}',$f); "

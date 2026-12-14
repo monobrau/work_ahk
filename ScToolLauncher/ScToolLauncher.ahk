@@ -402,6 +402,7 @@ Sysinternals Suite
 UltraVNC
 Python 3.11, 3.12, 3.13, and 3.14 (each stays on its own minor)
 Zoom Workplace (not Rooms, VDI, or the Outlook plugin; an upgrade can close a meeting)
+TeamViewer Full / Host (CVE-2026-125690; in-place update keeps assignment; drops active sessions)
 ---
 Opt-in only, when Include browsers is checked:
 Google Chrome
@@ -413,11 +414,11 @@ Mozilla Firefox
         "Path", "VulnSoftwareUpdate",
         "Script", "Update-VulnSoftware.ps1",
         "UaPrefix", "VulnSoftwareUpdate-bootstrap",
-        "UaVer", "1.4.12",
+        "UaVer", "1.4.13",
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
         "Flags", "CheckOnly Force ForceAppShutdown IncludeBrowsers ProductMulti NoExit",
-        "ProductList", "All|7-Zip=SevenZip|.NET Framework / .NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP|Zoom Workplace=Zoom"
+        "ProductList", "All|7-Zip=SevenZip|.NET Framework / .NET 6+=DotNet|Adobe Acrobat / Reader=AdobeAcrobat|AWS CLI=AwsCli|Azure CLI=AzureCLI|Dell SupportAssist=DellSupportAssist|FileZilla=FileZilla|Foxit PDF Reader=FoxitReader|GIMP=GIMP|Git=Git|GitHub CLI=GitHubCli|Google Chrome=Chrome|Greenshot=Greenshot|HP Support Assistant=HpSupportAssistant|KeePass=KeePass|KeePassXC=KeePassXC|Microsoft 365 Apps=M365Apps|Microsoft Edge=Edge|Microsoft Edge WebView2=WebView2|Mozilla Firefox=Firefox|Notepad++=NotepadPlusPlus|PowerShell 7=PowerShell7|PowerToys=PowerToys|PuTTY=PuTTY|Python 3.11=Python311|Python 3.12=Python312|Python 3.13=Python313|Python 3.14=Python314|ShareX=ShareX|SumatraPDF=SumatraPDF|Sysinternals Suite=SysinternalsSuite|Teams Network Assessment=TeamsNetworkAssessment|TeamViewer=TeamViewer|TreeSize Free=TreeSizeFree|UltraVNC=UltraVNC|Visual C++ 2005-2013=VcRedistLegacy|Visual C++ 2015+ x64=VcRedistX64|Visual C++ 2015+ x86=VcRedistX86|Visual Studio Code=VSCode|VLC=VLC|Winamp=Winamp|Windows Terminal=WindowsTerminal|WinRAR=WinRAR|WinSCP=WinSCP|Zoom Workplace=Zoom"
     ),
     Map(
         "Category", "Updates",
@@ -3441,11 +3442,11 @@ BuildSnippet(tool, isScan, format := "screenconnect") {
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" path "/" script
             else
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" script
-            ; NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
-            ; DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
-            ; scriptblock::Create(DownloadString) under SysWOW64\powershell.exe).
-            if (path = "NemesIIS") {
-                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'NemesIIS-Repair'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d '" script "'; (New-Object Net.WebClient).DownloadFile('" url "',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f" switches
+            ; DownloadFile + 64-bit -File for tools that must avoid Defender Commando.B!ml on
+            ; scriptblock::Create(DownloadString) under SysWOW64\powershell.exe.
+            if (path = "NemesIIS" || path = "VulnSoftwareUpdate") {
+                stage := ToolStageDirName(tool)
+                body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData '" stage "'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d '" script "'; (New-Object Net.WebClient).DownloadFile('" url "',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f" switches
             } else {
                 uaPrefix := ToolGet(tool, "UaPrefix", "")
                 if (uaPrefix = "")

@@ -2,7 +2,8 @@
 
 Orchestrator for ConnectSecure-style **Vulnerability Remediation** software updates (ScreenConnect Commands `#!ps`).
 
-Built for endpoints that may **not** have RMM patch management or Intune — ScreenConnect + winget/C2R is the remediation path. Checks what’s installed, prints a clear per-product verdict, and can silently update common findings. Reuses existing handlers in this repo where they already exist.
+Built for endpoints that may **not** have RMM patch management or Intune - ScreenConnect + winget/C2R is the remediation path. Checks what's installed, prints a clear per-product verdict, and can silently update common findings. Reuses existing handlers in this repo where they already exist.
+
 
 ## Ticket products covered
 
@@ -17,7 +18,7 @@ Built for endpoints that may **not** have RMM patch management or Intune — Scr
 | Adobe Acrobat (64-bit) / Reader | `AdobeAcrobat` | winget Reader 64-bit or Acrobat Pro (auto-picked) |
 | Visual Studio Code (User) | `VSCode` | winget `Microsoft.VisualStudioCode` (user-scope may need a logged-on user) |
 | Git | `Git` | winget `Git.Git` |
-| GIMP | `GIMP` | winget `GIMP.GIMP.2` (pinned; avoids 2→3 major jump) |
+| GIMP | `GIMP` | winget `GIMP.GIMP.2` (pinned; avoids 2->3 major jump) |
 | Winamp | `Winamp` | winget `Winamp.Winamp` |
 | Greenshot | `Greenshot` | winget `Greenshot.Greenshot` |
 | Microsoft Teams Network Assessment Tool | `TeamsNetworkAssessment` | **Manual** (no reliable winget package) |
@@ -49,11 +50,12 @@ Built for endpoints that may **not** have RMM patch management or Intune — Scr
 | Python 3.13 | `Python313` | winget `Python.Python.3.13` (stays on 3.13; newest Windows build) |
 | Python 3.14 | `Python314` | winget `Python.Python.3.14` (stays on 3.14; newest Windows build) |
 | Zoom Workplace | `Zoom` | winget `Zoom.Zoom`. Does not touch Zoom Rooms, VDI, or the Outlook/Skype plugins. An upgrade can close an open meeting |
-| Google Chrome | `Chrome` | **Opt-in** — `-IncludeBrowsers` or `-Product Chrome` (may close sessions) |
-| Microsoft Edge | `Edge` | **Opt-in** — `-IncludeBrowsers` or `-Product Edge` (may close sessions) |
-| Mozilla Firefox | `Firefox` | **Opt-in** — `-IncludeBrowsers` or `-Product Firefox` (may close sessions). If winget is missing, the Mozilla full installer is used |
+| TeamViewer Full / Host | `TeamViewer` | Official silent installer for CVE-2026-125690 / [TV-2026-1017](https://www.teamviewer.com/en/resources/trust-center/security-bulletins/tv-2026-1017/). Fixed floors by branch (15.84.7; Win7/8 -> 15.64.12; 14.7 Host -> 14.7.48883; 13.2 Host -> 13.2.36233). Never installs when absent. In-place `/S` keeps assignment/config. Drops active sessions |
+| Google Chrome | `Chrome` | **Opt-in** - `-IncludeBrowsers` or `-Product Chrome` (may close sessions) |
+| Microsoft Edge | `Edge` | **Opt-in** - `-IncludeBrowsers` or `-Product Edge` (may close sessions) |
+| Mozilla Firefox | `Firefox` | **Opt-in** - `-IncludeBrowsers` or `-Product Firefox` (may close sessions). If winget is missing, the Mozilla full installer is used |
 
-Not installed on the host → `SKIPPED_NOT_INSTALLED` (not a failure).
+Not installed on the host -> `SKIPPED_NOT_INSTALLED` (not a failure).
 
 Browsers are **not** in the default run. Use `-IncludeBrowsers` or explicit `-Product Chrome,Edge,Firefox`. Still out of scope: Slack/Teams, VPN, Java, EDR, Duo Proxy, GPU drivers.
 
@@ -72,7 +74,7 @@ Exit codes: `0` clean / all current or skipped, `2` updates still needed / manua
 
 ## ScreenConnect
 
-Prefer **Commands tab** (`#!ps`) — see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1).
+Prefer **Commands tab** (`#!ps`) - see [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1). Bootstrap is `DownloadFile` into `%ProgramData%\VulnSoftwareUpdate\` then 64-bit `powershell.exe -File` (never `DownloadString` / `iex`).
 
 **Check only (start here):**
 
@@ -80,17 +82,31 @@ Prefer **Commands tab** (`#!ps`) — see [ScreenConnect-Commands.ps1](ScreenConn
 #!ps
 #timeout=900000
 #maxlength=200000
-$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','VulnSoftwareUpdate-bootstrap/1.4.12'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1'); & ([scriptblock]::Create($script)) -CheckOnly -Exit
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'VulnSoftwareUpdate'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Update-VulnSoftware.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -CheckOnly -Exit
 ```
+
+**TeamViewer only (CVE-2026-125690):**
+
+```
+#!ps
+#timeout=600000
+#maxlength=100000
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'VulnSoftwareUpdate'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Update-VulnSoftware.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -Product TeamViewer -CheckOnly -Exit
+```
+
+## Automate
+
+See [Automate-Commands.ps1](Automate-Commands.ps1). Same DownloadFile + 64-bit `-File` pattern. Full log under `%ProgramData%\VulnSoftwareUpdate\Logs\`; stdout ends with a `RESULT:` line (keep under Automate truncation).
 
 ## Notes
 
 - Designed for **ad-hoc vuln tickets** when the client has no (or incomplete) RMM/Intune patching. Windows Update alone will not cover most third-party apps or C2R Office.
 - Requires **winget** on the endpoint for most third-party apps (SYSTEM context can be flaky; machine-scope installs work best).
 - **M365 Apps** stays on Click-to-Run (same non-disruptive defaults as M365AppsUpdate).
-- **.NET** stays on the installed major (e.g. 8.0.x → latest 8.0.y); it will not jump to a newer major. **.NET Framework** (ASP.NET) gets its Windows Update security updates, and the CVE-2026-142748 fix from the Microsoft Update Catalog when Windows Update does not offer it. It does not reboot.
+- **.NET** stays on the installed major (e.g. 8.0.x -> latest 8.0.y); it will not jump to a newer major. **.NET Framework** (ASP.NET) gets its Windows Update security updates, and the CVE-2026-142748 fix from the Microsoft Update Catalog when Windows Update does not offer it. It does not reboot.
 - **Visual C++ 2005-2013** (`VcRedistLegacy`) patches only years already installed. 2015+ stays on winget (`VcRedistX64` / `VcRedistX86`).
-- **Browsers** are opt-in (`-IncludeBrowsers`) because upgrades can close open sessions — still a primary remediation path when there is no browser policy ring.
+- **TeamViewer** (`TeamViewer`) patches installed Full/Host only (CVE-2026-125690). Compares to the fixed version for the installed branch, not "latest". Win7/8 targets 15.64.12. 14.x/13.x Full Client is MANUAL (in-product only). MSI/custom-config installs are upgraded in place with `/S` so assignment and ID stay. QuickSupport/portable copies under Downloads/Desktop are REVIEW only and are never deleted. An update drops active TeamViewer sessions.
+- **Browsers** are opt-in (`-IncludeBrowsers`) because upgrades can close open sessions - still a primary remediation path when there is no browser policy ring.
 - **HPSA on Windows 10** is uninstalled by default (SoftPaqs remain below patched builds / EOL). Windows 11 updates HPSA instead. Use `-CheckOnly` if you only want status.
 - Winget upgrades use `--silent --disable-interactivity` (and `--scope machine` when possible).
 - **7-Zip** (`SevenZip`) lists every installed copy, updates `7zip.7zip`, then uninstalls everything except the latest version. When the latest version is installed for both x64 and x86, the x64 copy is kept.
@@ -102,6 +118,8 @@ $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProto
 ```powershell
 .\Update-VulnSoftware.ps1 -List
 .\Update-VulnSoftware.ps1 -CheckOnly
+.\Update-VulnSoftware.ps1 -Product TeamViewer -CheckOnly
+.\Update-VulnSoftware.ps1 -Product TeamViewer
 .\Update-VulnSoftware.ps1 -Product Git,ShareX
 .\Update-VulnSoftware.ps1 -IncludeBrowsers -CheckOnly
 ```

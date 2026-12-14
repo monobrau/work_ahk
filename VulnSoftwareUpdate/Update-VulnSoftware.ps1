@@ -58,7 +58,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.12'
+$ScriptVersion = '1.4.13'
 $MyToolsRepo = 'monobrau/work_ahk'
 $MyToolsRef = 'main'
 
@@ -78,7 +78,96 @@ $script:Results = New-Object System.Collections.Generic.List[object]
 function Write-VulnLog {
     param([string]$Message, [string]$Level = 'INFO')
     $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    Write-Host "[$ts][$Level] $Message"
+    $line = "[$ts][$Level] $Message"
+    if ($script:VulnLogWriter) {
+        try {
+            $script:VulnLogWriter.WriteLine($line)
+            $script:VulnLogWriter.Flush()
+        }
+        catch { }
+    }
+    Write-Host $line
+}
+
+function Initialize-VulnLog {
+    param([string]$LogFolder)
+    try {
+        if (-not (Test-Path -LiteralPath $LogFolder)) {
+            New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null
+        }
+        $name = "VulnSoftwareUpdate-{0}-{1:yyyyMMdd-HHmmss}.log" -f $env:COMPUTERNAME, (Get-Date)
+        $script:VulnLogFile = Join-Path $LogFolder $name
+        $script:VulnLogWriter = New-Object System.IO.StreamWriter($script:VulnLogFile, $true, [System.Text.Encoding]::ASCII)
+        $script:VulnLogWriter.AutoFlush = $true
+        return $script:VulnLogFile
+    }
+    catch {
+        $script:VulnLogFile = $null
+        $script:VulnLogWriter = $null
+        return $null
+    }
+}
+
+function Close-VulnLog {
+    if ($script:VulnLogWriter) {
+        try {
+            $script:VulnLogWriter.Flush()
+            $script:VulnLogWriter.Dispose()
+        }
+        catch { }
+        $script:VulnLogWriter = $null
+    }
+}
+
+function Format-VulnResultLine {
+    param(
+        [Parameter(Mandatory)][int]$ExitCode,
+        [int]$Updated = 0,
+        [int]$Needs = 0,
+        [int]$Manual = 0,
+        [int]$Errors = 0,
+        [string]$TeamViewer = 'none'
+    )
+    $headline = if ($ExitCode -eq 0) { 'CLEAN' } elseif ($ExitCode -eq 2) { 'ATTENTION' } else { 'ERROR' }
+    return ("RESULT: {0} exit={1} updated={2} needs={3} manual={4} errors={5} teamviewer={6}" -f `
+            $headline, $ExitCode, $Updated, $Needs, $Manual, $Errors, $TeamViewer)
+}
+
+function Format-VulnRunSummary {
+    param(
+        [string[]]$Lines,
+        [Parameter(Mandatory)][string]$ResultLine,
+        [int]$MaxChars = 5000
+    )
+    $result = $ResultLine.Trim()
+    if ($result -notmatch '^RESULT:') { $result = "RESULT: $result" }
+    $header = '======== VULN SOFTWARE UPDATE SUMMARY ========'
+    $footer = '=============================================='
+    $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @($Lines)) {
+        if (-not [string]::IsNullOrWhiteSpace($line)) { [void]$kept.Add($line.Trim()) }
+    }
+    $original = $kept.Count
+    function Join-VulnSummaryText {
+        param($Items, [int]$OriginalCount, [string]$ResultText)
+        $prefix = ''
+        if ($Items.Count -lt $OriginalCount) { $prefix = "(summary truncated)`n" }
+        $body = ''
+        if ($Items.Count -gt 0) { $body = ($Items -join "`n") + "`n" }
+        return ($header + "`n" + $prefix + $body + $ResultText + "`n" + $footer)
+    }
+    $text = Join-VulnSummaryText -Items @($kept) -OriginalCount $original -ResultText $result
+    while ($kept.Count -gt 0 -and $text.Length -ge $MaxChars) {
+        $kept.RemoveAt(0)
+        $text = Join-VulnSummaryText -Items @($kept) -OriginalCount $original -ResultText $result
+    }
+    if ($text.Length -ge $MaxChars) {
+        $text = $header + "`n" + $result + "`n" + $footer
+    }
+    if ($text.Length -ge $MaxChars) {
+        $text = $result.Substring(0, [Math]::Min($result.Length, ($MaxChars - 1)))
+    }
+    return $text
 }
 
 function Write-VulnVerdict {
@@ -206,7 +295,7 @@ function Get-VulnCatalog {
             Id = 'FoxitReader'; Name = 'Foxit PDF Reader'; Method = 'Winget'; WingetId = 'Foxit.FoxitReader'
             Match = @('Foxit PDF Reader', 'Foxit Reader')
         }
-        # Phase 1 — high-volume / completely safe winget targets
+        # Phase 1 - high-volume / completely safe winget targets
         [pscustomobject]@{
             Id = 'SevenZip'; Name = '7-Zip'; Method = 'Winget'; WingetId = '7zip.7zip'
             Match = @('^7-Zip(\s+\d|\s*\(|$)')
@@ -253,7 +342,7 @@ function Get-VulnCatalog {
             Match = @('^FileZilla')
             Notes = 'No winget package. FileZilla does not allow winget to redistribute the installer.'
         }
-        # Phase 2 — safe mid-volume (password managers / PDF / admin CLIs)
+        # Phase 2 - safe mid-volume (password managers / PDF / admin CLIs)
         [pscustomobject]@{
             Id = 'KeePass'; Name = 'KeePass'; Method = 'Winget'; WingetId = 'DominikReichl.KeePass'
             Match = @('^KeePass$', '^KeePass 2')
@@ -274,7 +363,7 @@ function Get-VulnCatalog {
             Id = 'GitHubCli'; Name = 'GitHub CLI'; Method = 'Winget'; WingetId = 'GitHub.cli'
             Match = @('^GitHub CLI', '^gh$')
         }
-        # Phase 3 — more safe workstation / IT tooling
+        # Phase 3 - more safe workstation / IT tooling
         [pscustomobject]@{
             Id = 'TreeSizeFree'; Name = 'TreeSize Free'; Method = 'Winget'; WingetId = 'JAMSoftware.TreeSize.Free'
             Match = @('TreeSize Free')
@@ -327,7 +416,14 @@ function Get-VulnCatalog {
             Match = @('^Zoom( Workplace| Meetings)?(\s*\((64-bit|64bit|x64)\))?$')
             Notes = 'Zoom Workplace via winget Zoom.Zoom. Does not touch Zoom Rooms, VDI, or the Outlook/Skype plugins. An upgrade can close an open meeting.'
         }
-        # Browsers — opt-in only (-IncludeBrowsers or explicit -Product); may close sessions
+        [pscustomobject]@{
+            Id = 'TeamViewer'
+            Name = 'TeamViewer (Full / Host)'
+            Method = 'TeamViewer'
+            Match = @('^TeamViewer( Host)?(\s*\(.*\))?$')
+            Notes = 'CVE-2026-125690 / TV-2026-1017. Updates installed Full or Host only; never installs when absent. Compares to fixed branch versions (not latest). In-place /S keeps assignment and config. May drop active TeamViewer sessions.'
+        }
+        # Browsers - opt-in only (-IncludeBrowsers or explicit -Product); may close sessions
         [pscustomobject]@{
             Id = 'Chrome'; Name = 'Google Chrome'; Method = 'Winget'; WingetId = 'Google.Chrome'
             Match = @('^Google Chrome$')
@@ -1190,6 +1286,606 @@ function Update-FirefoxWithoutWinget {
         -InstalledVersion $afterText -TargetVersion $latestText
 }
 
+
+function Test-TeamViewerLegacyWindows {
+    # Windows 7 / 8 / 8.1 and matching Server SKUs stay on the 15.64 branch.
+    try {
+        $v = [Environment]::OSVersion.Version
+        if ($v.Major -eq 6 -and $v.Minor -ge 1 -and $v.Minor -le 3) { return $true }
+    }
+    catch { }
+    return $false
+}
+
+function Get-TeamViewerOsArch {
+    $arch = [string]$env:PROCESSOR_ARCHITECTURE
+    if ($arch -match '^(?i)ARM64$') { return 'arm64' }
+    if ($arch -match '^(?i)AMD64$') { return 'x64' }
+    if ([Environment]::Is64BitOperatingSystem) { return 'x64' }
+    return 'x86'
+}
+
+function Get-TeamViewerFileVersion {
+    param([string]$ExePath)
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return $null }
+    try {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath)
+        $text = [string]$info.ProductVersion
+        if ([string]::IsNullOrWhiteSpace($text)) { $text = [string]$info.FileVersion }
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return $text.Trim()
+    }
+    catch { return $null }
+}
+
+function Get-TeamViewerRegistryHints {
+    $hints = [pscustomobject]@{
+        CustomConfigId = ''
+        ClientId       = ''
+        InstallDir     = ''
+        VersionText    = ''
+    }
+    $keys = @(
+        'HKLM:\SOFTWARE\TeamViewer'
+        'HKLM:\SOFTWARE\WOW6432Node\TeamViewer'
+    )
+    foreach ($key in $keys) {
+        if (-not (Test-Path -LiteralPath $key)) { continue }
+        try {
+            $p = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+            if (-not $p) { continue }
+            if (-not $hints.CustomConfigId) {
+                foreach ($n in @('CustomConfigID', 'CustomConfigId', 'ConfigID')) {
+                    $val = [string]($p.$n)
+                    if (-not [string]::IsNullOrWhiteSpace($val)) { $hints.CustomConfigId = $val.Trim(); break }
+                }
+            }
+            if (-not $hints.ClientId) {
+                foreach ($n in @('ClientID', 'ClientId')) {
+                    $val = [string]($p.$n)
+                    if (-not [string]::IsNullOrWhiteSpace($val)) { $hints.ClientId = $val.Trim(); break }
+                }
+            }
+            if (-not $hints.InstallDir) {
+                foreach ($n in @('InstallationDirectory', 'InstallationPath')) {
+                    $val = [string]($p.$n)
+                    if (-not [string]::IsNullOrWhiteSpace($val)) { $hints.InstallDir = $val.Trim(); break }
+                }
+            }
+            if (-not $hints.VersionText) {
+                foreach ($n in @('Version', 'ProductVersion', 'ClientVersion')) {
+                    $val = [string]($p.$n)
+                    if (-not [string]::IsNullOrWhiteSpace($val)) { $hints.VersionText = $val.Trim(); break }
+                }
+            }
+        }
+        catch { }
+    }
+    return $hints
+}
+
+function Test-TeamViewerUninstallName {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    if ($Name -match '(?i)QuickSupport|Quick Support|Meeting Add|Outlook|Remote Management|Tensor Web|Assist AR|Frontline|DEX|Engage|Remote Access Addon') {
+        return $false
+    }
+    return ($Name -match '(?i)^TeamViewer(\s+Host)?(\s*\(.*\))?$')
+}
+
+function Get-TeamViewerInstall {
+    $roots = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($item in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            try { $app = Get-ItemProperty -LiteralPath $item.PSPath -ErrorAction SilentlyContinue } catch { continue }
+            if (-not $app) { continue }
+            $name = [string]$app.DisplayName
+            if (-not (Test-TeamViewerUninstallName $name)) { continue }
+            $uninstall = [string]$app.UninstallString
+            $isMsi = $false
+            if ($app.WindowsInstaller -eq 1) { $isMsi = $true }
+            if ($uninstall -match '(?i)msiexec') { $isMsi = $true }
+            $edition = 'Full'
+            if ($name -match '(?i)\bHost\b') { $edition = 'Host' }
+            $installLoc = [string]$app.InstallLocation
+            if ($installLoc -match '(?i)TeamViewer Host') { $edition = 'Host' }
+            $verText = [string]$app.DisplayVersion
+            $exe = $null
+            if ($installLoc) {
+                $candidate = Join-Path $installLoc 'TeamViewer.exe'
+                if (Test-Path -LiteralPath $candidate) { $exe = $candidate }
+            }
+            [void]$rows.Add([pscustomobject]@{
+                    DisplayName     = $name
+                    DisplayVersion  = $verText
+                    Edition         = $edition
+                    InstallLocation = $installLoc
+                    UninstallString = $uninstall
+                    IsMsi           = $isMsi
+                    ExePath         = $exe
+                    Publisher       = [string]$app.Publisher
+                    Hive            = $root
+                })
+        }
+    }
+
+    $hints = Get-TeamViewerRegistryHints
+    $exeCandidates = New-Object System.Collections.Generic.List[string]
+    if ($hints.InstallDir) {
+        [void]$exeCandidates.Add((Join-Path $hints.InstallDir 'TeamViewer.exe'))
+    }
+    foreach ($base in @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432})) {
+        if (-not $base) { continue }
+        [void]$exeCandidates.Add((Join-Path $base 'TeamViewer\TeamViewer.exe'))
+        [void]$exeCandidates.Add((Join-Path $base 'TeamViewer Host\TeamViewer.exe'))
+    }
+    foreach ($exe in @($exeCandidates | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $exe)) { continue }
+        $already = $false
+        foreach ($row in $rows) {
+            if ($row.ExePath -and ([string]$row.ExePath).ToLowerInvariant() -eq $exe.ToLowerInvariant()) {
+                $already = $true
+                break
+            }
+        }
+        if ($already) { continue }
+        $edition = if ($exe -match '(?i)\\TeamViewer Host\\') { 'Host' } else { 'Full' }
+        $verText = Get-TeamViewerFileVersion -ExePath $exe
+        [void]$rows.Add([pscustomobject]@{
+                DisplayName     = ("TeamViewer{0}" -f $(if ($edition -eq 'Host') { ' Host' } else { '' }))
+                DisplayVersion  = $verText
+                Edition         = $edition
+                InstallLocation = (Split-Path -Parent $exe)
+                UninstallString = ''
+                IsMsi           = $false
+                ExePath         = $exe
+                Publisher       = 'TeamViewer'
+                Hive            = 'File'
+            })
+    }
+
+    if ($rows.Count -eq 0) { return $null }
+
+    # Prefer Host when both Full and Host appear (corporate Host is the managed endpoint).
+    $pick = @($rows | Sort-Object @{ Expression = { if ($_.Edition -eq 'Host') { 0 } else { 1 } } }, DisplayVersion -Descending | Select-Object -First 1)[0]
+    $exePath = [string]$pick.ExePath
+    if (-not $exePath -and $pick.InstallLocation) {
+        $candidate = Join-Path $pick.InstallLocation 'TeamViewer.exe'
+        if (Test-Path -LiteralPath $candidate) { $exePath = $candidate }
+    }
+    $fileVer = Get-TeamViewerFileVersion -ExePath $exePath
+    $verText = $fileVer
+    if ([string]::IsNullOrWhiteSpace($verText)) { $verText = [string]$pick.DisplayVersion }
+    if ([string]::IsNullOrWhiteSpace($verText)) { $verText = [string]$hints.VersionText }
+    $verObj = ConvertTo-VulnVersion $verText
+    $arch = Get-TeamViewerOsArch
+    if ($exePath) {
+        $machine = Get-PeMachine -Path $exePath
+        if ($machine -eq 0x8664) { $arch = 'x64' }
+        elseif ($machine -eq 0xAA64) { $arch = 'arm64' }
+        elseif ($machine -eq 0x14C) { $arch = 'x86' }
+    }
+    $isMsi = [bool]$pick.IsMsi
+    $customId = [string]$hints.CustomConfigId
+    $corporate = $isMsi -or (-not [string]::IsNullOrWhiteSpace($customId))
+    return [pscustomobject]@{
+        Present         = $true
+        DisplayName     = [string]$pick.DisplayName
+        Edition         = [string]$pick.Edition
+        VersionText     = $verText
+        Version         = $verObj
+        Arch            = $arch
+        ExePath         = $exePath
+        InstallLocation = [string]$pick.InstallLocation
+        IsMsi           = $isMsi
+        CustomConfigId  = $customId
+        ClientId        = [string]$hints.ClientId
+        Corporate       = $corporate
+    }
+}
+
+function Find-TeamViewerPortableOrQs {
+    $hits = New-Object System.Collections.Generic.List[object]
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($profile in @(Get-ChildItem -LiteralPath 'C:\Users' -Directory -ErrorAction SilentlyContinue)) {
+        if ($profile.Name -match '^(?i)(Public|Default|Default User|All Users)$') { continue }
+        [void]$roots.Add((Join-Path $profile.FullName 'Downloads'))
+        [void]$roots.Add((Join-Path $profile.FullName 'Desktop'))
+    }
+    [void]$roots.Add((Join-Path $env:PUBLIC 'Desktop'))
+    [void]$roots.Add((Join-Path $env:PUBLIC 'Downloads'))
+    foreach ($root in @($roots | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue | Where-Object {
+                    $_.Name -match '(?i)^TeamViewerQS.*\.exe$' -or
+                    $_.Name -match '(?i)^TeamViewerPortable.*\.exe$' -or
+                    ($_.Name -match '(?i)^TeamViewer\.exe$' -and $_.DirectoryName -match '(?i)portable')
+                })) {
+            [void]$hits.Add([pscustomobject]@{
+                    Path    = $file.FullName
+                    Kind    = if ($file.Name -match '(?i)QS') { 'QuickSupport' } else { 'Portable' }
+                    Version = Get-TeamViewerFileVersion -ExePath $file.FullName
+                })
+        }
+    }
+    return @($hits.ToArray())
+}
+
+function Get-TeamViewerFixedTarget {
+    param(
+        [version]$InstalledVersion,
+        [string]$Edition = 'Full',
+        [string]$Arch = 'x64',
+        [bool]$LegacyOs = $false
+    )
+    $edition = if ($Edition -eq 'Host') { 'Host' } else { 'Full' }
+    $arch = if ($Arch -eq 'arm64') { 'arm64' } elseif ($Arch -eq 'x86') { 'x86' } else { 'x64' }
+
+    if ($LegacyOs) {
+        $fixed = [version]'15.64.12'
+        $file = if ($edition -eq 'Host') {
+            if ($arch -eq 'x64') { 'TeamViewer_Host_Setup_x64.exe' } else { 'TeamViewer_Host_Setup.exe' }
+        }
+        else {
+            if ($arch -eq 'x64') { 'TeamViewer_Setup_x64.exe' } else { 'TeamViewer_Setup.exe' }
+        }
+        return [pscustomobject]@{
+            Branch         = '15.64'
+            FixedVersion   = $fixed
+            FixedText      = '15.64.12'
+            CanDownload    = $true
+            ManualReason   = ''
+            Url            = ("https://download.teamviewer.com/download/version_15x/15.64.12/{0}" -f $file)
+            WingetId       = if ($edition -eq 'Host') { 'TeamViewer.TeamViewer.Host' } else { 'TeamViewer.TeamViewer' }
+            SessionWarning = $true
+        }
+    }
+
+    if (-not $InstalledVersion) {
+        return [pscustomobject]@{
+            Branch         = 'unknown'
+            FixedVersion   = $null
+            FixedText      = ''
+            CanDownload    = $false
+            ManualReason   = 'Installed TeamViewer version could not be parsed.'
+            Url            = ''
+            WingetId       = ''
+            SessionWarning = $true
+        }
+    }
+
+    $major = [int]$InstalledVersion.Major
+    if ($major -eq 15) {
+        $fixed = [version]'15.84.7'
+        if ($arch -eq 'arm64') {
+            $url = if ($edition -eq 'Host') {
+                'https://download.teamviewer.com/download/version_15x/TeamViewer_Host_Setup_ARM64.exe'
+            }
+            else {
+                'https://download.teamviewer.com/download/TeamViewer_Setup_ARM64.exe'
+            }
+        }
+        elseif ($edition -eq 'Host') {
+            $url = if ($arch -eq 'x64') {
+                'https://download.teamviewer.com/download/version_15x/TeamViewer_Host_Setup_x64.exe'
+            }
+            else {
+                'https://download.teamviewer.com/download/version_15x/TeamViewer_Host_Setup.exe'
+            }
+        }
+        else {
+            $url = if ($arch -eq 'x64') {
+                'https://download.teamviewer.com/download/TeamViewer_Setup_x64.exe'
+            }
+            else {
+                'https://download.teamviewer.com/download/TeamViewer_Setup.exe'
+            }
+        }
+        return [pscustomobject]@{
+            Branch         = '15'
+            FixedVersion   = $fixed
+            FixedText      = '15.84.7'
+            CanDownload    = $true
+            ManualReason   = ''
+            Url            = $url
+            WingetId       = if ($edition -eq 'Host') { 'TeamViewer.TeamViewer.Host' } else { 'TeamViewer.TeamViewer' }
+            SessionWarning = $true
+        }
+    }
+
+    if ($major -eq 14) {
+        $fixed = [version]'14.7.48883'
+        if ($edition -eq 'Full') {
+            return [pscustomobject]@{
+                Branch         = '14.7'
+                FixedVersion   = $fixed
+                FixedText      = '14.7.48883'
+                CanDownload    = $false
+                ManualReason   = 'TeamViewer Full Client on the 14.7 branch is in-product update only (TV-2026-1017). Use Help / Check for updates inside TeamViewer, or upgrade to a supported 15.x build with management approval.'
+                Url            = ''
+                WingetId       = ''
+                SessionWarning = $true
+            }
+        }
+        return [pscustomobject]@{
+            Branch         = '14.7'
+            FixedVersion   = $fixed
+            FixedText      = '14.7.48883'
+            CanDownload    = $true
+            ManualReason   = ''
+            Url            = 'https://download.teamviewer.com/download/version_14x/TeamViewer_Host_Setup.exe'
+            WingetId       = 'TeamViewer.TeamViewer.Host'
+            SessionWarning = $true
+        }
+    }
+
+    if ($major -eq 13) {
+        $fixed = [version]'13.2.36233'
+        if ($edition -eq 'Full') {
+            return [pscustomobject]@{
+                Branch         = '13.2'
+                FixedVersion   = $fixed
+                FixedText      = '13.2.36233'
+                CanDownload    = $false
+                ManualReason   = 'TeamViewer Full Client on the 13.2 branch is in-product update only (TV-2026-1017). Use Help / Check for updates inside TeamViewer, or upgrade to a supported 15.x build with management approval.'
+                Url            = ''
+                WingetId       = ''
+                SessionWarning = $true
+            }
+        }
+        return [pscustomobject]@{
+            Branch         = '13.2'
+            FixedVersion   = $fixed
+            FixedText      = '13.2.36233'
+            CanDownload    = $true
+            ManualReason   = ''
+            Url            = 'https://download.teamviewer.com/download/version_13x/TeamViewer_Host_Setup.exe'
+            WingetId       = 'TeamViewer.TeamViewer.Host'
+            SessionWarning = $true
+        }
+    }
+
+    return [pscustomobject]@{
+        Branch         = ("{0}.x" -f $major)
+        FixedVersion   = $null
+        FixedText      = ''
+        CanDownload    = $false
+        ManualReason   = ("Unsupported TeamViewer major {0}.x for automated patching of CVE-2026-125690. Upgrade manually to a supported branch." -f $major)
+        Url            = ''
+        WingetId       = ''
+        SessionWarning = $true
+    }
+}
+
+function Test-TeamViewerAuthenticode {
+    param([string]$Path)
+    try {
+        $sig = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
+        if ($sig.Status -ne 'Valid') {
+            return [pscustomobject]@{ Ok = $false; Detail = ("Authenticode status {0}" -f $sig.Status) }
+        }
+        $subject = ''
+        if ($sig.SignerCertificate) { $subject = [string]$sig.SignerCertificate.Subject }
+        if ($subject -notmatch '(?i)TeamViewer') {
+            return [pscustomobject]@{ Ok = $false; Detail = ("Signer is not TeamViewer: {0}" -f $subject) }
+        }
+        return [pscustomobject]@{ Ok = $true; Detail = $subject }
+    }
+    catch {
+        return [pscustomobject]@{ Ok = $false; Detail = $_.Exception.Message }
+    }
+}
+
+function Save-TeamViewerInstaller {
+    param([string]$Url, [string]$WorkDir, [string]$FileName)
+    if (-not (Test-Path -LiteralPath $WorkDir)) {
+        New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+    }
+    $dest = Join-Path $WorkDir $FileName
+    Write-VulnLog ("Downloading TeamViewer installer: {0}" -f $Url)
+    $wc = New-Object Net.WebClient
+    $wc.Headers.Add('User-Agent', "VulnSoftwareUpdate/$ScriptVersion")
+    $wc.DownloadFile($Url, $dest)
+    $item = Get-Item -LiteralPath $dest -ErrorAction SilentlyContinue
+    if (-not $item -or $item.Length -lt 1000000) {
+        throw "TeamViewer installer download looks empty: $dest"
+    }
+    $sig = Test-TeamViewerAuthenticode -Path $dest
+    if (-not $sig.Ok) {
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+        throw ("TeamViewer installer signature check failed: {0}" -f $sig.Detail)
+    }
+    Write-VulnLog ("Authenticode OK: {0}" -f $sig.Detail)
+    return $dest
+}
+
+function Install-TeamViewerSilent {
+    param([string]$Path)
+    Write-VulnLog ("Running silent TeamViewer installer: {0} /S" -f $Path)
+    Write-VulnLog 'NOTE: This update drops active TeamViewer sessions.' 'WARN'
+    $p = Start-Process -FilePath $Path -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+    $code = 0
+    if ($p -and $null -ne $p.ExitCode) { $code = [int]$p.ExitCode }
+    Write-VulnLog ("TeamViewer installer exit code: {0}" -f $code)
+    return $code
+}
+
+function Restart-TeamViewerService {
+    foreach ($name in @('TeamViewer', 'TeamViewer_Service')) {
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (-not $svc) { continue }
+        try {
+            Write-VulnLog ("Restarting service {0}" -f $svc.Name)
+            Restart-Service -Name $svc.Name -Force -ErrorAction Stop
+            return $true
+        }
+        catch {
+            Write-VulnLog ("Service restart failed for {0}: {1}" -f $svc.Name, $_.Exception.Message) 'WARN'
+            try {
+                Stop-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue
+                Start-Service -Name $svc.Name -ErrorAction SilentlyContinue
+                return $true
+            }
+            catch { }
+        }
+    }
+    return $false
+}
+
+function Update-TeamViewerViaWinget {
+    param(
+        [string]$WingetPath,
+        [string]$WingetId,
+        [version]$FixedVersion
+    )
+    if (-not $WingetPath -or [string]::IsNullOrWhiteSpace($WingetId)) {
+        return [pscustomobject]@{ Ok = $false; Detail = 'winget unavailable' }
+    }
+    Write-VulnLog ("Trying winget fallback for {0}" -f $WingetId)
+    $up = Update-WingetPackage -WingetPath $WingetPath -WingetId $WingetId
+    $after = Get-TeamViewerInstall
+    if (-not $after -or -not $after.Version) {
+        return [pscustomobject]@{ Ok = $false; Detail = ("winget exit {0}; could not re-read TeamViewer version" -f $up.ExitCode) }
+    }
+    if ($FixedVersion -and $after.Version -lt $FixedVersion) {
+        return [pscustomobject]@{ Ok = $false; Detail = ("winget left TeamViewer at {0}, below fixed {1}" -f $after.VersionText, $FixedVersion) }
+    }
+    return [pscustomobject]@{ Ok = $true; Detail = ("winget exit {0}; now {1}" -f $up.ExitCode, $after.VersionText); Install = $after }
+}
+
+function Invoke-TeamViewerCatalogItem {
+    param(
+        $CatalogItem,
+        [switch]$CheckOnly,
+        [switch]$Force,
+        [string]$WingetPath
+    )
+    $portable = @(Find-TeamViewerPortableOrQs)
+    foreach ($p in $portable) {
+        Write-VulnLog ("REVIEW only (not installed): {0} {1} at {2}" -f $p.Kind, $p.Version, $p.Path) 'WARN'
+    }
+
+    $install = Get-TeamViewerInstall
+    if (-not $install) {
+        $detail = 'TeamViewer Full/Host not detected in uninstall registry or Program Files.'
+        if ($portable.Count -gt 0) {
+            $detail += (" Found {0} QuickSupport/portable copy(ies) under Downloads/Desktop for manual review; not deleted." -f $portable.Count)
+        }
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'SKIPPED_NOT_INSTALLED' -Detail $detail
+        return
+    }
+
+    $legacyOs = Test-TeamViewerLegacyWindows
+    $target = Get-TeamViewerFixedTarget -InstalledVersion $install.Version -Edition $install.Edition `
+        -Arch $install.Arch -LegacyOs:$legacyOs
+
+    $notes = New-Object System.Collections.Generic.List[string]
+    [void]$notes.Add(("Detected {0} {1} ({2}, arch {3})." -f $install.DisplayName, $install.VersionText, $install.Edition, $install.Arch))
+    if ($install.Corporate) {
+        [void]$notes.Add('Corporate/MSI or custom config ID detected. Update uses in-place silent installer only (no uninstall/reassign) to keep assignment, config, and ID.')
+        if ($install.CustomConfigId) { [void]$notes.Add(("CustomConfigID present ({0})." -f $install.CustomConfigId)) }
+        if ($install.ClientId) { [void]$notes.Add(("Existing ClientID {0} will be preserved by in-place upgrade." -f $install.ClientId)) }
+    }
+    if ($portable.Count -gt 0) {
+        [void]$notes.Add(("Also found {0} QuickSupport/portable copy(ies) for REVIEW only; left untouched." -f $portable.Count))
+    }
+    [void]$notes.Add('CVE-2026-125690 / TV-2026-1017: compare against fixed branch version, not latest.')
+    [void]$notes.Add('NOTE: Applying an update drops active TeamViewer sessions.')
+
+    if ($target.ManualReason -and -not $target.CanDownload) {
+        $behind = $false
+        if ($target.FixedVersion -and $install.Version -and $install.Version -lt $target.FixedVersion) { $behind = $true }
+        elseif ($target.FixedVersion -and -not $install.Version) { $behind = $true }
+        $status = if ($behind -or -not $target.FixedVersion) { 'MANUAL' } else { 'UP_TO_DATE' }
+        if ($status -eq 'UP_TO_DATE' -and -not $Force) {
+            Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'UP_TO_DATE' `
+                -Detail (($notes + ("At or above fixed {0}." -f $target.FixedText)) -join ' ') `
+                -InstalledVersion $install.VersionText -TargetVersion $target.FixedText
+            return
+        }
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'MANUAL' `
+            -Detail (($notes + $target.ManualReason) -join ' ') `
+            -InstalledVersion $install.VersionText -TargetVersion $target.FixedText
+        return
+    }
+
+    if (-not $target.FixedVersion) {
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'MANUAL' `
+            -Detail (($notes + $target.ManualReason) -join ' ') `
+            -InstalledVersion $install.VersionText
+        return
+    }
+
+    $behind = (-not $install.Version) -or ($install.Version -lt $target.FixedVersion)
+    if (-not $behind -and -not $Force) {
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'UP_TO_DATE' `
+            -Detail (($notes + ("At or above fixed {0} (branch {1})." -f $target.FixedText, $target.Branch)) -join ' ') `
+            -InstalledVersion $install.VersionText -TargetVersion $target.FixedText
+        return
+    }
+
+    if ($CheckOnly) {
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'UPDATE_AVAILABLE' `
+            -Detail (($notes + ("Needs update to fixed {0} (branch {1})." -f $target.FixedText, $target.Branch)) -join ' ') `
+            -InstalledVersion $install.VersionText -TargetVersion $target.FixedText
+        return
+    }
+
+    $workDir = Join-Path $env:ProgramData 'VulnSoftwareUpdate\TeamViewer'
+    $updatedOk = $false
+    $detailExtra = ''
+    try {
+        $fileName = [IO.Path]::GetFileName(([Uri]$target.Url).AbsolutePath)
+        if ([string]::IsNullOrWhiteSpace($fileName)) { $fileName = 'TeamViewer_Setup.exe' }
+        $installer = Save-TeamViewerInstaller -Url $target.Url -WorkDir $workDir -FileName $fileName
+        $code = Install-TeamViewerSilent -Path $installer
+        Restart-TeamViewerService | Out-Null
+        Start-Sleep -Seconds 3
+        $after = Get-TeamViewerInstall
+        if ($after -and $after.Version -and $after.Version -ge $target.FixedVersion) {
+            $updatedOk = $true
+            $detailExtra = ("Vendor installer exit {0}; now {1}." -f $code, $after.VersionText)
+            $install = $after
+        }
+        else {
+            $detailExtra = ("Vendor installer exit {0}; version still {1}." -f $code, $(if ($after) { $after.VersionText } else { 'unknown' }))
+        }
+    }
+    catch {
+        $detailExtra = ("Vendor download/install failed: {0}" -f $_.Exception.Message)
+        Write-VulnLog $detailExtra 'WARN'
+    }
+
+    if (-not $updatedOk) {
+        $wg = Update-TeamViewerViaWinget -WingetPath $WingetPath -WingetId $target.WingetId -FixedVersion $target.FixedVersion
+        if ($wg.Ok) {
+            $updatedOk = $true
+            $detailExtra = ($detailExtra + ' ' + $wg.Detail).Trim()
+            if ($wg.Install) { $install = $wg.Install }
+            Restart-TeamViewerService | Out-Null
+        }
+        else {
+            $detailExtra = ($detailExtra + ' ' + $wg.Detail).Trim()
+        }
+    }
+
+    if ($updatedOk) {
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'UPDATED' `
+            -Detail (($notes + $detailExtra + ("Fixed target {0}." -f $target.FixedText)) -join ' ') `
+            -InstalledVersion $install.VersionText -TargetVersion $target.FixedText
+    }
+    else {
+        Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'UPDATE_AVAILABLE' `
+            -Detail (($notes + $detailExtra + ' Update still needed or failed.') -join ' ') `
+            -InstalledVersion $install.VersionText -TargetVersion $target.FixedText
+    }
+}
+
 function Add-Result {
     param(
         [string]$Id,
@@ -1210,10 +1906,18 @@ function Add-Result {
     Write-VulnVerdict -ProductName $Name -Status $Status -Detail $Detail
 }
 
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 # --- main ---
+$script:VulnSummaryLines = New-Object System.Collections.Generic.List[string]
+$vulnLogFolder = Join-Path $env:ProgramData 'VulnSoftwareUpdate\Logs'
+Initialize-VulnLog -LogFolder $vulnLogFolder | Out-Null
+$finalCode = 1
+try {
 Write-VulnLog ("VulnSoftwareUpdate {0}" -f $ScriptVersion)
 Write-VulnLog ("User: {0} | CheckOnly={1} Force={2} IncludeBrowsers={3}" -f `
         [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $IncludeBrowsers)
+if ($script:VulnLogFile) { Write-VulnLog ("Full log: {0}" -f $script:VulnLogFile) }
 
 $catalog = @(Get-VulnCatalog)
 
@@ -1225,7 +1929,8 @@ if ($List) {
         Write-Host ("  {0,-22} {1,-40} {2}{3}" -f $c.Id, $c.Name, $c.Method, $opt)
         if ($c.Notes) { Write-Host ("    notes: {0}" -f $c.Notes) }
     }
-    Complete-Vuln -Code 0
+    $finalCode = 0
+    Write-Host (Format-VulnResultLine -ExitCode 0 -TeamViewer 'n/a')
     return
 }
 
@@ -1246,7 +1951,8 @@ if ($Product -and $Product.Count -gt 0) {
     }
     if ($selected.Count -eq 0) {
         Write-VulnLog 'No matching catalog products.' 'ERROR'
-        Complete-Vuln -Code 1
+        $finalCode = 1
+        Write-Host (Format-VulnResultLine -ExitCode 1 -Errors 1 -TeamViewer 'n/a')
         return
     }
 }
@@ -1478,6 +2184,15 @@ foreach ($item in $selected) {
             }
         }
 
+        'TeamViewer' {
+            try {
+                Invoke-TeamViewerCatalogItem -CatalogItem $item -CheckOnly:$CheckOnly -Force:$Force -WingetPath $winget
+            }
+            catch {
+                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $_.Exception.Message
+            }
+        }
+
         'Manual' {
             $hits = Find-InstalledMatches -CatalogItem $item -InstalledApps $installedApps
             if ($hits.Count -eq 0) {
@@ -1500,19 +2215,34 @@ foreach ($item in $selected) {
 Write-Host ''
 Write-VulnLog '===== SUMMARY ====='
 foreach ($r in $script:Results) {
-    Write-VulnLog ("{0,-22} {1,-22} {2}" -f $r.Id, $r.Status, $r.Detail)
+    $line = ("{0,-22} {1,-22} {2}" -f $r.Id, $r.Status, $r.Detail)
+    Write-VulnLog $line
+    [void]$script:VulnSummaryLines.Add(("{0} {1}" -f $r.Id, $r.Status))
 }
 
 $needs = @($script:Results | Where-Object { $_.Status -in @('UPDATE_AVAILABLE', 'MANUAL', 'ERROR', 'UNKNOWN') })
 $hard = @($script:Results | Where-Object { $_.Status -eq 'ERROR' })
+$updated = @($script:Results | Where-Object { $_.Status -eq 'UPDATED' }).Count
+$manual = @($script:Results | Where-Object { $_.Status -eq 'MANUAL' }).Count
+$needUpdate = @($script:Results | Where-Object { $_.Status -eq 'UPDATE_AVAILABLE' }).Count
+$tvStatus = 'none'
+$tvRow = @($script:Results | Where-Object { $_.Id -eq 'TeamViewer' } | Select-Object -First 1)
+if ($tvRow) { $tvStatus = [string]$tvRow.Status }
 
-if ($hard.Count -gt 0) {
-    Complete-Vuln -Code 1
-    return
+if ($hard.Count -gt 0) { $finalCode = 1 }
+elseif ($needs.Count -gt 0) { $finalCode = 2 }
+else { $finalCode = 0 }
+
+$resultLine = Format-VulnResultLine -ExitCode $finalCode -Updated $updated -Needs $needUpdate `
+    -Manual $manual -Errors $hard.Count -TeamViewer $tvStatus
+$summary = Format-VulnRunSummary -Lines @($script:VulnSummaryLines) -ResultLine $resultLine
+Write-Host ''
+Write-Host $summary
+Write-Host ''
+Write-VulnLog $resultLine
 }
-if ($needs.Count -gt 0) {
-    Complete-Vuln -Code 2
-    return
+finally {
+    Close-VulnLog
 }
-Complete-Vuln -Code 0
+Complete-Vuln -Code $finalCode
 return
