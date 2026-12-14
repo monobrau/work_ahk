@@ -449,13 +449,18 @@ def test_scan_snippet_is_a_screenconnect_commands_bootstrap():
     tool = parse_catalog(FIXTURE)[0]
     text = build_snippet(tool, scan=True)
     assert text.startswith("#!ps\n#timeout=900000\n#maxlength=200000\n")
-    assert "PSVersionTable.PSVersion.Major -lt 5" in text
     assert "-bor 3072" in text
-    assert "User-Agent','VulnSoftwareUpdate-bootstrap/1.4.9'" in text
+    # VulnSoftwareUpdate uses DownloadFile + 64-bit -File (same as NemesIIS).
+    assert "DownloadFile(" in text
+    assert "DownloadString" not in text
+    assert "Join-Path $env:ProgramData 'VulnSoftwareUpdate'" in text
+    assert "SysNative\\WindowsPowerShell\\v1.0\\powershell.exe" in text
     assert "https://raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "-IncludeBrowsers" not in text
-    assert "-Force" not in text
+    # New-Item ... -Force is staging only; the script must not get a -Force switch.
+    assert "-File $f -CheckOnly -Exit" in text
+    assert "-File $f -Force" not in text
     # Default format is ScreenConnect; explicit alias must stay byte-identical.
     assert build_snippet(tool, scan=True, output_format="screenconnect") == text
 
@@ -640,8 +645,14 @@ def test_real_catalog_can_limit_the_updater_to_7zip():
     tool = next(item for item in tools if item.name.startswith("Vulnerable software"))
     assert "ProductMulti" in tool.flags
     assert "7-Zip=SevenZip" in tool.product_list
+    assert "TeamViewer=TeamViewer" in tool.product_list
+    assert tool.ua_ver == "1.4.13"
+    assert "TeamViewer Full / Host" in tool.affects
     one = build_snippet(tool, scan=True, fields={"product": "SevenZip"})
     assert one.rstrip().endswith("-CheckOnly -Product SevenZip -Exit")
+    tv = build_snippet(tool, scan=True, fields={"product": "TeamViewer"})
+    assert tv.rstrip().endswith("-CheckOnly -Product TeamViewer -Exit")
+    assert "DownloadFile(" in tv
     whole = build_snippet(tool, scan=True)
     assert "-Product " not in whole
 
@@ -737,6 +748,8 @@ def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
     tool = next(item for item in tools if item.name.startswith("Vulnerable software"))
     text = build_snippet(tool, scan=True)
     assert "raw.githubusercontent.com/monobrau/work_ahk/main/VulnSoftwareUpdate/Update-VulnSoftware.ps1" in text
+    assert "DownloadFile(" in text
+    assert "DownloadString" not in text
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "Help" not in [item.name for item in tools]
 
@@ -1365,10 +1378,12 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     opt_keys = {key for key, _label in option_specs(repair)}
     assert "InterimMitigate" in opt_keys
     assert "ConvertExplicitKeys" in opt_keys
-    # Non-NemesIIS Contents tools still use the UTF-8 / User-Agent bootstrap.
+    # VulnSoftwareUpdate uses the same DownloadFile + 64-bit -File bootstrap as NemesIIS.
     other = build_snippet(tools["Vulnerable software updater (catalog)"], scan=True).splitlines()[3]
-    assert "$wc.Encoding=[Text.Encoding]::UTF8" in other or "$wc.Encoding = [Text.Encoding]::UTF8" in other
-    assert "User-Agent" in other
+    assert "DownloadFile(" in other
+    assert "DownloadString" not in other
+    assert "Join-Path $env:ProgramData 'VulnSoftwareUpdate'" in other
+    assert "SysNative\\WindowsPowerShell\\v1.0\\powershell.exe" in other
 
 
 def test_nemesiis_repair_passes_github_ref_when_default_ref_is_not_main(monkeypatch):
