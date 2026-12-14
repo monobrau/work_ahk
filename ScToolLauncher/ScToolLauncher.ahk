@@ -126,7 +126,7 @@ How to use
 Tips
 - The Find box filters by name, client, folder, or category. Ctrl+F jumps there. Escape clears it.
 - Untested means the tool has not been validated yet.
-- On startup, if GitHub main is newer, you can pull it and restart. Tray: Update launcher.
+- To update the launcher and catalog, use Keeper Fill tray > Check for updates now, then Update now when offered. Git checkouts can also use tray Update launcher to pull and restart.
 - After you edit this script, use Reload. {1} does not reload the catalog.
 - Tokens and keys are only in the snippet you copy — they are not saved here.
 )", HotkeyLabel)
@@ -1326,7 +1326,11 @@ try WinSetTitle(TrayLabel, "ahk_class AutoHotkey ahk_pid " ProcessExist())
 A_IconTip := TrayLabel
 ApplyLauncherIcon(WinExist("ahk_class AutoHotkey ahk_pid " ProcessExist()))
 A_TrayMenu.Insert("1&", "Open " AppName, (*) => ShowGui())
-A_TrayMenu.Insert("2&", "Update launcher", (*) => CheckLauncherUpdate(true))
+; Installed copies (Keeper Fill / WorkShortcuts) are not git checkouts; keep a clear path.
+if (LauncherRepoRoot() != "")
+    A_TrayMenu.Insert("2&", "Update launcher", (*) => CheckLauncherUpdate(true))
+else
+    A_TrayMenu.Insert("2&", "Update via Keeper Fill…", (*) => CheckLauncherUpdate(true))
 A_TrayMenu.Default := "Open " AppName
 A_TrayMenu.ClickCount := 1
 
@@ -1423,11 +1427,12 @@ ReadVulnCatalogUpdated(scriptPath := "") {
     return ""
 }
 
-VulnCatalogUpdatedReminder(trayLabel := "Update launcher") {
+; trayLabel is the Keeper Fill tray item that checks/installs updates (exact menu text).
+VulnCatalogUpdatedReminder(trayLabel := "Check for updates now") {
     date := ReadVulnCatalogUpdated()
     if (date = "")
         return ""
-    return "Catalog last updated: " date ". Patching a specific vuln? Update the launcher first (tray > " trayLabel ") so you have the latest fixes."
+    return "Catalog last updated: " date ". Patching a specific vuln? Update through Keeper Fill first (Keeper Fill tray > " trayLabel ", then Update now when offered) so you have the latest fixes."
 }
 
 GitRun(repo, gitArgs, timeoutSec := 25) {
@@ -1483,7 +1488,7 @@ CheckLauncherUpdate(interactive := false) {
         repo := LauncherRepoRoot()
         if (repo = "") {
             if interactive
-                MsgBox("This launcher is not in a git checkout, so it cannot pull updates.", AppName, "Icon!")
+                MsgBox("This launcher is not a git checkout. Installed copies update through Keeper Fill (tray > Check for updates now, then Update now when offered).", AppName, "Iconi")
             return
         }
         branch := GitText(repo, "rev-parse --abbrev-ref HEAD")
@@ -2844,7 +2849,7 @@ RefreshOptionEnable(*) {
     if (csOsShell)
         note := csOs " copies the ConnectSecure portal shell command. Paste the Windows install script above; company, environment, and token are read from it and are not saved. Run as root."
     if InStr(ToolGet(t, "Path", ""), "VulnSoftwareUpdate") {
-        reminder := VulnCatalogUpdatedReminder("Update launcher")
+        reminder := VulnCatalogUpdatedReminder()
         if (reminder != "")
             note := (note != "") ? (note "`n`n" reminder) : reminder
     }
