@@ -946,7 +946,9 @@ def test_launcher_controls_use_the_dark_scheme():
         assert button.cget("bg") == scheme.button
         assert radio.cget("bg") == scheme.bg
         assert radio.cget("fg") == scheme.fg
-        assert radio.cget("selectcolor") == scheme.field
+        # Radiobutton selectcolor uses scheme.select so the indicator is not faint
+        # white-on-#fafafa (or dark-field-on-dark-bg) under XWayland.
+        assert radio.cget("selectcolor") == scheme.select
         assert int(radio.cget("highlightthickness")) == 0
         assert listbox.cget("bg") == scheme.field
         assert listbox.cget("fg") == scheme.fg
@@ -991,7 +993,7 @@ def test_choice_fields_use_inline_radios_or_listbox_not_combobox():
     radio = _classic_colors("Radiobutton", scheme, top=False)
     assert radio["bg"] == scheme.bg
     assert radio["fg"] == scheme.fg
-    assert radio["selectcolor"] == scheme.field
+    assert radio["selectcolor"] == scheme.select
     assert radio["activebackground"] == scheme.bg
     assert radio["activeforeground"] == scheme.fg
     assert radio["highlightthickness"] == 0
@@ -1397,6 +1399,7 @@ def _launcher_shell(win):
         pack_scroll_chrome,
         sync_option_host_packing,
         sync_right_text_wrap,
+        tool_note_for_mode,
     )
 
     heading = tk.Label(win, text=output_format_heading("screenconnect"), anchor="w")
@@ -1433,7 +1436,10 @@ def _launcher_shell(win):
             child.destroy()
         for child in column.buttons.pack_slaves():
             child.pack_forget()
+        # Match pick_tool: tool selections keep status out of the footer (title hint).
         if tool is None:
+            if not column.status.winfo_ismapped():
+                column.status.pack(fill="x", pady=(4, 0))
             column.summary.config(text="Expand a category and select a tool.")
             tk.Button(column.buttons, text="Reload").pack(side="left", padx=(0, 8))
             tk.Button(column.buttons, text="Cancel").pack(side="left")
@@ -1441,6 +1447,10 @@ def _launcher_shell(win):
             sync_right_text_wrap(column)
             column.refresh_scroll()
             return
+        try:
+            column.status.pack_forget()
+        except tk.TclError:
+            pass
         column.summary.config(text=tool.summary)
         scan_label, apply_label = mode_labels(tool)
         if scan_label:
@@ -1462,7 +1472,12 @@ def _launcher_shell(win):
         tk.Button(column.buttons, text="Copy to clipboard").pack(side="left", padx=(0, 8))
         tk.Button(column.buttons, text="Reload").pack(side="left", padx=(0, 8))
         tk.Button(column.buttons, text="Cancel").pack(side="left")
-        pack_scroll_chrome(column, scan_label=scan_label, apply_label=apply_label)
+        pack_scroll_chrome(
+            column,
+            scan_label=scan_label,
+            apply_label=apply_label,
+            note_text=tool_note_for_mode(tool, scan=True),
+        )
         sync_right_text_wrap(column)
         column.refresh_scroll()
 
@@ -2334,6 +2349,181 @@ def test_help_leaf_is_optional_in_parse_catalog():
     with_help = parse_catalog(FIXTURE, include_help=True)
     assert with_help[0].name == "Help"
     assert "Help" in with_help[0].flags
+
+
+def test_tool_note_for_mode_tracks_scan_and_apply():
+    """Mode clicks must refresh the blue note (Windows RefreshOptionEnable)."""
+    from workshortcuts.sclauncher import parse_catalog, sc_tool_launcher_script, tool_note_for_mode
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    tool = next(item for item in tools if item.name == "EOL dependency use")
+    assert tool.note.strip()
+    scan_note = tool_note_for_mode(tool, scan=True)
+    apply_note = tool_note_for_mode(tool, scan=False)
+    assert scan_note.startswith("[Scan]")
+    assert apply_note.startswith("[Apply]")
+    assert scan_note != apply_note
+    assert tool.note.strip() in scan_note
+    assert tool.note.strip() in apply_note
+
+
+def test_mode_radios_default_scan_and_update_note_on_change():
+    """Mode radios look enabled, default to Scan (AHK Checked), and refresh the note."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        apply_color_scheme,
+        build_right_column,
+        color_scheme,
+        fit_button_label,
+        mode_labels,
+        option_specs,
+        pack_scroll_chrome,
+        parse_catalog,
+        sc_tool_launcher_script,
+        sync_right_text_wrap,
+        tool_note_for_mode,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tool = next(
+        item
+        for item in parse_catalog(path.read_text(encoding="utf-8"))
+        if item.name == "EOL dependency use"
+    )
+    scan_label, apply_label = mode_labels(tool)
+    assert scan_label and apply_label
+
+    root = tk.Tk()
+    root.geometry("900x700+40+40")
+    try:
+        right = tk.Frame(root)
+        right.pack(fill="both", expand=True)
+        column = build_right_column(right)
+        scheme = color_scheme(dark=False)
+        mode_var = tk.StringVar(value="scan")
+        column.mode_scan.configure(
+            variable=mode_var, value="scan", text=fit_button_label(scan_label), state="normal"
+        )
+        column.mode_apply.configure(
+            variable=mode_var, value="apply", text=fit_button_label(apply_label), state="normal"
+        )
+
+        def paint_mode() -> None:
+            scan = mode_var.get() != "apply"
+            pack_scroll_chrome(
+                column,
+                scan_label=scan_label,
+                apply_label=apply_label,
+                note_text=tool_note_for_mode(tool, scan=scan),
+            )
+            sync_right_text_wrap(column)
+            column.refresh_scroll()
+            apply_color_scheme(root, scheme)
+
+        column.mode_scan.configure(command=paint_mode)
+        column.mode_apply.configure(command=paint_mode)
+        for _key, label in option_specs(tool):
+            tk.Checkbutton(
+                column.checks, text=fit_button_label(label), anchor="w", justify="left"
+            ).pack(anchor="w", fill="x")
+        paint_mode()
+        root.update()
+        root.update_idletasks()
+
+        assert mode_var.get() == "scan"
+        assert str(column.mode_scan.cget("state")) == "normal"
+        assert str(column.mode_apply.cget("state")) == "normal"
+        # Enabled look: selectcolor must contrast with the window bg (not white-on-#fafafa).
+        selectcolor = str(column.mode_scan.cget("selectcolor")).lower()
+        assert selectcolor not in ("", "#ffffff", "white", "systemwindow")
+        assert column.note.cget("text").startswith("[Scan]")
+        assert column.note.master is column.fields_box.master
+        assert column.note.winfo_ismapped()
+
+        mode_var.set("apply")
+        paint_mode()
+        root.update_idletasks()
+        assert column.note.cget("text").startswith("[Apply]")
+        mode_var.set("scan")
+        paint_mode()
+        root.update_idletasks()
+        assert column.note.cget("text").startswith("[Scan]")
+    finally:
+        root.destroy()
+
+
+def test_small_window_keeps_options_usable_with_note_in_scroll():
+    """Long blue notes must not squeeze Mode/Options into a tiny footer scroll box."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        _MIN_OPTIONS_HOST_PX,
+        canvas_meets_action_buttons,
+        parse_catalog,
+        sc_tool_launcher_script,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    long_note = max(tools, key=lambda item: len(item.note or ""))
+    assert (long_note.note or "").strip(), "need a tool with AlwaysNote for this layout check"
+
+    root = tk.Tk()
+    root.withdraw()
+    win = tk.Toplevel(root)
+    win.title("SC Tool Launcher")
+    try:
+        body, left, right, frame, tree, column, paint, sync_tree_rows = _launcher_shell(win)
+        paint(long_note)
+        win.geometry("720x480+40+40")
+        win.deiconify()
+        win.update()
+        win.update_idletasks()
+        sync_tree_rows()
+        column.refresh_scroll()
+        win.update_idletasks()
+
+        assert column.host.winfo_height() >= _MIN_OPTIONS_HOST_PX - 4, (
+            f"options host starved: host={column.host.winfo_height()}px"
+        )
+        assert column.options_label.winfo_ismapped()
+        assert column.options_label.winfo_height() >= 8
+        # Note scrolls with Mode/Options — not pinned in the footer above the buttons.
+        assert column.note.master is column.fields_box.master
+        assert column.paste_frame.winfo_ismapped()
+        # Idle hint lives in the window title for tools; status is Help/empty only.
+        assert not column.status.winfo_ismapped()
+        assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
+        assert column.buttons.winfo_ismapped()
+        # Mode + Options remain readable (not clipped to a few pixels).
+        assert column.mode_label.winfo_ismapped()
+        assert column.mode_label.winfo_height() >= 8
+    finally:
+        win.destroy()
+        root.destroy()
 
 
 def test_populate_tool_tree_puts_help_first():

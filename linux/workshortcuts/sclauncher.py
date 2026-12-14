@@ -687,6 +687,10 @@ _TREE_COL_MIN = 180
 _SEARCH_ENTRY_CHARS = 32
 _FIND_PLACEHOLDER = "Find a tool or folder"
 _STATUS_IDLE = "Ctrl+Alt+Shift+S toggles this window. Expand a category, select a tool, then Copy."
+# Short title carries the hotkey hint so the pinned footer stays compact on small windows.
+_LAUNCHER_TITLE = "SC Tool Launcher — Ctrl+Alt+Shift+S"
+# Options host keeps at least ~3 text rows before the pinned footer claims space.
+_MIN_OPTIONS_HOST_PX = 72
 
 
 def omarchy_note_path() -> Path:
@@ -1098,14 +1102,18 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
     if kind == "Text":
         return {"bg": scheme.field, "fg": scheme.fg, "insertbackground": scheme.fg}
     if kind in ("Checkbutton", "Radiobutton"):
+        # Radiobutton selectcolor must contrast with the window bg — a white
+        # indicator on #fafafa looks greyed-out / unselected under XWayland.
+        indicator = scheme.select if kind == "Radiobutton" else scheme.field
         return {
             "bg": scheme.bg,
             "fg": scheme.fg,
-            "selectcolor": scheme.field,
+            "selectcolor": indicator,
             "activebackground": scheme.bg,
             "activeforeground": scheme.fg,
             "highlightbackground": scheme.bg,
             "highlightthickness": 0,
+            "disabledforeground": scheme.fg,
         }
     if kind == "Scrollbar":
         return {"bg": scheme.button, "troughcolor": scheme.trough, "activebackground": scheme.select}
@@ -1171,7 +1179,8 @@ def needed_right_column_height(column: RightColumn) -> int:
             break
         top += int(child.winfo_reqheight()) + _pack_pady_total(child)
     footer = 0
-    for widget in (column.paste_frame, column.note, column.status):
+    # Note lives in the scroll canvas (content_h); only paste + status stay pinned.
+    for widget in (column.paste_frame, column.status):
         try:
             if widget.winfo_ismapped():
                 footer += int(widget.winfo_reqheight()) + _pack_pady_total(widget)
@@ -1188,9 +1197,9 @@ def needed_right_column_height(column: RightColumn) -> int:
 
 def canvas_meets_action_buttons(column: RightColumn, *, slack: int = 2) -> bool:
     """True when the options canvas reaches the footer/buttons (no dead gap above them)."""
-    # Footer (paste/note/status) sits between canvas and buttons; measure to the next mapped peer.
+    # Footer (paste/status) sits between canvas and buttons; measure to the next mapped peer.
     next_y = int(column.buttons.winfo_rooty())
-    for widget in (column.paste_frame, column.note, column.status):
+    for widget in (column.paste_frame, column.status):
         try:
             if widget.winfo_ismapped():
                 next_y = min(next_y, int(widget.winfo_rooty()))
@@ -1237,11 +1246,12 @@ def sync_option_host_packing(column: RightColumn) -> None:
     otherwise leave a large blank gap above the checkbox/controls.
     """
     inner = column.fields_box.master
-    # Snapshot chrome that should stay ahead of fields/checks.
+    # Snapshot chrome that should stay ahead of fields/checks (note trails them).
+    trailing_note = column.note if column.note in inner.pack_slaves() else None
     leading = [
         child
         for child in inner.pack_slaves()
-        if child not in (column.fields_box, column.checks)
+        if child not in (column.fields_box, column.checks, column.note)
     ]
     for child in list(inner.pack_slaves()):
         child.pack_forget()
@@ -1259,6 +1269,32 @@ def sync_option_host_packing(column: RightColumn) -> None:
         column.fields_box.pack(fill="x", anchor="nw")
     if column.checks.winfo_children():
         column.checks.pack(fill="x", anchor="nw")
+    if trailing_note is not None:
+        trailing_note.pack(fill="x", anchor="nw", pady=(8, 0))
+
+
+def tool_note_for_mode(tool: ScTool, *, scan: bool) -> str:
+    """Blue Note text for the active Mode (Windows RefreshOptionEnable reassigns Note)."""
+    note = (tool.note or "").strip()
+    if not note:
+        return ""
+    scan_label, apply_label = mode_labels(tool)
+    if scan_label and apply_label:
+        # Lead with the active mode so Mode clicks visibly refresh the note.
+        tag = "Scan" if scan else "Apply"
+        if note.startswith(f"[{tag}]"):
+            return note
+        return f"[{tag}] {note}"
+    return note
+
+
+def option_visible_for_mode(tool: ScTool, key: str, *, scan: bool) -> bool:
+    """Match Windows RefreshOptionEnable: some options only appear in Apply mode."""
+    if key == "AutoReboot" and scan and "RunOnly" not in tool.flags:
+        return False
+    if key == "ResetPlatform" and scan and "WindowsDefender" in tool.path:
+        return False
+    return True
 
 
 def pack_scroll_chrome(
@@ -1266,8 +1302,9 @@ def pack_scroll_chrome(
     *,
     scan_label: str | None,
     apply_label: str | None,
+    note_text: str = "",
 ) -> None:
-    """Pack Mode/Options/fields/checks inside the canvas in Windows order."""
+    """Pack Mode/Options/fields/checks/note inside the canvas in Windows order."""
     inner = column.fields_box.master
     for child in list(inner.pack_slaves()):
         child.pack_forget()
@@ -1282,6 +1319,12 @@ def pack_scroll_chrome(
         column.fields_box.pack(fill="x", anchor="nw")
     if column.checks.winfo_children():
         column.checks.pack(fill="x", anchor="nw")
+    # Long blue notes live in the scroll canvas so they cannot starve Mode/Options.
+    if note_text.strip():
+        column.note.config(text=note_text.strip())
+        column.note.pack(fill="x", anchor="nw", pady=(8, 0))
+    else:
+        column.note.config(text="")
 
 
 def sync_right_text_wrap(column: RightColumn, width: int | None = None) -> None:
@@ -1414,14 +1457,8 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     paste_frame.pack(anchor="w", fill="x", pady=(4, 0))
     paste_label = tk.Label(paste_frame, text="Paste format", anchor="w")
     paste_label.pack(anchor="w")
-    note = tk.Label(
-        footer,
-        text="",
-        fg="#1a5fb4",
-        wraplength=_RIGHT_COL_MIN - 12,
-        justify="left",
-        anchor="nw",
-    )
+    # Short status only in the pinned footer — long blue notes live in the scroll
+    # canvas so they cannot starve Mode/Options on small Omarchy windows.
     status = tk.Label(
         footer,
         text=_STATUS_IDLE,
@@ -1448,7 +1485,9 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     # windows cannot pack-unmap the options host (Tk drops later pack slaves).
     host = tk.Frame(options)
     host.pack(fill="both", expand=True)
-    host.grid_rowconfigure(0, weight=1)
+    # Prefer at least ~3 option rows before the footer eats the scroll host.
+    host.configure(height=_MIN_OPTIONS_HOST_PX)
+    host.grid_rowconfigure(0, weight=1, minsize=_MIN_OPTIONS_HOST_PX)
     host.grid_columnconfigure(0, weight=1)
     canvas = tk.Canvas(host, highlightthickness=0, borderwidth=0)
     scroll = tk.Scrollbar(host, orient="vertical", command=canvas.yview)
@@ -1459,7 +1498,12 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
     mode_label = tk.Label(inner, text="Mode", anchor="w")
     mode_scan = tk.Radiobutton(
-        inner, text="Scan only (no changes)", value="scan", anchor="w", justify="left"
+        inner,
+        text="Scan only (no changes)",
+        value="scan",
+        anchor="w",
+        justify="left",
+        takefocus=1,
     )
     mode_apply = tk.Radiobutton(
         inner,
@@ -1467,10 +1511,19 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         value="apply",
         anchor="w",
         justify="left",
+        takefocus=1,
     )
     options_label = tk.Label(inner, text="Options", anchor="w")
     fields_box = tk.Frame(inner)
     checks = tk.Frame(inner)
+    note = tk.Label(
+        inner,
+        text="",
+        fg="#1a5fb4",
+        wraplength=_RIGHT_COL_MIN - 12,
+        justify="left",
+        anchor="nw",
+    )
     # Default tool chrome order inside the canvas (Help hides these).
     mode_label.pack(anchor="w", pady=(4, 0))
     mode_scan.pack(anchor="w", fill="x")
@@ -1777,7 +1830,7 @@ def pick_tool(
             tools[:] = parse_catalog(catalog.read_text(encoding="utf-8"), include_help=True)
         except (OSError, UnicodeError):
             pass
-    win = _new_dialog(root, "SC Tool Launcher")
+    win = _new_dialog(root, _LAUNCHER_TITLE)
     hide_when_minimized(win)
     win.withdraw()
     _open_launcher = win
@@ -1851,9 +1904,10 @@ def pick_tool(
     field_vars: dict[str, tk.StringVar] = {}
     field_checks: dict[str, tk.BooleanVar] = {}
     field_texts: dict[str, tk.Text] = {}
-
-    column.mode_scan.configure(variable=mode_var, value="scan")
-    column.mode_apply.configure(variable=mode_var, value="apply")
+    # Windows ModeScan is Group Checked (AHK Default / first mode).
+    mode_var.set("scan")
+    column.mode_scan.configure(variable=mode_var, value="scan", state="normal")
+    column.mode_apply.configure(variable=mode_var, value="apply", state="normal")
 
     def sync_format_chrome(*_args: object) -> None:
         fmt = normalize_output_format(format_var.get())
@@ -1948,6 +2002,66 @@ def pick_tool(
     column.docs_btn.configure(command=open_docs)
     column.affects_btn.configure(command=show_affects)
 
+    def fill_option_checks(tool: ScTool, *, scan: bool) -> None:
+        for child in checks.winfo_children():
+            child.destroy()
+        opt_vars.clear()
+        for key, label in option_specs(tool):
+            if not option_visible_for_mode(tool, key, scan=scan):
+                continue
+            var = tk.BooleanVar(value=key == "SkipIfRunning")
+            opt_vars[key] = var
+
+            def toggle(changed: str = key) -> None:
+                if "HuntressInstall" not in tool.flags:
+                    return
+                if changed == "Force" and opt_vars.get("Force") and opt_vars["Force"].get():
+                    if "AutoReboot" in opt_vars:
+                        opt_vars["AutoReboot"].set(False)
+                elif (
+                    changed == "AutoReboot"
+                    and opt_vars.get("AutoReboot")
+                    and opt_vars["AutoReboot"].get()
+                    and "Force" in opt_vars
+                ):
+                    opt_vars["Force"].set(False)
+
+            tk.Checkbutton(
+                checks,
+                text=fit_button_label(label),
+                width=_BUTTON_CHARS,
+                anchor="w",
+                justify="left",
+                variable=var,
+                command=toggle,
+            ).pack(anchor="w", fill="x")
+
+    def refresh_mode_chrome(_event: object = None) -> None:
+        """Windows RefreshOptionEnable: Mode click refreshes Note + option visibility."""
+        tool = selected()
+        if tool is None or "Help" in tool.flags:
+            return
+        scan_label, apply_label = mode_labels(tool)
+        if scan_label is None:
+            mode_var.set("apply")
+            scan = False
+        elif apply_label is None:
+            mode_var.set("scan")
+            scan = True
+        else:
+            scan = mode_var.get() != "apply"
+        note_text = tool_note_for_mode(tool, scan=scan)
+        fill_option_checks(tool, scan=scan)
+        pack_scroll_chrome(
+            column, scan_label=scan_label, apply_label=apply_label, note_text=note_text
+        )
+        sync_right_text_wrap(column)
+        column.refresh_scroll()
+        apply_color_scheme(win, scheme)
+
+    column.mode_scan.configure(command=refresh_mode_chrome)
+    column.mode_apply.configure(command=refresh_mode_chrome)
+
     def show_selection(_event: object = None, tool: ScTool | None = None) -> None:
         for child in checks.winfo_children():
             child.destroy()
@@ -2010,16 +2124,22 @@ def pick_tool(
             summary.config(text=tool.summary)
 
         scan_label = apply_label = None
+        note_text = ""
+        scan = True
         if tool is not None:
             scan_label, apply_label = mode_labels(tool)
             if scan_label:
                 column.mode_scan.config(text=fit_button_label(scan_label))
             if apply_label:
                 column.mode_apply.config(text=fit_button_label(apply_label))
+            # Match Windows ModeScan Checked default whenever Scan is available.
             if scan_label is None:
                 mode_var.set("apply")
-            elif apply_label is None:
+                scan = False
+            else:
                 mode_var.set("scan")
+                scan = True
+            note_text = tool_note_for_mode(tool, scan=scan)
 
         docs = tool_docs_url(tool) if tool is not None else ""
         show_affects = bool(tool and tool.affects.strip())
@@ -2030,7 +2150,7 @@ def pick_tool(
             column.affects_btn.pack(anchor="w", fill="x", pady=2)
         column.host.pack(fill="both", expand=True)
 
-        # Footer: paste format → note → status (Windows gFlowKeys tail).
+        # Footer: paste format + short status (blue note scrolls with Mode/Options).
         column.paste_frame.pack(anchor="w", fill="x", pady=(4, 0))
         if tool is not None and "BackstageOnly" in tool.flags:
             format_var.set("powershell")
@@ -2063,15 +2183,15 @@ def pick_tool(
                 if isinstance(child, tk.Radiobutton) and not child.winfo_ismapped():
                     child.pack(anchor="w")
 
-        if tool is not None and tool.note.strip():
-            column.note.config(text=tool.note.strip())
-            column.note.pack(fill="x", pady=(4, 0))
-        column.status.pack(fill="x", pady=(4, 0))
+        # Keep the long idle hint in the window title; packing it in the footer
+        # starves Mode/Options on short Omarchy windows. Help still shows status.
         column.status.config(text=_STATUS_IDLE)
+        _pack_forget_safe(column.status)
 
         if tool is None:
             pack_action_buttons(show_copy=False)
-            pack_scroll_chrome(column, scan_label=None, apply_label=None)
+            column.status.pack(fill="x", pady=(4, 0))
+            pack_scroll_chrome(column, scan_label=None, apply_label=None, note_text="")
             sync_right_text_wrap(column)
             column.refresh_scroll()
             apply_color_scheme(win, scheme)
@@ -2079,28 +2199,10 @@ def pick_tool(
 
         pack_action_buttons(show_copy=True)
         _build_fields(tool, fields_box, field_vars, field_checks, field_texts, summary, win)
-        for key, label in option_specs(tool):
-            var = tk.BooleanVar(value=key == "SkipIfRunning")
-            opt_vars[key] = var
-
-            def toggle(changed: str = key) -> None:
-                if "HuntressInstall" not in tool.flags:
-                    return
-                if changed == "Force" and opt_vars["Force"].get() and "AutoReboot" in opt_vars:
-                    opt_vars["AutoReboot"].set(False)
-                elif changed == "AutoReboot" and opt_vars["AutoReboot"].get() and "Force" in opt_vars:
-                    opt_vars["Force"].set(False)
-
-            tk.Checkbutton(
-                checks,
-                text=fit_button_label(label),
-                width=_BUTTON_CHARS,
-                anchor="w",
-                justify="left",
-                variable=var,
-                command=toggle,
-            ).pack(anchor="w", fill="x")
-        pack_scroll_chrome(column, scan_label=scan_label, apply_label=apply_label)
+        fill_option_checks(tool, scan=scan)
+        pack_scroll_chrome(
+            column, scan_label=scan_label, apply_label=apply_label, note_text=note_text
+        )
         sync_right_text_wrap(column)
         column.refresh_scroll()
         apply_color_scheme(win, scheme)
