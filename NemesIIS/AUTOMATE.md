@@ -1,6 +1,6 @@
 # NemesIIS on ConnectWise Automate
 
-Suite **v1.3.8**. Same download-and-run pattern as ScreenConnect: `Net.WebClient.DownloadFile` into `%ProgramData%\NemesIIS-Repair\`, then **64-bit** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`. Never use in-memory `DownloadString | iex` (Defender `Trojan:Win32/Commando.B!ml`).
+Suite **v1.3.9**. Same download-and-run pattern as ScreenConnect: `Net.WebClient.DownloadFile` into `%ProgramData%\NemesIIS-Repair\`, then **64-bit** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`. Never use in-memory `DownloadString | iex` (Defender `Trojan:Win32/Commando.B!ml`).
 
 Ready-to-paste blocks: [Automate-Commands.ps1](Automate-Commands.ps1). ScreenConnect snippets stay in [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1).
 

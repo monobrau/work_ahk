@@ -1,4 +1,4 @@
-# ConnectWise Automate (LabTech) bootstrap for NemesIIS suite v1.3.8
+# ConnectWise Automate (LabTech) bootstrap for NemesIIS suite v1.3.9
 # Same DownloadFile + 64-bit -File pattern as ScreenConnect (avoids Trojan:Win32/Commando.B!ml).
 # Paste into Automate Execute Script -> PowerShell (or Shell calling 64-bit powershell.exe).
 # Always ends with: exit $LASTEXITCODE  so Automate IF / %shellresult% sees the script exit code.

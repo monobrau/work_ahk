@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.8).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.9).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -81,7 +81,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$script:CheckSuiteVersion = '1.3.8'
+$script:CheckSuiteVersion = '1.3.9'
 $script:CheckLogFile = $null
 $script:CheckLogWriter = $null
 $script:CheckLastResultLine = $null
