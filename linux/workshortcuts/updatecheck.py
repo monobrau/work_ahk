@@ -47,9 +47,72 @@ PINNED_ORIGINS = (
 # branch; installers and the updater prefer main so machines stay on active work.
 PREFERRED_BRANCH = "main"
 
+# Paths the installed apps load from the local tree. SC remediation scripts under
+# NemesIIS/, DotNetUpdate/, most of VulnSoftwareUpdate/, and similar folders are
+# fetched from GitHub raw at run time and must not trigger an update offer.
+# Maintainers: add a prefix/file here when the running app starts reading it locally.
+LOCAL_UPDATE_PATHS = (
+    "main.ahk",
+    "keeper.ahk",
+    "lib/",
+    "linux/workshortcuts/",
+    "linux/gui/",
+    "linux/requirements.txt",
+    "linux/requirements-windows.txt",
+    "ScToolLauncher/",
+    "install-windows.ps1",
+    "install-windows.cmd",
+    "config.ini.example",
+    # Catalog date reminder reads $CatalogUpdated from this script on disk.
+    "VulnSoftwareUpdate/Update-VulnSoftware.ps1",
+)
+# Explicit denylist for paths that sit under an allowlisted prefix but are not
+# loaded locally (none today; keep the constant easy to extend).
+LOCAL_UPDATE_PATH_DENYLIST = (
+    # Example: "ScToolLauncher/README.md",
+)
+
+# DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB so the swap
+# helper is not killed with the Keeper Fill / AutoHotkey job tree.
+_WINDOWS_DETACHED_FLAGS = 0x09000008
+
 
 class UpdateError(Exception):
     """The message is safe to show the user."""
+
+
+def is_local_install_path(path: str) -> bool:
+    """True when ``path`` (repo-relative, posix) is loaded by the installed apps."""
+    name = path.replace("\\", "/").lstrip("./")
+    for denied in LOCAL_UPDATE_PATH_DENYLIST:
+        rule = denied.replace("\\", "/").lstrip("./")
+        if rule.endswith("/"):
+            if name.startswith(rule) or name == rule[:-1]:
+                return False
+        elif name == rule:
+            return False
+    for allowed in LOCAL_UPDATE_PATHS:
+        rule = allowed.replace("\\", "/").lstrip("./")
+        if rule.endswith("/"):
+            if name.startswith(rule) or name == rule[:-1]:
+                return True
+        elif name == rule:
+            return True
+    return False
+
+
+def affects_local_install(paths: list[str] | tuple[str, ...] | set[str]) -> bool:
+    """True when any changed path requires replacing the installed local tree."""
+    return any(is_local_install_path(path) for path in paths)
+
+
+def windows_detached_creationflags() -> int:
+    """Flags for a helper that must outlive taskkill of the Keeper Fill tree."""
+    return (
+        int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+        | int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+        | int(getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000))
+    )
 
 
 @dataclass(frozen=True)
@@ -420,7 +483,8 @@ def _read_install_record() -> dict[str, str]:
     if not isinstance(data, dict) or not all(str(data.get(key) or "") for key in ("sha", "branch", "origin")):
         raise UpdateError("This install's record is incomplete.")
     return {key: str(data[key]) for key in ("sha", "branch", "origin")} | {
-        "previous": str(data.get("previous") or "")
+        "previous": str(data.get("previous") or ""),
+        "last_checked_sha": str(data.get("last_checked_sha") or ""),
     }
 
 
@@ -487,12 +551,12 @@ def _mirror(origin: str, branch: str) -> Path:
     return mirror
 
 
-def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path]:
+def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path, list[str] | None]:
     branch = _tracking_branch(record)
     mirror = _mirror(record["origin"], branch)
     tip = str(_git_at(mirror, "rev-parse", f"refs/heads/{branch}"))
     if tip == record["sha"]:
-        return UpdateStatus(0, 0, tip, ()), mirror
+        return UpdateStatus(0, 0, tip, ()), mirror, []
     known = subprocess.run(
         ["git", "-C", str(mirror), "cat-file", "-e", f"{record['sha']}^{{commit}}"],
         capture_output=True,
@@ -502,7 +566,8 @@ def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path]:
     )
     if known.returncode:
         subject = str(_git_at(mirror, "log", "-1", "--format=%s", tip))
-        return UpdateStatus(1, 0, tip, (subject,) if subject else ()), mirror
+        # Unknown base commit: cannot classify paths; offer an update.
+        return UpdateStatus(1, 0, tip, (subject,) if subject else ()), mirror, None
     behind = int(str(_git_at(mirror, "rev-list", "--count", f"{record['sha']}..{tip}")) or "0")
     ahead = int(str(_git_at(mirror, "rev-list", "--count", f"{tip}..{record['sha']}")) or "0")
     on_main = subprocess.run(
@@ -517,13 +582,27 @@ def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path]:
     if on_main.returncode:
         ahead = 0
         behind = max(behind, 1)
+        return UpdateStatus(behind, ahead, tip, ()), mirror, None
     subjects = tuple(
         line for line in str(_git_at(mirror, "log", "--format=%s", "-n", "5", f"{record['sha']}..{tip}")).splitlines() if line
     )
-    return UpdateStatus(behind, ahead, tip, subjects), mirror
+    files = [
+        line for line in str(_git_at(mirror, "diff", "--name-only", f"{record['sha']}..{tip}")).splitlines() if line
+    ]
+    return UpdateStatus(behind, ahead, tip, subjects), mirror, files
 
 
-def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
+def _changed_files_from_compare(compared: object) -> list[str] | None:
+    if not isinstance(compared, dict) or "files" not in compared:
+        return None
+    return [
+        str(item["filename"])
+        for item in compared.get("files", [])
+        if isinstance(item, dict) and item.get("filename")
+    ]
+
+
+def _gh_release_status(record: dict[str, str]) -> tuple[UpdateStatus, list[str] | None]:
     names = _github_owner_repo(record["origin"])
     if names is None:
         raise UpdateError("This install's origin is not a GitHub repository.")
@@ -534,7 +613,7 @@ def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
         raise UpdateError("GitHub CLI did not return the upstream commit")
     tip = str(commit["sha"])
     if tip == record["sha"]:
-        return UpdateStatus(0, 0, tip, ())
+        return UpdateStatus(0, 0, tip, ()), []
     compared = _gh_json(
         f"{_api(owner, repo, 'compare')}/{record['sha']}...{urllib.parse.quote(branch, safe='')}"
     )
@@ -546,13 +625,14 @@ def _gh_release_status(record: dict[str, str]) -> UpdateStatus:
     if str(compared.get("status") or "") == "diverged" or (ahead and behind):
         ahead = 0
         behind = max(behind, 1)
+        return UpdateStatus(behind, ahead, tip, ()), None
     commits = [item for item in compared.get("commits", []) if isinstance(item, dict)]
     subjects = tuple(
         str(item.get("commit", {}).get("message", "")).splitlines()[0]
         for item in reversed(commits[-5:])
         if str(item.get("commit", {}).get("message", "")).splitlines()
     )
-    return UpdateStatus(behind, ahead, tip, subjects)
+    return UpdateStatus(behind, ahead, tip, subjects), _changed_files_from_compare(compared)
 
 
 def _https_api_url(owner: str, repo: str, *rest: str) -> str:
@@ -604,9 +684,11 @@ def _https_json(url: str, timeout: int = _FETCH_TIMEOUT_S) -> object:
         raise UpdateError("GitHub did not return the repository") from exc
 
 
-def _compare_status_from_payload(tip: str, record_sha: str, compared: object) -> UpdateStatus:
+def _compare_status_from_payload(
+    tip: str, record_sha: str, compared: object
+) -> tuple[UpdateStatus, list[str] | None]:
     if tip == record_sha:
-        return UpdateStatus(0, 0, tip, ())
+        return UpdateStatus(0, 0, tip, ()), []
     if not isinstance(compared, dict):
         raise UpdateError("GitHub did not return the comparison")
     behind = int(compared.get("ahead_by") or 0)
@@ -615,16 +697,17 @@ def _compare_status_from_payload(tip: str, record_sha: str, compared: object) ->
     if str(compared.get("status") or "") == "diverged" or (ahead and behind):
         ahead = 0
         behind = max(behind, 1)
+        return UpdateStatus(behind, ahead, tip, ()), None
     commits = [item for item in compared.get("commits", []) if isinstance(item, dict)]
     subjects = tuple(
         str(item.get("commit", {}).get("message", "")).splitlines()[0]
         for item in reversed(commits[-5:])
         if str(item.get("commit", {}).get("message", "")).splitlines()
     )
-    return UpdateStatus(behind, ahead, tip, subjects)
+    return UpdateStatus(behind, ahead, tip, subjects), _changed_files_from_compare(compared)
 
 
-def _https_release_status(record: dict[str, str]) -> UpdateStatus:
+def _https_release_status(record: dict[str, str]) -> tuple[UpdateStatus, list[str] | None]:
     names = _github_owner_repo(record["origin"])
     if names is None:
         raise UpdateError("This install's origin is not a GitHub repository.")
@@ -635,7 +718,7 @@ def _https_release_status(record: dict[str, str]) -> UpdateStatus:
         raise UpdateError("GitHub did not return the upstream commit")
     tip = str(commit["sha"])
     if tip == record["sha"]:
-        return UpdateStatus(0, 0, tip, ())
+        return UpdateStatus(0, 0, tip, ()), []
     compared = _https_json(
         f"{_https_api_url(owner, repo, 'compare')}/{record['sha']}...{urllib.parse.quote(branch, safe='')}"
     )
@@ -653,13 +736,41 @@ def _https_tarball(owner: str, repo: str, tip: str) -> bytes:
     return blob
 
 
-def _release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path | None]:
+def _silence_non_local_update(
+    status: UpdateStatus, record: dict[str, str], files: list[str] | None
+) -> UpdateStatus:
+    """Record tip as seen when ahead only on remote-fetched scripts; keep installed sha."""
+    if not status.behind or status.ahead:
+        return status
+    if files is None:
+        return status
+    if affects_local_install(files):
+        return status
+    if record.get("last_checked_sha") == status.head:
+        return UpdateStatus(0, 0, status.head, ())
+    _write_install_record(
+        {
+            **record,
+            "branch": _tracking_branch(record),
+            "last_checked_sha": status.head,
+        }
+    )
+    _update_log(
+        f"silently noted tip {status.head[:12]} (no local paths changed; install sha stays {record['sha'][:12]})"
+    )
+    return UpdateStatus(0, 0, status.head, ())
+
+
+def _release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path | None, list[str] | None]:
     """Status for an installed copy: git mirror when available, else gh, else plain HTTPS."""
     if shutil.which("git"):
-        return _git_release_status(record)
+        status, mirror, files = _git_release_status(record)
+        return status, mirror, files
     if _gh_executable():
-        return _gh_release_status(record), None
-    return _https_release_status(record), None
+        status, files = _gh_release_status(record)
+        return status, None, files
+    status, files = _https_release_status(record)
+    return status, None, files
 
 
 def extract_release(blob: bytes, dest: Path) -> None:
@@ -720,20 +831,123 @@ def _rename_with_retry(src: Path, dest: Path, *, attempts: int = 6, delay_s: flo
     raise last
 
 
+def _update_log(message: str) -> None:
+    """Append a line to keeper.log beside install.json (best-effort)."""
+    try:
+        path = app_paths.install_record_path().parent / "keeper.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{stamp} INFO updatecheck: {message}\n")
+    except OSError:
+        pass
+
+
+def _copy_tree_excluding_pycache(src: Path, dest: Path) -> None:
+    ignore = shutil.ignore_patterns("__pycache__")
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest, ignore=ignore)
+
+
+def _mirror_into(src: Path, dest: Path) -> None:
+    """Make ``dest`` match ``src``, excluding ``__pycache__``. Prefer robocopy on Windows."""
+    dest.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            done = subprocess.run(
+                [
+                    "robocopy",
+                    str(src),
+                    str(dest),
+                    "/MIR",
+                    "/XD",
+                    "__pycache__",
+                    "/NFL",
+                    "/NDL",
+                    "/NJH",
+                    "/NJS",
+                    "/nc",
+                    "/ns",
+                    "/np",
+                ],
+                capture_output=True,
+                creationflags=_NO_WINDOW,
+            )
+            # robocopy uses 0-7 for success (bits for copied/extra/mismatched files).
+            if done.returncode < 8:
+                return
+            _update_log(f"robocopy exit {done.returncode}; falling back to Python mirror")
+        except OSError as exc:
+            _update_log(f"robocopy unavailable ({exc}); using Python mirror")
+    src_files = {
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+    if dest.exists():
+        for path in list(dest.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(dest).as_posix()
+            if "__pycache__" in path.parts or rel not in src_files:
+                path.unlink(missing_ok=True)
+        for path in sorted((p for p in dest.rglob("*") if p.is_dir()), reverse=True):
+            if path.name == "__pycache__" or not any(path.iterdir()):
+                try:
+                    path.rmdir()
+                except OSError:
+                    pass
+    for path in src.rglob("*"):
+        if "__pycache__" in path.parts:
+            continue
+        target = dest / path.relative_to(src)
+        if path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif path.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
+def _swap_release_by_mirror(current: Path, staging: Path, previous: Path, changed: list[str]) -> list[str]:
+    """Backup ``current`` to ``previous`` when needed, then mirror ``staging`` into ``current``."""
+    _update_log(f"rename swap failed; mirroring {staging} -> {current}")
+    if current.exists() and not previous.exists():
+        _copy_tree_excluding_pycache(current, previous)
+    _mirror_into(staging, current)
+    shutil.rmtree(staging, ignore_errors=True)
+    return changed
+
+
 def swap_release(current: Path, staging: Path) -> list[str]:
-    """Replace the installed tree. The previous tree is kept one directory aside for undo."""
+    """Replace the installed tree. The previous tree is kept one directory aside for undo.
+
+    Prefer rename; when Windows denies rename (Explorer/Defender/editor handle), fall back to
+    backing up ``current`` and mirroring ``staging`` into it (robocopy /MIR when available).
+    """
     previous = current.with_name(current.name + ".prev")
     if previous.exists():
         shutil.rmtree(previous)
     changed = _changed_names(_file_map(current), _file_map(staging))
     if not current.exists():
-        _rename_with_retry(staging, current)
+        try:
+            _rename_with_retry(staging, current)
+        except OSError:
+            current.mkdir(parents=True, exist_ok=True)
+            return _swap_release_by_mirror(current, staging, previous, changed)
         return changed
-    _rename_with_retry(current, previous)
+    try:
+        _rename_with_retry(current, previous)
+    except OSError:
+        return _swap_release_by_mirror(current, staging, previous, changed)
     try:
         _rename_with_retry(staging, current)
     except Exception:
-        _rename_with_retry(previous, current)
+        try:
+            _rename_with_retry(previous, current)
+        except OSError:
+            _update_log("could not restore previous after failed staging rename; trying mirror")
+            return _swap_release_by_mirror(current if current.exists() else previous, staging, previous, changed)
         raise
     return changed
 
@@ -764,7 +978,9 @@ def _release_check() -> UpdateStatus:
     record = _read_install_record()
     _require_install_origin(record)
     branch = _tracking_branch(record)
-    status, _mirror_path = _release_status(record)
+    status, _mirror_path, files = _release_status(record)
+    status = _silence_non_local_update(status, record, files)
+    record = _read_install_record()
     if record.get("branch") != branch:
         _write_install_record({**record, "branch": branch})
     return status
@@ -777,6 +993,19 @@ def _pending_path() -> Path:
 def pending_release() -> bool:
     """True when a Windows update is downloaded and waiting for the apps to exit."""
     return _pending_path().is_file()
+
+
+def pending_staging_ready() -> bool:
+    """True when update-pending.json points at a complete staged tree."""
+    path = _pending_path()
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    staging = Path(str(data.get("staging") or ""))
+    return staging.is_dir() and (staging / "linux" / "workshortcuts").is_dir()
 
 
 def _defer_swap() -> bool:
@@ -794,15 +1023,35 @@ def _write_pending(staging: Path, sha: str) -> None:
 def _complete_pending_swap() -> None:
     path = _pending_path()
     data = json.loads(path.read_text(encoding="utf-8"))
-    swap_release(Path(data["current"]), Path(data["staging"]))
+    current = Path(data["current"])
+    staging = Path(data["staging"])
+    _update_log(f"completing pending swap {staging} -> {current} (sha {data.get('sha')})")
+    swap_release(current, staging)
     record = _read_install_record()
     _write_install_record({
         **record,
         "sha": str(data["sha"]),
         "previous": record["sha"],
         "branch": _tracking_branch(record),
+        "last_checked_sha": str(data["sha"]),
     })
     path.unlink(missing_ok=True)
+    if staging.exists() and staging.resolve() != current.resolve():
+        shutil.rmtree(staging, ignore_errors=True)
+    _update_log(f"pending swap complete; install sha={data.get('sha')}")
+
+
+def resume_pending_release() -> bool:
+    """Finish a deferred swap when staging is complete. Returns True when swapped."""
+    if not pending_staging_ready():
+        return False
+    try:
+        _complete_pending_swap()
+        return True
+    except Exception as exc:
+        _update_log(f"resume pending swap failed: {exc}")
+        _write_update_error(exc)
+        return False
 
 
 def _discard_pending() -> None:
@@ -823,7 +1072,9 @@ def _release_apply() -> list[str]:
     record = _read_install_record()
     _require_install_origin(record)
     branch = _tracking_branch(record)
-    status, mirror = _release_status(record)
+    status, mirror, files = _release_status(record)
+    status = _silence_non_local_update(status, record, files)
+    record = _read_install_record()
     if status.ahead and not status.behind:
         raise UpdateError("Could not update: this copy has commits the remote lacks.")
     if not status.behind:
@@ -841,6 +1092,7 @@ def _release_apply() -> list[str]:
         if _defer_swap():
             changed = _changed_names(_file_map(REPO_ROOT), _file_map(staging))
             _write_pending(staging, status.head)
+            _update_log(f"staged update {status.head[:12]} at {staging}; waiting for swap helper")
             # Branch is corrected when the pending swap finishes.
             if record.get("branch") != branch:
                 _write_install_record({**record, "branch": branch})
@@ -850,7 +1102,13 @@ def _release_apply() -> list[str]:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         raise
-    _write_install_record({**record, "sha": status.head, "previous": record["sha"], "branch": branch})
+    _write_install_record({
+        **record,
+        "sha": status.head,
+        "previous": record["sha"],
+        "branch": branch,
+        "last_checked_sha": status.head,
+    })
     return changed
 
 
@@ -1010,13 +1268,15 @@ def autohotkey_changed(files: list[str]) -> bool:
 _WINDOWS_RESTART = (
     "import subprocess, sys, time\n"
     "pid, python, folder, ahk, script = sys.argv[1:6]\n"
+    "flags = 0x09000008\n"  # DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB
     "time.sleep(1)\n"
-    "subprocess.run(['taskkill', '/PID', pid, '/T', '/F'], capture_output=True)\n"
+    # No /T: the helper must not kill its own process tree if breakaway failed.
+    "subprocess.run(['taskkill', '/PID', pid, '/F'], capture_output=True)\n"
     "time.sleep(2)\n"
     "if ahk and script:\n"
-    "    subprocess.Popen([ahk, '/restart', script], creationflags=0x08000008)\n"
+    "    subprocess.Popen([ahk, '/restart', script], creationflags=flags)\n"
     "else:\n"
-    "    subprocess.Popen([python, '-m', 'workshortcuts.keeper_win'], cwd=folder, creationflags=0x08000008)\n"
+    "    subprocess.Popen([python, '-m', 'workshortcuts.keeper_win'], cwd=folder, creationflags=flags)\n"
 )
 
 
@@ -1040,7 +1300,8 @@ _WINDOWS_QUIT = (
     "import os, subprocess, sys, time\n"
     "pid, script = sys.argv[1:3]\n"
     "time.sleep(1)\n"
-    "subprocess.run(['taskkill', '/PID', pid, '/T', '/F'], capture_output=True)\n"
+    # No /T: kill the daemon PID only, then matching holders, excluding this helper.
+    "subprocess.run(['taskkill', '/PID', pid, '/F'], capture_output=True)\n"
     "parts = []\n"
     "if script:\n"
     "    safe = script.replace(chr(39), chr(39) + chr(39))\n"
@@ -1057,8 +1318,9 @@ _WINDOWS_QUIT = (
 def windows_quit_command(daemon_pid: int, script: str = "") -> list[str]:
     """A detached helper that stops Keeper Fill, Work Shortcuts, and the hotstring editor.
 
-    taskkill /T ends the daemon and the window and worker it started. The helper is not part of
-    that tree, so it can then stop AutoHotkey and the editor. 0x08000000 hides the PowerShell window.
+    Kills the daemon PID without /T, then stops matching AutoHotkey / editor processes while
+    sparing this helper. Spawn with windows_detached_creationflags() so a job object cannot
+    reclaim the helper. 0x08000000 hides the PowerShell window.
     """
     return [sys.executable, "-c", _WINDOWS_QUIT, str(daemon_pid), script]
 
@@ -1195,6 +1457,31 @@ def _stop_install_holders(install_root: Path, *extra_scripts: str) -> None:
     _stop_processes_matching(*_install_holder_needles(install_root, *extra_scripts))
 
 
+def _taskkill_pid(pid: str) -> None:
+    """End one process by PID without /T so this helper is never killed with that tree."""
+    if not pid:
+        return
+    subprocess.run(
+        ["taskkill", "/PID", pid, "/F"],
+        capture_output=True,
+        creationflags=_NO_WINDOW,
+    )
+
+
+def _wait_install_holders_gone(
+    install_root: Path, *extra_scripts: str, timeout_s: float = 20.0, poll_s: float = 0.4
+) -> None:
+    """Wait until install-folder holders exit (best-effort) before renaming the tree."""
+    needles = _install_holder_needles(install_root, *extra_scripts)
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while time.monotonic() < deadline:
+        lines = _windows_command_lines()
+        if not any(_command_line_contains(needle, lines) for needle in needles):
+            return
+        time.sleep(poll_s)
+    _update_log("timed out waiting for install holders to exit; continuing with swap attempt")
+
+
 def _sc_tool_launcher_enabled() -> bool:
     try:
         from .launcher_toggle import is_launcher_enabled
@@ -1211,7 +1498,7 @@ def _restart_sc_tool_launcher(ahk: str, install_root: Path) -> None:
     script = install_root / "ScToolLauncher" / "ScToolLauncher.ahk"
     if not script.is_file():
         return
-    flags = 0x08000008  # DETACHED_PROCESS | CREATE_NO_WINDOW
+    flags = windows_detached_creationflags()
     subprocess.Popen(
         [ahk, str(script)],
         cwd=str(install_root),
@@ -1227,27 +1514,36 @@ def finish_windows_release(pid: str, ahk: str, keeper_script: str, main_script: 
 
     Must keep working after ``os.chdir(TEMP)`` and without PYTHONPATH: the detached helper inserts
     an absolute ``linux/`` path into ``sys.path`` before importing this function. Any failure is
-    written to update-error.txt beside install.json.
+    written to update-error.txt beside install.json and left in keeper.log; the old app folder is
+    left intact so the next start can resume a complete staging tree.
     """
+    swapped = False
     try:
         os.chdir(os.environ.get("TEMP") or str(Path.home()))
+        _update_log("finish_windows_release starting")
         time.sleep(1)
         install_root = Path(keeper_script).resolve().parent if keeper_script else REPO_ROOT
         sc_script = str(install_root / "ScToolLauncher" / "ScToolLauncher.ahk")
         sc_was_running = _command_line_contains(sc_script)
         if pid:
-            subprocess.run(
-                ["taskkill", "/PID", pid, "/T", "/F"],
-                capture_output=True,
-                creationflags=_NO_WINDOW,
-            )
+            _update_log(f"stopping daemon pid {pid} without /T")
+            _taskkill_pid(pid)
+        _update_log("stopping install holders")
         _stop_install_holders(install_root, keeper_script, main_script)
+        _wait_install_holders_gone(install_root, keeper_script, main_script)
         time.sleep(1)
         try:
-            _complete_pending_swap()
+            if pending_staging_ready():
+                _complete_pending_swap()
+                swapped = True
+            elif pending_release():
+                raise UpdateError("update-pending.json exists but app.next is incomplete")
+            else:
+                _update_log("no pending swap to complete")
         except Exception as exc:
             _write_update_error(exc)
-        flags = 0x08000008  # DETACHED_PROCESS | CREATE_NO_WINDOW
+            _update_log(f"swap failed; leaving old app intact: {exc}")
+        flags = windows_detached_creationflags()
         if ahk and keeper_script:
             subprocess.Popen([ahk, "/restart", keeper_script], creationflags=flags)
         elif keeper_script:
@@ -1261,15 +1557,46 @@ def finish_windows_release(pid: str, ahk: str, keeper_script: str, main_script: 
             subprocess.Popen([ahk, "/restart", main_script], creationflags=flags)
         if sc_was_running:
             _restart_sc_tool_launcher(ahk, install_root)
+        _update_log("finish_windows_release done" + (" (swapped)" if swapped else " (no swap)"))
     except Exception as exc:
         _write_update_error(exc)
+        _update_log(f"finish_windows_release error: {exc}")
+
+
+def maybe_relaunch_pending_swap() -> bool:
+    """On Windows, when a complete staging tree is waiting, start the finish helper and return True.
+
+    The caller should exit so the helper can stop holders and finish the rename/mirror swap.
+    """
+    if sys.platform != "win32" or not pending_staging_ready():
+        return False
+    try:
+        ahk, main_script = windows_shortcuts()
+        keeper_script = str(REPO_ROOT / "keeper.ahk")
+        from .paths import LINUX_ROOT
+
+        parent = os.getppid() if hasattr(os, "getppid") else 0
+        command = windows_finish_command(parent, str(LINUX_ROOT), ahk, keeper_script, main_script)
+        subprocess.Popen(
+            command,
+            cwd=os.environ.get("TEMP") or None,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=windows_detached_creationflags(),
+        )
+        _update_log("re-launched finish helper for pending swap on startup")
+        return True
+    except Exception as exc:
+        _update_log(f"could not relaunch pending swap helper: {exc}")
+        return False
 
 
 def windows_restart_command(daemon_pid: int, folder: str, ahk: str = "", script: str = "") -> list[str]:
     """A throwaway helper that ends the Keeper Fill daemon, then starts it again.
 
     With ``ahk`` and ``script`` it restarts AutoHotkey instead, and that script starts the daemon,
-    so the hotkeys and the service come back together. The helper is detached, so taskkill /T
-    (the daemon's window and worker) does not kill it. 0x08000008 is DETACHED_PROCESS | CREATE_NO_WINDOW.
+    so the hotkeys and the service come back together. Spawn with windows_detached_creationflags()
+    so the helper is not part of the daemon job tree. Kill uses taskkill without /T.
     """
     return [sys.executable, "-c", _WINDOWS_RESTART, str(daemon_pid), sys.executable, folder, ahk, script]
