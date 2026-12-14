@@ -441,8 +441,8 @@ class RuleHandler:
                 "warning",
             )
             return
-        tools = parse_catalog(script.read_text(encoding="utf-8"))
-        if not tools:
+        tools = parse_catalog(script.read_text(encoding="utf-8"), include_help=True)
+        if not any("Help" not in tool.flags for tool in tools):
             self.dialogs.message("SC Tool Launcher", "No tools were found in ScToolLauncher.ahk.", "warning")
             return
         if omarchy_note_pending():
@@ -450,6 +450,8 @@ class RuleHandler:
             dismiss_omarchy_note()
         choice = self.dialogs.pick_sc_tool(tools, script)
         if choice is None:
+            return
+        if "Help" in choice.tool.flags:
             return
         from .sclauncher import normalize_output_format, output_format_paste_hint
 
