@@ -920,16 +920,34 @@ class ColorScheme:
     select: str
     select_fg: str
     trough: str
+    # AlwaysNote / tool tip text (Windows cBlue). Lighter in dark mode for contrast.
+    note: str
 
 
 def color_scheme(*, dark: bool) -> ColorScheme:
     """Adwaita-like colors. The window uses these so Tk does not stay light gray."""
     if dark:
         return ColorScheme(
-            True, "#242424", "#f6f5f4", "#303030", "#3a3a3a", "#1c71d8", "#ffffff", "#1a1a1a"
+            True,
+            "#242424",
+            "#f6f5f4",
+            "#303030",
+            "#3a3a3a",
+            "#1c71d8",
+            "#ffffff",
+            "#1a1a1a",
+            "#99c1f1",
         )
     return ColorScheme(
-        False, "#fafafa", "#241f31", "#ffffff", "#e8e6e3", "#1c71d8", "#ffffff", "#d6d6d6"
+        False,
+        "#fafafa",
+        "#241f31",
+        "#ffffff",
+        "#e8e6e3",
+        "#1c71d8",
+        "#ffffff",
+        "#d6d6d6",
+        "#1a5fb4",
     )
 
 
@@ -941,13 +959,30 @@ def portal_color_scheme(text: str) -> int | None:
     return None
 
 
-def prefers_dark_from(*, portal: int | None, gsettings: str = "", kde: str = "") -> bool:
-    """An explicit portal choice wins. Otherwise GNOME/Hyprland, then Plasma."""
+def _theme_name_is_dark(name: str) -> bool:
+    """True when a GTK / Omarchy theme name asks for dark (Adwaita-dark, Adwaita:dark, …)."""
+    low = name.strip().lower()
+    if not low:
+        return False
+    return "dark" in low or low.endswith(":dark")
+
+
+def prefers_dark_from(
+    *,
+    portal: int | None,
+    gsettings: str = "",
+    kde: str = "",
+    gtk_theme: str = "",
+    gtk_theme_env: str = "",
+) -> bool:
+    """An explicit portal choice wins. Otherwise GNOME/Hyprland, GTK_THEME, then Plasma."""
     if portal == 1:
         return True
     if portal == 2:
         return False
     if "prefer-dark" in gsettings:
+        return True
+    if _theme_name_is_dark(gtk_theme_env) or _theme_name_is_dark(gtk_theme):
         return True
     for raw in kde.splitlines():
         line = raw.strip()
@@ -966,6 +1001,8 @@ def _desktop_prefers_dark() -> bool:
         portal=_portal_color_scheme(),
         gsettings=_gsettings_color_scheme(),
         kde=_kde_color_scheme(),
+        gtk_theme=_gsettings_gtk_theme(),
+        gtk_theme_env=os.environ.get("GTK_THEME", ""),
     )
 
 
@@ -1010,6 +1047,22 @@ def _gsettings_color_scheme() -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return done.stdout or ""
+
+
+def _gsettings_gtk_theme() -> str:
+    """Omarchy / GNOME gtk-theme name (may include Dark when color-scheme is default)."""
+    try:
+        done = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (done.stdout or "").strip().strip("'\"")
 
 
 def _kde_color_scheme() -> str:
@@ -1061,6 +1114,9 @@ def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
             pass
     else:
         options = _classic_colors(kind, scheme, top=top)
+        # Blue AlwaysNote must keep scheme.note (not body fg) after every repaint.
+        if kind == "Label" and getattr(widget, "_ws_role", None) == "note":
+            options = {"bg": scheme.bg, "fg": scheme.note}
         if options:
             try:
                 widget.configure(**options)
@@ -1180,9 +1236,13 @@ def needed_right_column_height(column: RightColumn) -> int:
         top += int(child.winfo_reqheight()) + _pack_pady_total(child)
     footer = 0
     # Note lives in the scroll canvas (content_h); only paste + status stay pinned.
+    # Use pack membership (not winfo_ismapped): lock_right_column runs while withdrawn,
+    # when mapped is false even for packed footer widgets.
+    footer_host = column.paste_frame.master
+    packed = set(footer_host.pack_slaves())
     for widget in (column.paste_frame, column.status):
         try:
-            if widget.winfo_ismapped():
+            if widget in packed or widget.winfo_ismapped():
                 footer += int(widget.winfo_reqheight()) + _pack_pady_total(widget)
         except tk.TclError:
             continue
@@ -1519,11 +1579,12 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     note = tk.Label(
         inner,
         text="",
-        fg="#1a5fb4",
         wraplength=_RIGHT_COL_MIN - 12,
         justify="left",
         anchor="nw",
     )
+    # Painted with ColorScheme.note so light/dark AlwaysNote blues survive apply_color_scheme.
+    note._ws_role = "note"  # type: ignore[attr-defined]
     # Default tool chrome order inside the canvas (Help hides these).
     mode_label.pack(anchor="w", pady=(4, 0))
     mode_scan.pack(anchor="w", fill="x")
@@ -1940,9 +2001,18 @@ def pick_tool(
         return frozenset(key for key, var in opt_vars.items() if var.get())
 
     def do_copy(_event: object = None) -> str | None:
+        # Enter inside a multiline Text field inserts a newline (ConnectSecure script).
+        if _event is not None:
+            try:
+                focused = win.focus_get()
+            except tk.TclError:
+                focused = None
+            if focused is not None and focused.winfo_class() == "Text":
+                return None
         tool = selected()
         if tool is None or "Help" in tool.flags:
-            return "break" if _event is not None else None
+            # Do not return "break": Treeview needs double-click to expand/collapse folders.
+            return None
         scan = mode_var.get() != "apply"
         # Scan-only / run-only: force the only available mode.
         scan_label, apply_label = mode_labels(tool)

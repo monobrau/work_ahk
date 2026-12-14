@@ -915,8 +915,33 @@ def test_color_scheme_follows_an_explicit_desktop_choice():
     assert prefers_dark_from(portal=None, gsettings="'prefer-dark'")
     assert prefers_dark_from(portal=0, kde="ColorScheme=BreezeDark\n")
     assert not prefers_dark_from(portal=0, gsettings="'default'", kde="ColorScheme=Breeze")
+    # Omarchy / GTK: gtk-theme or GTK_THEME=…:dark when color-scheme is default.
+    assert prefers_dark_from(portal=None, gsettings="'default'", gtk_theme="Adwaita-dark")
+    assert prefers_dark_from(portal=None, gtk_theme_env="Adwaita:dark")
+    assert prefers_dark_from(portal=None, gtk_theme="Omarchy-Dark")
+    assert not prefers_dark_from(portal=None, gsettings="'default'", gtk_theme="Adwaita")
     assert color_scheme(dark=True).bg != color_scheme(dark=False).bg
     assert color_scheme(dark=True).field != color_scheme(dark=False).field
+
+
+def test_color_scheme_light_and_dark_palettes_have_readable_accents():
+    """Light and dark Adwaita-like palettes: note blue, select, and field contrast."""
+    from workshortcuts.sclauncher import color_scheme
+
+    light = color_scheme(dark=False)
+    dark = color_scheme(dark=True)
+    assert not light.dark and dark.dark
+    assert light.note == "#1a5fb4"
+    assert dark.note == "#99c1f1"
+    assert dark.note != light.note
+    assert light.select == "#1c71d8"
+    assert dark.select == "#1c71d8"
+    assert light.bg != light.fg
+    assert dark.bg != dark.fg
+    assert light.field != light.fg
+    assert dark.field != dark.fg
+    assert light.trough != light.button or light.button != light.bg
+    assert dark.trough != dark.bg
 
 
 def test_launcher_controls_use_the_dark_scheme():
@@ -953,6 +978,61 @@ def test_launcher_controls_use_the_dark_scheme():
         assert listbox.cget("bg") == scheme.field
         assert listbox.cget("fg") == scheme.fg
         assert int(listbox.cget("highlightthickness")) == 0
+    finally:
+        root.destroy()
+
+
+def test_right_column_widgets_follow_light_and_dark_schemes():
+    """Mode/Paste radios, note, Docs, entries, scrollbars, and tree all track the OS palette."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import apply_color_scheme, build_right_column, color_scheme
+
+    root = tk.Tk()
+    root.geometry("900x700+40+40")
+    try:
+        right = tk.Frame(root)
+        right.pack(fill="both", expand=True)
+        column = build_right_column(right)
+        tree = ttk.Treeview(root, show="tree")
+        tree.pack()
+        format_var = tk.StringVar(value="screenconnect")
+        paste_radio = tk.Radiobutton(
+            column.paste_frame, text="ScreenConnect", value="screenconnect", variable=format_var
+        )
+        paste_radio.pack(anchor="w")
+        column.note.config(text="AlwaysNote sample")
+        column.note.pack(fill="x")
+        column.docs_btn.pack(anchor="w")
+        entry = tk.Entry(column.fields_box)
+        entry.pack(fill="x")
+
+        for dark in (False, True):
+            scheme = color_scheme(dark=dark)
+            apply_color_scheme(root, scheme)
+            root.update_idletasks()
+            assert column.note.cget("fg") == scheme.note, f"note fg dark={dark}"
+            assert column.note.cget("bg") == scheme.bg
+            assert column.mode_scan.cget("selectcolor") == scheme.select
+            assert column.mode_scan.cget("bg") == scheme.bg
+            assert column.mode_scan.cget("fg") == scheme.fg
+            assert paste_radio.cget("selectcolor") == scheme.select
+            assert paste_radio.cget("bg") == scheme.bg
+            assert column.docs_btn.cget("bg") == scheme.button
+            assert column.docs_btn.cget("fg") == scheme.fg
+            assert column.status.cget("bg") == scheme.bg
+            assert column.status.cget("fg") == scheme.fg
+            assert column.scrollbar.cget("bg") == scheme.button
+            assert column.scrollbar.cget("troughcolor") == scheme.trough
+            assert column.canvas.cget("bg") == scheme.bg
+            assert entry.cget("bg") == scheme.field
+            assert entry.cget("fg") == scheme.fg
+            assert str(tree.cget("style")) == "WorkShortcuts.Treeview"
     finally:
         root.destroy()
 
