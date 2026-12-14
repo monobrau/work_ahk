@@ -58,7 +58,9 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.13'
+$ScriptVersion = '1.4.14'
+# Bump whenever the catalog changes (new Id, floor, URL, or Method). Launchers read this.
+$CatalogUpdated = '2026-12-14'
 $MyToolsRepo = 'monobrau/work_ahk'
 $MyToolsRef = 'main'
 
@@ -1949,6 +1951,7 @@ Initialize-VulnLog -LogFolder $vulnLogFolder | Out-Null
 $finalCode = 1
 try {
 Write-VulnLog ("VulnSoftwareUpdate {0}" -f $ScriptVersion)
+Write-VulnLog ("Catalog last updated: {0}" -f $CatalogUpdated)
 Write-VulnLog ("User: {0} | CheckOnly={1} Force={2} IncludeBrowsers={3}" -f `
         [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $IncludeBrowsers)
 if ($script:VulnLogFile) { Write-VulnLog ("Full log: {0}" -f $script:VulnLogFile) }

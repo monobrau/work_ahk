@@ -26,9 +26,39 @@ def test_update_vulnsoftware_mentions_teamviewer_and_cve():
     assert "Id = 'TeamViewer'" in text
     assert "CVE-2026-125690" in text
     assert "TV-2026-1017" in text
-    assert "$ScriptVersion = '1.4.13'" in text
+    assert "$ScriptVersion = '1.4.14'" in text
+    assert "$CatalogUpdated = '2026-12-14'" in text
+    assert "Catalog last updated:" in text
     assert "RESULT:" in text
     sc = (VULN / "ScreenConnect-Commands.ps1").read_text(encoding="ascii")
     assert "DownloadFile" in sc
     assert ".DownloadString(" not in sc
     assert "$wc.DownloadString" not in sc
+
+
+def test_vuln_response_guide_is_ascii_and_tier_organized():
+    guide = REPO / "docs" / "VULN-RESPONSE.md"
+    assert guide.is_file()
+    _assert_ascii(guide)
+    text = guide.read_text(encoding="ascii")
+    assert "Update tiers" in text
+    assert "Tier 1" in text
+    assert "Tier 4" in text
+    assert "$CatalogUpdated" in text
+    assert "TeamViewer" in text
+
+
+def test_read_vuln_catalog_updated_from_installed_script():
+    from workshortcuts.sclauncher import (
+        read_vuln_catalog_updated,
+        vuln_catalog_updated_reminder,
+    )
+
+    script = VULN / "Update-VulnSoftware.ps1"
+    assert read_vuln_catalog_updated(script) == "2026-12-14"
+    win = vuln_catalog_updated_reminder(tray_label="Update launcher", script_path=script)
+    linux = vuln_catalog_updated_reminder(tray_label="Check for updates", script_path=script)
+    assert win.startswith("Catalog last updated: 2026-12-14.")
+    assert "(tray > Update launcher)" in win
+    assert "(tray > Check for updates)" in linux
+    assert "Patching a specific vuln?" in linux

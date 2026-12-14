@@ -157,17 +157,30 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         @($cat | Where-Object { $_.OptionalGroup -eq 'Browsers' }).Id | Should -Not -Contain 'TeamViewer'
     }
 
-    It 'is version 1.4.13, emits RESULT, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.13'
+    It 'is version 1.4.14, emits RESULT, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.14'
+        $CatalogUpdated | Should -Match '^\d{4}-\d{2}-\d{2}$'
         $raw = Get-Content -LiteralPath $script:VulnScript -Raw
         $raw | Should -Match 'RESULT:'
         $raw | Should -Match 'Id = ''TeamViewer'''
         $raw | Should -Match 'CVE-2026-125690'
         $raw | Should -Match 'TV-2026-1017'
+        $raw | Should -Match ('(?m)^\$CatalogUpdated = ''{0}''' -f $CatalogUpdated)
+        $raw | Should -Match 'Catalog last updated:'
         $raw | Should -Not -Match 'Start-Process[^\r\n]*-NoNewWindow[^\r\n]*-WindowStyle'
         $raw | Should -Not -Match 'Start-Process[^\r\n]*-WindowStyle[^\r\n]*-NoNewWindow'
         $bytes = [IO.File]::ReadAllBytes($script:VulnScript)
         @($bytes | Where-Object { $_ -gt 0x7F }).Count | Should -Be 0
+    }
+
+    It 'exposes CatalogUpdated for launcher date parsing' {
+        $CatalogUpdated | Should -Be '2026-12-14'
+        $raw = Get-Content -LiteralPath $script:VulnScript -Raw
+        $parsed = $null
+        if ($raw -match '(?m)^\s*\$CatalogUpdated\s*=\s*''([0-9]{4}-[0-9]{2}-[0-9]{2})''') {
+            $parsed = $Matches[1]
+        }
+        $parsed | Should -Be $CatalogUpdated
     }
 
     It 'ScreenConnect and Automate helpers use DownloadFile not DownloadString' {

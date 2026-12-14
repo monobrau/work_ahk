@@ -414,7 +414,7 @@ Mozilla Firefox
         "Path", "VulnSoftwareUpdate",
         "Script", "Update-VulnSoftware.ps1",
         "UaPrefix", "VulnSoftwareUpdate-bootstrap",
-        "UaVer", "1.4.13",
+        "UaVer", "1.4.14",
         "TimeoutScan", 900000,
         "TimeoutUpdate", 1800000,
         "Flags", "CheckOnly Force ForceAppShutdown IncludeBrowsers ProductMulti NoExit",
@@ -1393,6 +1393,43 @@ LauncherRepoRoot() {
     return ""
 }
 
+VulnCatalogScriptPath() {
+    ; Prefer the script that ships with this launcher install, then ProgramData staging.
+    candidates := []
+    root := LauncherRepoRoot()
+    if (root != "")
+        candidates.Push(root "\VulnSoftwareUpdate\Update-VulnSoftware.ps1")
+    parent := RegExReplace(RTrim(A_ScriptDir, "\"), "\\[^\\]+$", "")
+    if (parent != "" && parent != A_ScriptDir)
+        candidates.Push(parent "\VulnSoftwareUpdate\Update-VulnSoftware.ps1")
+    candidates.Push(EnvGet("ProgramData") "\VulnSoftwareUpdate\Update-VulnSoftware.ps1")
+    for path in candidates {
+        if (path != "" && FileExist(path))
+            return path
+    }
+    return ""
+}
+
+ReadVulnCatalogUpdated(scriptPath := "") {
+    if (scriptPath = "")
+        scriptPath := VulnCatalogScriptPath()
+    if (scriptPath = "" || !FileExist(scriptPath))
+        return ""
+    try text := FileRead(scriptPath, "UTF-8")
+    catch
+        return ""
+    if RegExMatch(text, "m)^\s*\$CatalogUpdated\s*=\s*'([0-9]{4}-[0-9]{2}-[0-9]{2})'", &m)
+        return m[1]
+    return ""
+}
+
+VulnCatalogUpdatedReminder(trayLabel := "Update launcher") {
+    date := ReadVulnCatalogUpdated()
+    if (date = "")
+        return ""
+    return "Catalog last updated: " date ". Patching a specific vuln? Update the launcher first (tray > " trayLabel ") so you have the latest fixes."
+}
+
 GitRun(repo, gitArgs, timeoutSec := 25) {
     stamp := A_TickCount
     bat := A_Temp "\sctool-launcher-git-" stamp ".cmd"
@@ -2017,8 +2054,11 @@ ReflowGui() {
             ch := 52
         else if (key = "HelpBody")
             ch := 280
-        else if (key = "Note")
+        else if (key = "Note") {
             ch := 48
+            if (StrLen(ctrl.Value) > 90)
+                ch := 72
+        }
         else if (key = "Status")
             ch := 36
         else if (key = "BtnDocs" || key = "BtnAffects" || key = "BtnAutomateTicket") {
@@ -2803,6 +2843,11 @@ RefreshOptionEnable(*) {
     note := ToolGet(t, "Note", "")
     if (csOsShell)
         note := csOs " copies the ConnectSecure portal shell command. Paste the Windows install script above; company, environment, and token are read from it and are not saved. Run as root."
+    if InStr(ToolGet(t, "Path", ""), "VulnSoftwareUpdate") {
+        reminder := VulnCatalogUpdatedReminder("Update launcher")
+        if (reminder != "")
+            note := (note != "") ? (note "`n`n" reminder) : reminder
+    }
     gCtrls["Note"].Value := note
     SetCtrlShown(gCtrls["Note"], note != "")
 

@@ -4,6 +4,7 @@ Orchestrator for ConnectSecure-style **Vulnerability Remediation** software upda
 
 Built for endpoints that may **not** have RMM patch management or Intune - ScreenConnect + winget/C2R is the remediation path. Checks what's installed, prints a clear per-product verdict, and can silently update common findings. Reuses existing handlers in this repo where they already exist.
 
+Maintainer guide for the next vendor CVE (catalog Id vs standalone Check/Repair, launcher wiring, live testing): [docs/VULN-RESPONSE.md](../docs/VULN-RESPONSE.md).
 
 ## Ticket products covered
 
