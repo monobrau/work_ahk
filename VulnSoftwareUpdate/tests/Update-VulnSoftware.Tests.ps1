@@ -18,7 +18,8 @@ Describe 'TeamViewer fixed-version branch selection' {
         $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'15.70.1') -Edition Full -Arch x64 -LegacyOs:$false
         $t.Branch | Should -Be '15'
         $t.FixedText | Should -Be '15.84.7'
-        $t.FixedVersion | Should -Be ([version]'15.84.7')
+        (Compare-VulnVersion -Left $t.FixedVersion -Right '15.84.7') | Should -Be 0
+        $t.FixedVersion.Revision | Should -BeGreaterOrEqual 0
         $t.CanDownload | Should -BeTrue
         $t.Url | Should -Match 'TeamViewer_Setup_x64\.exe'
         $t.ManualReason | Should -BeNullOrEmpty
@@ -72,7 +73,7 @@ Describe 'TeamViewer fixed-version branch selection' {
     It 'allows 14.7 Host download to 14.7.48883' {
         $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'14.7.10000') -Edition Host -Arch x86 -LegacyOs:$false
         $t.CanDownload | Should -BeTrue
-        $t.FixedVersion | Should -Be ([version]'14.7.48883')
+        (Compare-VulnVersion -Left $t.FixedVersion -Right '14.7.48883') | Should -Be 0
         $t.Url | Should -Match 'version_14x/TeamViewer_Host_Setup\.exe'
     }
 
@@ -113,37 +114,100 @@ Describe 'TeamViewer preferred install selection' {
         $pick = Select-TeamViewerPreferredInstall -Rows $rows
         $pick.DisplayVersion | Should -Be '15.70.0'
     }
+
+    It 'survives mixed x86/x64 and stale uninstall rows with odd DisplayVersion' {
+        $rows = @(
+            [pscustomobject]@{ Edition = 'Full'; DisplayVersion = '15.76.5'; DisplayName = 'TeamViewer'; Hive = 'WOW6432Node' }
+            [pscustomobject]@{ Edition = 'Full'; DisplayVersion = '15.40.0'; DisplayName = 'TeamViewer'; Hive = 'HKLM64' }
+            [pscustomobject]@{ Edition = 'Full'; DisplayVersion = 'TeamViewer 15'; DisplayName = 'TeamViewer'; Hive = 'stale' }
+            [pscustomobject]@{ Edition = 'Full'; DisplayVersion = $null; DisplayName = 'TeamViewer'; Hive = 'empty' }
+        )
+        { $script:pickMixed = Select-TeamViewerPreferredInstall -Rows $rows } | Should -Not -Throw
+        $script:pickMixed.DisplayVersion | Should -Be '15.76.5'
+    }
 }
 
 Describe 'TeamViewer version compare' {
+    It 'normalizes every parsed version to four parts (PS 5.1 -lt safety)' {
+        foreach ($text in @('15.84.7', '15.76.5.0', '14.7.48883', '9.0.259122')) {
+            $v = ConvertTo-VulnVersion $text
+            $v | Should -Not -BeNullOrEmpty
+            $v.Build | Should -BeGreaterOrEqual 0
+            $v.Revision | Should -BeGreaterOrEqual 0
+        }
+    }
+
+    It 'RENO-APP1: 4-part FileVersion vs 3-part floor does not throw and is behind' {
+        # Real shape: DisplayVersion 15.76.5, FileVersion/ProductVersion 15.76.5.0,
+        # fixed floor [version]15.84.7. Windows PowerShell 5.1 LanguagePrimitives
+        # throws "Argument types do not match" when comparing mismatched field counts.
+        $fileVer = ConvertTo-VulnVersion '15.76.5.0'
+        $displayVer = ConvertTo-VulnVersion '15.76.5'
+        $floor = ConvertTo-VulnVersion '15.84.7'
+        $fileVer.Revision | Should -Be 0
+        $displayVer.Revision | Should -Be 0
+        $floor.Revision | Should -Be 0
+        { $null = Test-VulnVersionOlder -Left $fileVer -Right $floor } | Should -Not -Throw
+        { $null = Test-VulnVersionOlder -Left $displayVer -Right $floor } | Should -Not -Throw
+        (Test-VulnVersionOlder -Left $fileVer -Right $floor) | Should -BeTrue
+        (Test-VulnVersionOlder -Left $displayVer -Right $floor) | Should -BeTrue
+        (Test-VulnVersionOlder -Left $floor -Right $fileVer) | Should -BeFalse
+    }
+
+    It 'RENO-APP1 Full x86 install shape selects target download for 32-bit setup' {
+        $installed = ConvertTo-VulnVersion '15.76.5.0'
+        $t = Get-TeamViewerFixedTarget -InstalledVersion $installed -Edition Full -Arch x86 -LegacyOs:$false
+        $t.FixedText | Should -Be '15.84.7'
+        $t.CanDownload | Should -BeTrue
+        $t.Url | Should -Match 'TeamViewer_Setup\.exe$'
+        $t.Url | Should -Not -Match 'x64'
+        (Test-VulnVersionOlder -Left $installed -Right $t.FixedVersion) | Should -BeTrue
+    }
+
     It 'treats 15.84.7 as current against the fixed floor' {
         $installed = ConvertTo-VulnVersion '15.84.7'
-        $fixed = [version]'15.84.7'
-        ($installed -ge $fixed) | Should -BeTrue
-        ($installed -lt $fixed) | Should -BeFalse
+        $fixed = ConvertTo-VulnVersion '15.84.7'
+        (Test-VulnVersionOlder -Left $installed -Right $fixed) | Should -BeFalse
+        (Compare-VulnVersion -Left $installed -Right $fixed) | Should -Be 0
     }
 
     It 'flags 15.70.0 as needing the 15.84.7 floor' {
         $installed = ConvertTo-VulnVersion '15.70.0'
-        $fixed = [version]'15.84.7'
-        ($installed -lt $fixed) | Should -BeTrue
+        $fixed = ConvertTo-VulnVersion '15.84.7'
+        (Test-VulnVersionOlder -Left $installed -Right $fixed) | Should -BeTrue
     }
 
     It 'accepts a newer patch above the fixed floor' {
         $installed = ConvertTo-VulnVersion '15.84.8'
-        $fixed = [version]'15.84.7'
-        ($installed -ge $fixed) | Should -BeTrue
+        $fixed = ConvertTo-VulnVersion '15.84.7'
+        (Test-VulnVersionOlder -Left $installed -Right $fixed) | Should -BeFalse
+        (Compare-VulnVersion -Left $installed -Right $fixed) | Should -BeGreaterThan 0
     }
 
     It 'parses four-part 14.7 and 13.2 fixed versions' {
-        (ConvertTo-VulnVersion '14.7.48883') | Should -Be ([version]'14.7.48883')
-        (ConvertTo-VulnVersion '13.2.36233') | Should -Be ([version]'13.2.36233')
-        ((ConvertTo-VulnVersion '14.7.40000') -lt [version]'14.7.48883') | Should -BeTrue
+        (Compare-VulnVersion -Left (ConvertTo-VulnVersion '14.7.48883') -Right '14.7.48883') | Should -Be 0
+        (Compare-VulnVersion -Left (ConvertTo-VulnVersion '13.2.36233') -Right '13.2.36233') | Should -Be 0
+        (Test-VulnVersionOlder -Left (ConvertTo-VulnVersion '14.7.40000') -Right '14.7.48883') | Should -BeTrue
     }
 
     It 'compares legacy 15.64.12 correctly' {
-        ((ConvertTo-VulnVersion '15.64.11') -lt [version]'15.64.12') | Should -BeTrue
-        ((ConvertTo-VulnVersion '15.64.12') -ge [version]'15.64.12') | Should -BeTrue
+        (Test-VulnVersionOlder -Left (ConvertTo-VulnVersion '15.64.11') -Right '15.64.12') | Should -BeTrue
+        (Test-VulnVersionOlder -Left (ConvertTo-VulnVersion '15.64.12') -Right '15.64.12') | Should -BeFalse
+    }
+}
+
+Describe 'Vuln error diagnostics' {
+    It 'Format-VulnErrorDetail includes type, line, and stack' {
+        $err = $null
+        try { throw [ArgumentException]::new('Argument types do not match') }
+        catch { $err = $_ }
+        $info = Format-VulnErrorDetail -ErrorRecord $err
+        $info.Brief | Should -Match 'ArgumentException'
+        $info.Brief | Should -Match 'Argument types do not match'
+        $info.Brief | Should -Match 'line'
+        $info.TypeName | Should -Match 'ArgumentException'
+        $info.ScriptStackTrace | Should -Not -BeNullOrEmpty
+        $info.Line | Should -Match '^\d+$'
     }
 }
 
@@ -157,8 +221,8 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         @($cat | Where-Object { $_.OptionalGroup -eq 'Browsers' }).Id | Should -Not -Contain 'TeamViewer'
     }
 
-    It 'is version 1.4.14, emits RESULT, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.14'
+    It 'is version 1.4.15, emits RESULT, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.15'
         $CatalogUpdated | Should -Match '^\d{4}-\d{2}-\d{2}$'
         $raw = Get-Content -LiteralPath $script:VulnScript -Raw
         $raw | Should -Match 'RESULT:'
