@@ -58,7 +58,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.18'
+$ScriptVersion = '1.4.19'
 # Bump whenever the catalog changes (new Id, floor, URL, or Method). Launchers read this.
 $CatalogUpdated = '2026-12-14'
 $MyToolsRepo = 'monobrau/work_ahk'
@@ -1870,14 +1870,136 @@ function Save-TeamViewerInstaller {
     return $dest
 }
 
+function Test-WindowsInstallerBusy {
+    # True when a Windows Installer transaction or TeamViewer setup is active.
+    try {
+        $inProg = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress' -ErrorAction SilentlyContinue
+        if ($inProg) { return $true }
+    }
+    catch { }
+
+    try {
+        $mutex = [Threading.Mutex]::OpenExisting('Global\_MSIExecute')
+        if ($mutex) {
+            try { $mutex.Dispose() } catch { }
+            return $true
+        }
+    }
+    catch {
+        # WaitHandleCannotBeOpenedException => mutex absent (idle). Other errors: fall through.
+        if ($_.Exception -and $_.Exception.GetType().Name -ne 'WaitHandleCannotBeOpenedException') {
+            # keep scanning processes
+        }
+    }
+
+    try {
+        $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='msiexec.exe'" -ErrorAction SilentlyContinue)
+        foreach ($p in $procs) {
+            $cmd = [string]$p.CommandLine
+            if ($cmd -match '(?i)\s/([iufxp]|package|update)\b') { return $true }
+        }
+    }
+    catch {
+        try {
+            $procs = @(Get-WmiObject -Class Win32_Process -Filter "Name='msiexec.exe'" -ErrorAction SilentlyContinue)
+            foreach ($p in $procs) {
+                $cmd = [string]$p.CommandLine
+                if ($cmd -match '(?i)\s/([iufxp]|package|update)\b') { return $true }
+            }
+        }
+        catch { }
+    }
+
+    try {
+        $tvSetup = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.ProcessName -match '(?i)^TeamViewer_Setup' -or
+                $_.ProcessName -match '(?i)^TeamViewer_Host_Setup'
+            })
+        if ($tvSetup.Count -gt 0) { return $true }
+    }
+    catch { }
+
+    return $false
+}
+
+function Wait-WindowsInstallerIdle {
+    param(
+        [int]$TimeoutSec = 600,
+        [int]$PollSec = 5
+    )
+    if ($TimeoutSec -lt 1) { $TimeoutSec = 1 }
+    if ($PollSec -lt 1) { $PollSec = 1 }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    if (-not (Test-WindowsInstallerBusy)) {
+        return [pscustomobject]@{ Idle = $true; WaitedSec = 0; TimedOut = $false }
+    }
+    Write-VulnLog ("Waiting for Windows Installer / TeamViewer setup to finish (timeout {0}s)." -f $TimeoutSec)
+    $start = Get-Date
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds $PollSec
+        if (-not (Test-WindowsInstallerBusy)) {
+            $waited = [int]((Get-Date) - $start).TotalSeconds
+            Write-VulnLog ("Windows Installer idle after {0}s." -f $waited)
+            return [pscustomobject]@{ Idle = $true; WaitedSec = $waited; TimedOut = $false }
+        }
+    }
+    $waited = [int]((Get-Date) - $start).TotalSeconds
+    Write-VulnLog ("Windows Installer still busy after {0}s; continuing." -f $waited) 'WARN'
+    return [pscustomobject]@{ Idle = $false; WaitedSec = $waited; TimedOut = $true }
+}
+
+function Test-InstallerExitCodeBusy {
+    param(
+        [int]$ExitCode,
+        [string]$StdOut = '',
+        [string]$StdErr = ''
+    )
+    if ($ExitCode -eq 1618) { return $true }
+    $text = (([string]$StdOut) + ' ' + ([string]$StdErr))
+    if ($text -match '(?i)Another installation is already in progress|error\s*1618|ERROR_INSTALL_ALREADY_RUNNING') {
+        return $true
+    }
+    return $false
+}
+
+function Test-TeamViewerShouldPollAfterVendorExit {
+    param([int]$ExitCode)
+    # Exit 2 is common when the EXE hands off to a background/MSI phase.
+    return ($ExitCode -eq 2)
+}
+
+function Wait-TeamViewerVersionAtLeast {
+    param(
+        [version]$MinVersion,
+        [int]$TimeoutSec = 120,
+        [int]$IntervalSec = 5
+    )
+    if ($TimeoutSec -lt 1) { $TimeoutSec = 1 }
+    if ($IntervalSec -lt 1) { $IntervalSec = 1 }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $last = $null
+    while ($true) {
+        $last = Get-TeamViewerInstall
+        if ($last -and $last.Version -and $MinVersion -and -not (Test-VulnVersionOlder -Left $last.Version -Right $MinVersion)) {
+            return $last
+        }
+        if ((Get-Date) -ge $deadline) { break }
+        Start-Sleep -Seconds $IntervalSec
+    }
+    return $last
+}
+
 function Install-TeamViewerSilent {
     param([string]$Path)
+    Wait-WindowsInstallerIdle -TimeoutSec 600 | Out-Null
     Write-VulnLog ("Running silent TeamViewer installer: {0} /S" -f $Path)
     Write-VulnLog 'NOTE: This update drops active TeamViewer sessions.' 'WARN'
     $p = Start-Process -FilePath $Path -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
     $code = 0
     if ($p -and $null -ne $p.ExitCode) { $code = [int]$p.ExitCode }
     Write-VulnLog ("TeamViewer installer exit code: {0}" -f $code)
+    # Vendor EXE often exits before nested msiexec finishes (exit 2 on corporate/MSI hosts).
+    Wait-WindowsInstallerIdle -TimeoutSec 600 | Out-Null
     return $code
 }
 
@@ -1979,13 +2101,32 @@ function Update-TeamViewerViaWinget {
     param(
         [string]$WingetPath,
         [string]$WingetId,
-        [version]$FixedVersion
+        [version]$FixedVersion,
+        [int]$MaxAttempts = 3
     )
     if (-not $WingetPath -or [string]::IsNullOrWhiteSpace($WingetId)) {
         return [pscustomobject]@{ Ok = $false; Detail = 'winget unavailable' }
     }
+    if ($MaxAttempts -lt 1) { $MaxAttempts = 1 }
     Write-VulnLog ("Trying winget fallback for {0}" -f $WingetId)
-    $up = Update-WingetPackage -WingetPath $WingetPath -WingetId $WingetId
+    # No separate vendor-MSI path: official MSIs need CUSTOMCONFIGID/ASSIGNMENTID and
+    # can reassign or drop branding if mis-parameterized. In-place EXE /S already
+    # preserves assignment/config/ID; winget serves the MSI update package for MSI
+    # installs. Wait/retry on 1618 is the safe fix for overlapping installer transactions.
+    $up = $null
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        Wait-WindowsInstallerIdle -TimeoutSec 600 | Out-Null
+        $up = Update-WingetPackage -WingetPath $WingetPath -WingetId $WingetId
+        $busy = Test-InstallerExitCodeBusy -ExitCode ([int]$up.ExitCode) -StdOut $up.StdOut -StdErr $up.StdErr
+        if (-not $busy) { break }
+        Write-VulnLog ("winget/msiexec 1618 (another install in progress) attempt {0}/{1}." -f $attempt, $MaxAttempts) 'WARN'
+        if ($attempt -ge $MaxAttempts) { break }
+        $backoff = 30 * $attempt
+        Wait-WindowsInstallerIdle -TimeoutSec 600 | Out-Null
+        Write-VulnLog ("Backing off {0}s before winget retry." -f $backoff)
+        Start-Sleep -Seconds $backoff
+    }
+    Wait-WindowsInstallerIdle -TimeoutSec 300 | Out-Null
     $after = Get-TeamViewerInstall
     if (-not $after -or -not $after.Version) {
         return [pscustomobject]@{ Ok = $false; Detail = ("winget exit {0}; could not re-read TeamViewer version" -f $up.ExitCode) }
@@ -2026,6 +2167,7 @@ function Invoke-TeamViewerCatalogItem {
     [void]$notes.Add(("Detected {0} {1} ({2}, arch {3})." -f $install.DisplayName, $install.VersionText, $install.Edition, $install.Arch))
     if ($install.Corporate) {
         [void]$notes.Add('Corporate/MSI or custom config ID detected. Update uses in-place silent installer only (no uninstall/reassign) to keep assignment, config, and ID.')
+        [void]$notes.Add('No direct vendor-MSI fallback: MSI needs customer CUSTOMCONFIGID/ASSIGNMENTID; wrong properties risk reassignment. EXE /S plus winget MSI package with installer-idle wait/1618 retry is the safe path.')
         if ($install.CustomConfigId) { [void]$notes.Add(("CustomConfigID present ({0})." -f $install.CustomConfigId)) }
         if ($install.ClientId) { [void]$notes.Add(("Existing ClientID {0} will be preserved by in-place upgrade." -f $install.ClientId)) }
     }
@@ -2081,11 +2223,19 @@ function Invoke-TeamViewerCatalogItem {
     try {
         $fileName = [IO.Path]::GetFileName(([Uri]$target.Url).AbsolutePath)
         if ([string]::IsNullOrWhiteSpace($fileName)) { $fileName = 'TeamViewer_Setup.exe' }
+        Wait-WindowsInstallerIdle -TimeoutSec 600 | Out-Null
         $installer = Save-TeamViewerInstaller -Url $target.Url -WorkDir $workDir -FileName $fileName
         $code = Install-TeamViewerSilent -Path $installer
         Sync-TeamViewerServiceAfterUpdate -PriorSnapshot $svcSnap | Out-Null
-        Start-Sleep -Seconds 3
-        $after = Get-TeamViewerInstall
+        $after = $null
+        if (Test-TeamViewerShouldPollAfterVendorExit -ExitCode $code) {
+            Write-VulnLog ("Vendor setup exit {0}; polling installed version before winget fallback." -f $code)
+            $after = Wait-TeamViewerVersionAtLeast -MinVersion $target.FixedVersion -TimeoutSec 120 -IntervalSec 5
+        }
+        else {
+            Start-Sleep -Seconds 3
+            $after = Get-TeamViewerInstall
+        }
         if ($after -and $after.Version -and -not (Test-VulnVersionOlder -Left $after.Version -Right $target.FixedVersion)) {
             $updatedOk = $true
             $detailExtra = ("Vendor installer exit {0}; now {1}." -f $code, $after.VersionText)
