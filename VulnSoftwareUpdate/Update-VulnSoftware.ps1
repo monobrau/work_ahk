@@ -58,7 +58,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.16'
+$ScriptVersion = '1.4.17'
 # Bump whenever the catalog changes (new Id, floor, URL, or Method). Launchers read this.
 $CatalogUpdated = '2026-12-14'
 $MyToolsRepo = 'monobrau/work_ahk'
@@ -1573,7 +1573,9 @@ function Get-TeamViewerInstall {
 
     if ($rows.Count -eq 0) { return $null }
 
-    $pick = Select-TeamViewerPreferredInstall -Rows @($rows)
+    # Pass ToArray(); never wrap a List[object] variable in an @() array subexpression:
+    # Windows PowerShell 5.1 throws ArgumentException 'Argument types do not match' (RENO-APP1).
+    $pick = Select-TeamViewerPreferredInstall -Rows ($rows.ToArray())
     $exePath = [string]$pick.ExePath
     if (-not $exePath -and $pick.InstallLocation) {
         $candidate = Join-Path $pick.InstallLocation 'TeamViewer.exe'
@@ -1613,8 +1615,7 @@ function Get-TeamViewerInstall {
 function Select-TeamViewerPreferredInstall {
     param($Rows)
     # Prefer Host when both Full and Host appear (corporate Host is the managed endpoint).
-    # Never Sort-Object on [version]: PS 5.1 Sort-Object throws "Argument types do not match"
-    # even for four-part Version keys (RENO-APP1 failure at Get-TeamViewerInstall -> here).
+    # Callers must pass an array (List.ToArray()); do not wrap a List[object] in @() on PS 5.1.
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($r in @($Rows)) {
         if ($null -eq $r) { continue }
