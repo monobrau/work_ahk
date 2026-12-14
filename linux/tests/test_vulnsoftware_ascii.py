@@ -26,7 +26,7 @@ def test_update_vulnsoftware_mentions_teamviewer_and_cve():
     assert "Id = 'TeamViewer'" in text
     assert "CVE-2026-125690" in text
     assert "TV-2026-1017" in text
-    assert "$ScriptVersion = '1.4.16'" in text
+    assert "$ScriptVersion = '1.4.17'" in text
     assert "$CatalogUpdated = '2026-12-14'" in text
     assert "Catalog last updated:" in text
     assert "RESULT:" in text

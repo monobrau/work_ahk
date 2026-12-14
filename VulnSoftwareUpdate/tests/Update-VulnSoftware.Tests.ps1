@@ -281,8 +281,8 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         @($cat | Where-Object { $_.OptionalGroup -eq 'Browsers' }).Id | Should -Not -Contain 'TeamViewer'
     }
 
-    It 'is version 1.4.16, emits RESULT, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.16'
+    It 'is version 1.4.17, emits RESULT, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.17'
         $CatalogUpdated | Should -Match '^\d{4}-\d{2}-\d{2}$'
         $raw = Get-Content -LiteralPath $script:VulnScript -Raw
         $raw | Should -Match 'RESULT:'
@@ -295,6 +295,12 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         $raw | Should -Not -Match 'Start-Process[^\r\n]*-WindowStyle[^\r\n]*-NoNewWindow'
         $bytes = [IO.File]::ReadAllBytes($script:VulnScript)
         @($bytes | Where-Object { $_ -gt 0x7F }).Count | Should -Be 0
+    }
+
+    It 'never wraps a List[object] variable in @() (PS 5.1 throws Argument types do not match)' {
+        $raw = Get-Content -LiteralPath $script:VulnScript -Raw
+        # Case-sensitive: do not flag @($Rows) parameter unwrap (array), only List vars like @($rows).
+        $raw | Should -Not -Match '(?-i)@\(\$(rows|all|hostRows|hits|unique|script:Results)\)'
     }
 
     It 'exposes CatalogUpdated for launcher date parsing' {
