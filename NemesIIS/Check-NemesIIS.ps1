@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.7).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.8).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -71,7 +71,9 @@ param(
     [switch]$NoPause,
     [switch]$Exit,
     [switch]$NoExit,
-    [switch]$CalledFromRepair
+    [switch]$CalledFromRepair,
+    # Automate-friendly bag of extra switch tokens (e.g. "-NoPause"). Empty / @Var@ leftovers ignored.
+    [string]$ExtraSwitches = ''
 )
 
 Set-StrictMode -Off
@@ -79,8 +81,46 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
+$script:CheckSuiteVersion = '1.3.8'
 $script:CheckLogFile = $null
 $script:CheckLogWriter = $null
+$script:CheckLastResultLine = $null
+
+function Resolve-CheckAutomateText {
+    param([string]$Value, [string]$Default = '')
+    if ($null -eq $Value) { return $Default }
+    $t = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($t)) { return $Default }
+    if ($t -match '^@[^@]+@$') { return $Default }
+    return $t
+}
+
+function Get-CheckAutomateArgTokens {
+    param([string]$Raw)
+    $t = Resolve-CheckAutomateText -Value $Raw -Default ''
+    if (-not $t) { return @() }
+    return @($t -split '\s+' | Where-Object { $_ -and $_ -notmatch '^@[^@]+@$' })
+}
+
+function Set-CheckExtraSwitchFlags {
+    param([string]$Raw)
+    foreach ($tok in @(Get-CheckAutomateArgTokens -Raw $Raw)) {
+        $name = $null
+        switch -Regex ($tok) {
+            '(?i)^-?Exit$' { $name = 'Exit' }
+            '(?i)^-?NoExit$' { $name = 'NoExit' }
+            '(?i)^-?NoPause$' { $name = 'NoPause' }
+            '(?i)^-?CalledFromRepair$' { $name = 'CalledFromRepair' }
+            default {
+                Write-Host ("Ignoring unknown ExtraSwitches token: {0}" -f $tok)
+            }
+        }
+        if ($name) { Set-Variable -Name $name -Value $true -Scope Script }
+    }
+}
+
+Set-CheckExtraSwitchFlags -Raw $ExtraSwitches
+$ReportFolder = Resolve-CheckAutomateText -Value $ReportFolder -Default (Join-Path $env:PUBLIC 'NemesIIS-Check')
 
 function Write-CheckLog {
     param([string]$Message)
@@ -144,6 +184,40 @@ function Close-CheckLog {
         catch { }
         $script:CheckLogWriter = $null
     }
+}
+
+function Write-CheckLastResultJson {
+    param(
+        [System.Collections.IDictionary]$Data,
+        [string]$Folder = $(Join-Path $env:ProgramData 'NemesIIS-Repair')
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $Folder)) {
+            New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+        }
+        $path = Join-Path $Folder 'last-result.json'
+        $json = ($Data | ConvertTo-Json -Compress -Depth 6)
+        [IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding $false))
+        return $path
+    }
+    catch {
+        return $null
+    }
+}
+
+function Write-CheckAutomateFooter {
+    param(
+        [string]$ResultLine,
+        [System.Collections.IDictionary]$Summary,
+        [string]$LogPath
+    )
+    $script:CheckLastResultLine = $ResultLine
+    if ($LogPath) { Write-Host ("Full log: {0}" -f $LogPath) }
+    if (-not $CalledFromRepair) {
+        $jsonPath = Write-CheckLastResultJson -Data $Summary
+        if ($jsonPath) { Write-Host ("Result JSON: {0}" -f $jsonPath) }
+    }
+    Write-Host $ResultLine
 }
 
 function Complete-NemesIISRun {
@@ -1624,13 +1698,16 @@ $allGaps     = @($Results | ForEach-Object { $_.Gaps } | Where-Object { $_ } | S
 Write-Host ''
 if ($reviewCount) {
     $overall = 'REVIEW'; $exitCode = 1
-    Write-Host "  RESULT: REVIEW - $reviewCount check(s) found items to look at. These are leads, not proof of compromise." -ForegroundColor Red
+    $resultLine = "RESULT: REVIEW - $reviewCount check(s) found items to look at. These are leads, not proof of compromise."
+    Write-Host "  $resultLine" -ForegroundColor Red
 } elseif ($gapCount) {
     $overall = 'INCOMPLETE'; $exitCode = 2
-    Write-Host "  RESULT: INCOMPLETE - nothing found, but $gapCount check(s) were missing data (see GAP lines). Machine-key theft spawns no process to observe." -ForegroundColor Yellow
+    $resultLine = "RESULT: INCOMPLETE - nothing found, but $gapCount check(s) were missing data (see GAP lines). Machine-key theft spawns no process to observe."
+    Write-Host "  $resultLine" -ForegroundColor Yellow
 } else {
     $overall = 'NO_EVIDENCE_FOUND'; $exitCode = 0
-    Write-Host "  RESULT: NO_EVIDENCE_FOUND - no NemesIIS indicators found since $Since. Note: machine-key theft spawns no process; absence of process evidence is not proof the server was never compromised." -ForegroundColor Green
+    $resultLine = "RESULT: NO_EVIDENCE_FOUND - no NemesIIS indicators found since $Since. Note: machine-key theft spawns no process; absence of process evidence is not proof the server was never compromised."
+    Write-Host "  $resultLine" -ForegroundColor Green
 }
 
 # Telemetry gaps for NO_EVIDENCE_FOUND / INCOMPLETE (IIS logging, unreadable paths, Event Log, ...)
@@ -1664,6 +1741,7 @@ if ($iis2) {
     }
 }
 
+$csv = $null
 try {
     New-Item -ItemType Directory -Path $ReportFolder -Force | Out-Null
     $csv = Join-Path $ReportFolder ("NemesIIS-{0}-{1:yyyyMMdd-HHmmss}.csv" -f $env:COMPUTERNAME, (Get-Date))
@@ -1680,15 +1758,27 @@ try {
 } catch {
     Write-Host "  Could not save the report: $($_.Exception.Message)" -ForegroundColor Yellow
 }
-if ($logPath) {
-    Write-Host "  Full log: $logPath" -ForegroundColor White
-}
 Write-Host ''
 
 # Keep the window open when run by a person (e.g. right-click > Run with PowerShell).
 # Skipped for RMM/scheduled runs, which are non-interactive, or when -NoPause, -Exit or -NoExit is given.
+# Never prompt under ConnectWise Automate (SYSTEM / non-interactive / no console).
 if (-not $NoPause -and -not $Exit -and -not $NoExit -and [Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
     Write-Host '  Press Enter to close this window...' -ForegroundColor White
     [void](Read-Host)
 }
+
+# Automate truncates %shellresult%; emit RESULT as the final stdout line (after optional pause).
+Write-CheckAutomateFooter -ResultLine $resultLine -LogPath $logPath -Summary ([ordered]@{
+        Timestamp    = (Get-Date).ToString('o')
+        Computer     = $env:COMPUTERNAME
+        Script       = 'Check-NemesIIS'
+        SuiteVersion = $script:CheckSuiteVersion
+        Result       = $overall
+        ExitCode     = $exitCode
+        ReviewCount  = $reviewCount
+        GapCount     = $gapCount
+        ReportCsv    = $csv
+        LogPath      = $logPath
+    })
 Complete-NemesIISRun $exitCode

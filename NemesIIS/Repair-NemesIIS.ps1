@@ -125,7 +125,10 @@ param(
     [switch]$InterimMitigate,
     [switch]$ConvertExplicitKeysToAutoGen,
     [switch]$NoExit,
-    [switch]$Exit
+    [switch]$Exit,
+    # Automate-friendly bag of extra switch tokens (e.g. "-Reboot -SaveEvidence").
+    # Empty / leftover @Variable@ tokens are ignored so Automate substitution cannot break parsing.
+    [string]$ExtraSwitches = ''
 )
 
 Set-StrictMode -Off
@@ -133,17 +136,72 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.7'
+$ScriptVersion = '1.3.8'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
 $script:NrSingleInstanceName = 'Global\NemesIIS-Repair-1.3'
+$script:NrLastResultLine = $null
+$script:NrLogFile = $null
+$script:NrLogWriter = $null
+
+function Resolve-NrAutomateText {
+    # ConnectWise Automate substitutes @Var@; missing vars can leave the literal token.
+    param([string]$Value, [string]$Default = '')
+    if ($null -eq $Value) { return $Default }
+    $t = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($t)) { return $Default }
+    if ($t -match '^@[^@]+@$') { return $Default }
+    return $t
+}
+
+function Get-NrAutomateArgTokens {
+    # Split an Automate ExtraSwitches string into switch tokens; drop blanks and @Var@ leftovers.
+    param([string]$Raw)
+    $t = Resolve-NrAutomateText -Value $Raw -Default ''
+    if (-not $t) { return @() }
+    return @($t -split '\s+' | Where-Object { $_ -and $_ -notmatch '^@[^@]+@$' })
+}
+
+function Set-NrExtraSwitchFlags {
+    param([string]$Raw)
+    foreach ($tok in @(Get-NrAutomateArgTokens -Raw $Raw)) {
+        $name = $null
+        switch -Regex ($tok) {
+            '(?i)^-?CheckOnly$' { $name = 'CheckOnly' }
+            '(?i)^-?Reboot$' { $name = 'Reboot' }
+            '(?i)^-?SaveEvidence$' { $name = 'SaveEvidence' }
+            '(?i)^-?PublicFacing$' { $name = 'PublicFacing' }
+            '(?i)^-?Internal$' { $name = 'Internal' }
+            '(?i)^-?Exit$' { $name = 'Exit' }
+            '(?i)^-?NoExit$' { $name = 'NoExit' }
+            '(?i)^-?AuditAspKeysOnly$' { $name = 'AuditAspKeysOnly' }
+            '(?i)^-?RotateAspKeysOnly$' { $name = 'RotateAspKeysOnly' }
+            '(?i)^-?AuditAspKeys$' { $name = 'AuditAspKeys' }
+            '(?i)^-?RotateAspKeys$' { $name = 'RotateAspKeys' }
+            '(?i)^-?AspKeysOnly$' { $name = 'AspKeysOnly' }
+            '(?i)^-?InterimMitigate$' { $name = 'InterimMitigate' }
+            '(?i)^-?ConvertExplicitKeysToAutoGen$' { $name = 'ConvertExplicitKeysToAutoGen' }
+            '(?i)^-?IgnoreExchange$' { $name = 'IgnoreExchange' }
+            '(?i)^-?IgnoreRds$' { $name = 'IgnoreRds' }
+            '(?i)^-?IgnoreCluster$' { $name = 'IgnoreCluster' }
+            '(?i)^-?IgnoreSharePoint$' { $name = 'IgnoreSharePoint' }
+            default {
+                Write-Host ("Ignoring unknown ExtraSwitches token: {0}" -f $tok)
+            }
+        }
+        if ($name) { Set-Variable -Name $name -Value $true -Scope Script }
+    }
+}
+
+# Apply Automate ExtraSwitches before convenience aliases so *Only aliases still work.
+Set-NrExtraSwitchFlags -Raw $ExtraSwitches
+$GitHubRef = Resolve-NrAutomateText -Value $GitHubRef -Default 'main'
+$ConfirmHost = Resolve-NrAutomateText -Value $ConfirmHost -Default ''
 
 # Convenience aliases for keys-only modes
 if ($AuditAspKeysOnly) { $AspKeysOnly = $true; $AuditAspKeys = $true }
 if ($RotateAspKeysOnly) { $AspKeysOnly = $true; $RotateAspKeys = $true }
-$script:NrLogFile = $null
-$script:NrLogWriter = $null
 
 function Write-NrLog {
     param(
@@ -220,6 +278,41 @@ function Close-NrLog {
         catch { }
         $script:NrLogWriter = $null
     }
+}
+
+function Write-NrLastResultJson {
+    # Small machine-readable summary for ConnectWise Automate EDFs / monitors.
+    # Full detail stays in Logs\; this file is overwritten each run.
+    param(
+        [System.Collections.IDictionary]$Data,
+        [string]$Folder = $(Join-Path $env:ProgramData 'NemesIIS-Repair')
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $Folder)) {
+            New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+        }
+        $path = Join-Path $Folder 'last-result.json'
+        $json = ($Data | ConvertTo-Json -Compress -Depth 6)
+        [IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding $false))
+        return $path
+    }
+    catch {
+        return $null
+    }
+}
+
+function Write-NrAutomateFooter {
+    # Automate truncates %shellresult%; keep RESULT as the final stdout line.
+    param(
+        [string]$ResultLine,
+        [System.Collections.IDictionary]$Summary,
+        [string]$LogPath
+    )
+    $script:NrLastResultLine = $ResultLine
+    if ($LogPath) { Write-Host ("Full log: {0}" -f $LogPath) }
+    $jsonPath = Write-NrLastResultJson -Data $Summary
+    if ($jsonPath) { Write-Host ("Result JSON: {0}" -f $jsonPath) }
+    Write-Host $ResultLine
 }
 
 function Test-NrShouldExitProcess {
@@ -3099,7 +3192,16 @@ if ($logPath) {
 $lock = Test-NrEnterSingleInstance
 if (-not $lock.Acquired) {
     Write-NrLog 'RESULT: ALREADY_RUNNING - another NemesIIS repair instance holds the lock.' 'ERROR'
-    Write-Host 'RESULT: ALREADY_RUNNING'
+    $alreadyLine = 'RESULT: ALREADY_RUNNING'
+    Write-NrAutomateFooter -ResultLine $alreadyLine -LogPath $logPath -Summary ([ordered]@{
+            Timestamp    = (Get-Date).ToString('o')
+            Computer     = $env:COMPUTERNAME
+            Script       = 'Repair-NemesIIS'
+            SuiteVersion = $ScriptVersion
+            Result       = 'ALREADY_RUNNING'
+            ExitCode     = 1
+            LogPath      = $logPath
+        })
     Close-NrLog
     Complete-NemesIISRepair 1
     return
@@ -3222,9 +3324,19 @@ if ($AspKeysOnly) {
     Write-Host ("InterimMitigate: {0}" -f $interimSummary)
     Write-Host ("Exit code: {0} ({1})" -f $finalCode, $(if ($finalCode -eq 0) { 'ok' } else { 'error' }))
     $resultLine = ("RESULT: AspKeysOnly exit={0} keys={1} compromise={2}" -f $finalCode, $aspKeysSummary, $script:NrCompromiseSummary)
-    Write-Host $resultLine
-    if ($logPath) { Write-Host "Full log: $logPath" }
     Write-Host '================================================================================'
+    Write-NrAutomateFooter -ResultLine $resultLine -LogPath $logPath -Summary ([ordered]@{
+            Timestamp    = (Get-Date).ToString('o')
+            Computer     = $env:COMPUTERNAME
+            Script       = 'Repair-NemesIIS'
+            SuiteVersion = $ScriptVersion
+            Mode         = 'AspKeysOnly'
+            Result       = $resultLine
+            ExitCode     = $finalCode
+            Keys         = $aspKeysSummary
+            Compromise   = $script:NrCompromiseSummary
+            LogPath      = $logPath
+        })
     Write-Host ''
     Close-NrLog
     Release-NrSingleInstance
@@ -3736,18 +3848,33 @@ $statusText = switch ($finalCode) {
     3 { 'patched, restart needed' }
 }
 Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
-# Machine-readable summary line for ScreenConnect/RMM parsing
+# Machine-readable summary line for ScreenConnect / Automate / RMM parsing
 $resultDotnetToken = if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { [string]$dotnetCode }
 $resultSystemWebToken = if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } elseif ($systemWebResultToken -eq 'PendingRestart') { 'PendingRestart' } else { 'OK' }
+$restartToken = if ($doReboot) { 'SCHEDULED' } elseif ($restartNeeded) { 'NEEDED' } else { 'NO' }
+$iis2Token = if ($iis2bleedSummary -match 'not affected|covered|PendingRestart|staged') { 'OK' } else { 'CHECK' }
 $resultLine = ('RESULT: exit={0} oob={1} dotnet={2} systemweb={3} restart={4} keys={5} compromise={6} iis2bleed={7}' -f `
     $finalCode, $oobStatus, $resultDotnetToken, $resultSystemWebToken, `
-    $(if ($doReboot) { 'SCHEDULED' } elseif ($restartNeeded) { 'NEEDED' } else { 'NO' }), `
-    $aspKeysSummary, $script:NrCompromiseSummary, $(if ($iis2bleedSummary -match 'not affected|covered|PendingRestart|staged') { 'OK' } else { 'CHECK' }))
-Write-Host $resultLine
-if ($logPath) {
-    Write-Host "Full log: $logPath"
-}
+    $restartToken, $aspKeysSummary, $script:NrCompromiseSummary, $iis2Token)
 Write-Host '================================================================================'
+Write-NrAutomateFooter -ResultLine $resultLine -LogPath $logPath -Summary ([ordered]@{
+        Timestamp    = (Get-Date).ToString('o')
+        Computer     = $env:COMPUTERNAME
+        Script       = 'Repair-NemesIIS'
+        SuiteVersion = $ScriptVersion
+        Result       = $resultLine
+        ExitCode     = $finalCode
+        Oob          = $oobStatus
+        Dotnet       = $resultDotnetToken
+        SystemWeb    = $resultSystemWebToken
+        Restart      = $restartToken
+        Keys         = $aspKeysSummary
+        Compromise   = $script:NrCompromiseSummary
+        Iis2Bleed    = $iis2Token
+        StrongIoc    = [bool]$script:NrStrongCompromise
+        CheckOnly    = [bool]$CheckOnly
+        LogPath      = $logPath
+    })
 Write-Host ''
 
 Close-NrLog

@@ -270,12 +270,12 @@ Tools := [
         "Path", "NemesIIS",
         "Script", "Repair-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-Repair-bootstrap",
-        "UaVer", "1.3.7",
+        "UaVer", "1.3.8",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
         "Flags", "CheckOnly AutoReboot SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys NoExit AlwaysNote",
-        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
-        "ClipboardNote", "NOTE: NemesIIS repair v1.3.7 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error."
+        "Note", "Needs admin. Both fixes need a restart. Auto reboot restarts only public-facing IIS machines (a public client IP in the last 7 days of IIS logs); all others are patched and not restarted. Save evidence snapshots the machine and runs the compromise check into %ProgramData%\NemesIIS-Repair first (adds several minutes). Interim iis2bleed mitigate disables HTTP/2+3 until reboot. Convert explicit machineKey to AutoGen is single-server only. ASP.NET keys: Off (CheckOnly still audits when IIS is present), Audit only, Rotate with repair (after patches), or Rotate keys only (skips patching, recycles app pools). Never prints raw key material. For -PublicFacing or -Internal, use NemesIIS\ScreenConnect-Commands.ps1. For ConnectWise Automate, use NemesIIS\AUTOMATE.md. Exit 0 = patched, 3 = restart needed, 2 = missing or no fix for this Windows, 1 = error. 2-hour timeout.",
+        "ClipboardNote", "NOTE: NemesIIS repair v1.3.8 (CVE-2026-105519 + CVE-2026-142748 + optional ASP.NET machineKey audit/rotate + iis2bleed mitigate). -Reboot restarts public-facing IIS only. Exit 0 patched, 3 restart needed, 2 missing/no fix, 1 error. Automate: see NemesIIS/AUTOMATE.md."
     ),
     Map(
         "Category", "Updates",
@@ -923,12 +923,12 @@ HP Support Assistant AppX
         "Path", "NemesIIS",
         "Script", "Check-NemesIIS.ps1",
         "UaPrefix", "NemesIIS-bootstrap",
-        "UaVer", "1.3.7",
+        "UaVer", "1.3.8",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 1800000,
         "Flags", "ScanOnly NoExit AlwaysNote",
-        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run NemesIIS repair / the .NET updater for that.",
-        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check"
+        "Note", "Read-only. Needs admin. Exit 0 = clean, 1 = review (leads, not proof), 2 = incomplete or not elevated. Can take several minutes on a busy server. A missing CVE-2026-142748 patch counts as review; run NemesIIS repair / the .NET updater for that. For ConnectWise Automate, use NemesIIS/AUTOMATE.md.",
+        "ClipboardNote", "NOTE: Read-only NemesIIS check (script by JV). Exit 0 NO_EVIDENCE_FOUND, 1 review, 2 incomplete. CSV: C:\Users\Public\NemesIIS-Check. Automate: see NemesIIS/AUTOMATE.md."
     ),
     Map(
         "Category", "Forensics",

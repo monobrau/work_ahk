@@ -1,6 +1,6 @@
 # DotNetUpdate
 
-Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** components to the latest security release. Script **v1.3.8** (the NemesIIS suite that calls `-FrameworkOnly` stays **v1.3.7**); live-tested with NemesIIS on Windows Server **2016, 2019, 2022, and 2025**.
+Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** components to the latest security release. Script **v1.3.8** (the NemesIIS suite that calls `-FrameworkOnly` is also **v1.3.8**); live-tested with NemesIIS on Windows Server **2016, 2019, 2022, and 2025**.
 
 ## .NET Framework 3.5 / 4.x (ASP.NET)
 

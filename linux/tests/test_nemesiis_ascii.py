@@ -144,12 +144,12 @@ def test_autogen_paths_use_tolist_toarray():
     assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
 
 
-def test_suite_version_is_1_3_7():
+def test_suite_version_is_1_3_8():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
     dotnet = DOTNET_UPDATE.read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.3.7'" in repair
-    assert "suite v1.3.7" in check
+    assert "$ScriptVersion = '1.3.8'" in repair
+    assert "suite v1.3.8" in check
     assert "$ScriptVersion = '1.3.8'" in dotnet
 
 
@@ -160,6 +160,32 @@ def test_screenconnect_bootstrap_uses_downloadfile_not_iex():
     assert "-File $f" in sc
     assert "scriptblock]::Create" not in sc
     assert "DownloadString(" not in sc
+
+
+def test_automate_bootstrap_uses_downloadfile_not_iex():
+    auto = (NEMESIIS / "Automate-Commands.ps1").read_text(encoding="ascii")
+    doc = (NEMESIIS / "AUTOMATE.md").read_text(encoding="utf-8")
+    assert "DownloadFile(" in auto
+    assert "SysNative\\WindowsPowerShell\\v1.0\\powershell.exe" in auto
+    assert "exit $LASTEXITCODE" in auto
+    assert "@ExtraSwitches@" in auto
+    assert "DownloadString(" not in auto
+    assert "|iex" not in auto
+    assert "scriptblock]::Create" not in auto
+    assert "NO_EVIDENCE_FOUND" in doc
+    assert "STRONG_IOC" in doc
+    assert "last-result.json" in doc
+
+
+def test_automate_and_scripts_write_last_result_json():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "Write-NrAutomateFooter" in repair
+    assert "Write-CheckAutomateFooter" in check
+    assert "last-result.json" in repair
+    assert "last-result.json" in check
+    assert "Get-NrAutomateArgTokens" in repair
+    assert "Get-CheckAutomateArgTokens" in check
 
 
 def test_check_relaunch_stages_under_programdata():

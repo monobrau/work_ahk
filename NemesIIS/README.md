@@ -40,13 +40,17 @@ Elevated PowerShell on the server. The window stays open:
 
 Or use ScToolLauncher (**Forensics** → NemesIIS compromise check). The launcher downloads the script from GitHub `main`.
 
+## ConnectWise Automate
+
+See [AUTOMATE.md](AUTOMATE.md) and [Automate-Commands.ps1](Automate-Commands.ps1) for Execute Script (PowerShell) bootstrap blocks, `@ExtraSwitches@` / `@GitHubRef@` variables, RESULT/exit-code branching, and EDF/ticket guidance. Same DownloadFile + 64-bit `-File` pattern as ScreenConnect; never `DownloadString | iex`.
+
 ## Credit
 
 Written by JV.
 
 # NemesIIS repair
 
-`Repair-NemesIIS.ps1` **v1.3.7** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136). Suite **v1.3.7** hardens the ScreenConnect bootstrap (DownloadFile + 64-bit `-File`), stages 32-bit relaunch wrappers under `%ProgramData%\NemesIIS-Repair\Staging`, and reduces Check false positives for Windows Update-serviced `\Microsoft\Windows\*` tasks, routine local password resets, and Process Creation auditing detection.
+`Repair-NemesIIS.ps1` **v1.3.8** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136). Suite **v1.3.8** adds ConnectWise Automate bootstrap/docs (`AUTOMATE.md`), keeps the ScreenConnect DownloadFile + 64-bit `-File` pattern, writes `%ProgramData%\NemesIIS-Repair\last-result.json`, and ends runs with a final `RESULT:` line for truncated RMM output capture.
 
 1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first, then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
 2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW` unless a reboot is already pending (then `ResultCode=3` / `PendingRestart`, because the on-disk DLL stays pre-reboot until restart). Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.

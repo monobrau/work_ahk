@@ -937,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.7'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.8'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1277,7 +1277,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.7'
+        $c | Should -Match 'suite v1\.3\.8'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1704,7 +1704,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.7'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.8'''
     }
 }
 
@@ -1723,7 +1723,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.7'
+        $script:ScriptVersion = '1.3.8'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -1881,14 +1881,14 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
 
 }
 
-Describe 'Suite v1.3.7 Server 2019 live-test fixes' {
+Describe 'Suite v1.3.8 Server 2019 live-test fixes' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.7'
+        $script:ScriptVersion = '1.3.8'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -2044,13 +2044,171 @@ Describe 'Suite v1.3.7 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.7 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate is 1.3.8' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.7'"
+    It 'Suite version is 1.3.8 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate is 1.3.8' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.7'
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.8'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.7'
+        $sc | Should -Match '1\.3\.8'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
+    }
+}
+
+Describe 'ConnectWise Automate support (suite v1.3.8)' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $script:AutomateCommands = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Automate-Commands.ps1') -Raw
+        $script:AutomateDoc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AUTOMATE.md') -Raw
+        $script:ScCommands = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
+
+        foreach ($fnName in 'Resolve-NrAutomateText', 'Get-NrAutomateArgTokens', 'Write-NrLastResultJson', 'Get-NrRepairExitCode') {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        foreach ($fnName in 'Resolve-CheckAutomateText', 'Get-CheckAutomateArgTokens') {
+            $block = [regex]::Match($script:CheckContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+    }
+
+    It 'Stages 32-bit relaunch under ProgramData and probes SysNative first' {
+        $script:RepairContent | Should -Match "Join-Path \`$env:ProgramData 'NemesIIS-Repair\\Staging'"
+        $script:RepairContent | Should -Match "Join-Path \`$env:windir 'SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe'"
+        $script:CheckContent | Should -Match "Join-Path \`$env:ProgramData 'NemesIIS-Repair\\Staging'"
+        $script:CheckContent | Should -Match "Join-Path \`$env:windir 'SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe'"
+    }
+
+    It 'Never combines -NoNewWindow with -WindowStyle on Start-Process' {
+        $calls = [regex]::Matches($script:RepairContent, 'Start-Process[^\n]+')
+        foreach ($m in $calls) {
+            $t = $m.Value
+            if ($t -match '-NoNewWindow' -and $t -match '-WindowStyle') {
+                throw "Start-Process combines -NoNewWindow and -WindowStyle: $t"
+            }
+        }
+        $calls.Count | Should -BeGreaterThan 0
+    }
+
+    It 'Resolve-NrAutomateText drops leftover @Variable@ tokens' {
+        Resolve-NrAutomateText -Value '@GitHubRef@' -Default 'main' | Should -Be 'main'
+        Resolve-NrAutomateText -Value '' -Default 'main' | Should -Be 'main'
+        Resolve-NrAutomateText -Value 'abc123' -Default 'main' | Should -Be 'abc123'
+        Resolve-CheckAutomateText -Value '@ExtraSwitches@' -Default '' | Should -Be ''
+    }
+
+    It 'Get-NrAutomateArgTokens splits ExtraSwitches without quoting bugs' {
+        Get-NrAutomateArgTokens -Raw '-CheckOnly -Reboot' | Should -Be @('-CheckOnly', '-Reboot')
+        Get-NrAutomateArgTokens -Raw '@ExtraSwitches@' | Should -Be @()
+        Get-NrAutomateArgTokens -Raw '  -SaveEvidence   @Bogus@  -Exit ' | Should -Be @('-SaveEvidence', '-Exit')
+        Get-CheckAutomateArgTokens -Raw '-NoPause -Exit' | Should -Be @('-NoPause', '-Exit')
+    }
+
+    It 'Accepts -ExtraSwitches and maps known Automate switch tokens' {
+        $script:RepairContent | Should -Match '\[string\]\$ExtraSwitches'
+        $script:RepairContent | Should -Match 'Set-NrExtraSwitchFlags'
+        $script:CheckContent | Should -Match '\[string\]\$ExtraSwitches'
+        $script:CheckContent | Should -Match 'Set-CheckExtraSwitchFlags'
+    }
+
+    It 'Writes last-result.json and ends with RESULT as the Automate footer line' {
+        $script:RepairContent | Should -Match 'Write-NrLastResultJson'
+        $script:RepairContent | Should -Match 'Write-NrAutomateFooter'
+        $script:RepairContent | Should -Match 'last-result\.json'
+        $script:CheckContent | Should -Match 'Write-CheckLastResultJson'
+        $script:CheckContent | Should -Match 'Write-CheckAutomateFooter'
+        $script:CheckContent | Should -Match 'last-result\.json'
+    }
+
+    It 'Write-NrLastResultJson writes a small JSON file under the work folder' {
+        $dir = Join-Path $TestDrive 'automate-json'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $path = Write-NrLastResultJson -Folder $dir -Data ([ordered]@{
+                Script   = 'Repair-NemesIIS'
+                ExitCode = 3
+                Result   = 'RESULT: exit=3'
+            })
+        $path | Should -Be (Join-Path $dir 'last-result.json')
+        $raw = Get-Content -LiteralPath $path -Raw
+        $raw.Length | Should -BeLessThan 2000
+        $obj = $raw | ConvertFrom-Json
+        $obj.ExitCode | Should -Be 3
+        $obj.Script | Should -Be 'Repair-NemesIIS'
+    }
+
+    It 'Get-NrRepairExitCode maps Automate branch codes (incl. PendingRestart and strong IOC)' {
+        Get-NrRepairExitCode -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $false -OobStatus 'Active' -DotnetCode 0 -RestartNeeded $false -DoReboot $false |
+            Should -Be 0
+        Get-NrRepairExitCode -Failed $false -AspKeysFailed $false -StrongCompromise $true `
+            -DotnetNeedsReview $false -OobStatus 'Active' -DotnetCode 0 -RestartNeeded $false -DoReboot $false |
+            Should -Be 1
+        Get-NrRepairExitCode -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $false -OobStatus 'Missing' -DotnetCode 0 -RestartNeeded $false -DoReboot $false |
+            Should -Be 2
+        Get-NrRepairExitCode -Failed $false -AspKeysFailed $false -StrongCompromise $false `
+            -DotnetNeedsReview $false -OobStatus 'Active' -DotnetCode 0 -RestartNeeded $true -DoReboot $false |
+            Should -Be 3
+    }
+
+    It 'Check RESULT tokens cover NO_EVIDENCE_FOUND / REVIEW / INCOMPLETE' {
+        $script:CheckContent | Should -Match "RESULT: NO_EVIDENCE_FOUND"
+        $script:CheckContent | Should -Match "RESULT: REVIEW"
+        $script:CheckContent | Should -Match "RESULT: INCOMPLETE"
+        $script:CheckContent | Should -Match '\[Environment\]::UserInteractive'
+        $script:CheckContent | Should -Match "Read-Host"
+    }
+
+    It 'Repair RESULT includes compromise and PendingRestart tokens for Automate IF logic' {
+        $script:RepairContent | Should -Match 'STRONG_IOC \(ISOLATE AND REBUILD\)'
+        $script:RepairContent | Should -Match "RESULT: exit="
+        $script:RepairContent | Should -Match 'PendingRestart'
+        $script:RepairContent | Should -Match 'RESULT: ALREADY_RUNNING'
+    }
+
+    It 'Automate bootstrap uses DownloadFile + 64-bit -File and exit LASTEXITCODE (no iex)' {
+        $script:AutomateCommands | Should -Match 'DownloadFile\('
+        $script:AutomateCommands | Should -Match 'SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe'
+        $script:AutomateCommands | Should -Match '-File'
+        $script:AutomateCommands | Should -Match 'exit \$LASTEXITCODE'
+        $script:AutomateCommands | Should -Match '@ExtraSwitches@'
+        $script:AutomateCommands | Should -Match '@GitHubRef@'
+        $script:AutomateCommands | Should -Not -Match 'DownloadString\('
+        $script:AutomateCommands | Should -Not -Match '\|iex'
+        $script:AutomateCommands | Should -Not -Match 'scriptblock\]::Create'
+    }
+
+    It 'Automate bootstrap includes check, repair CheckOnly, and repair apply modes' {
+        $script:AutomateCommands | Should -Match 'Check-NemesIIS\.ps1'
+        $script:AutomateCommands | Should -Match 'Repair-NemesIIS\.ps1'
+        $script:AutomateCommands | Should -Match "-CheckOnly"
+        $script:AutomateDoc | Should -Match 'Execute Script'
+        $script:AutomateDoc | Should -Match 'NO_EVIDENCE_FOUND'
+        $script:AutomateDoc | Should -Match 'STRONG_IOC'
+        $script:AutomateDoc | Should -Match 'PendingRestart'
+        $script:AutomateDoc | Should -Match 'last-result\.json'
+    }
+
+    It 'ScreenConnect bootstrap remains DownloadFile + -File (Automate must not regress SC)' {
+        $script:ScCommands | Should -Match 'DownloadFile\('
+        $script:ScCommands | Should -Match 'SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe'
+        $script:ScCommands | Should -Match '-File \$f'
+        $script:ScCommands | Should -Not -Match 'DownloadString\('
+    }
+
+    It 'Every .ps1 under NemesIIS is strictly 7-bit ASCII after Automate changes' {
+        $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File)
+        $files.Count | Should -BeGreaterThan 0
+        foreach ($f in $files) {
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            $bad = @()
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+                if ($bytes[$i] -gt 0x7F) { $bad += $i }
+            }
+            $bad.Count | Should -Be 0 -Because "$($f.Name) must contain only 7-bit ASCII"
+        }
     }
 }
 
