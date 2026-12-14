@@ -971,9 +971,8 @@ def test_launcher_controls_use_the_dark_scheme():
         assert button.cget("bg") == scheme.button
         assert radio.cget("bg") == scheme.bg
         assert radio.cget("fg") == scheme.fg
-        # Radiobutton selectcolor uses scheme.select so the indicator is not faint
-        # white-on-#fafafa (or dark-field-on-dark-bg) under XWayland.
-        assert radio.cget("selectcolor") == scheme.select
+        # Radios use custom images; selectcolor stays on the window bg (not accent).
+        assert radio.cget("selectcolor") == scheme.bg
         assert int(radio.cget("highlightthickness")) == 0
         assert listbox.cget("bg") == scheme.field
         assert listbox.cget("fg") == scheme.fg
@@ -1018,10 +1017,12 @@ def test_right_column_widgets_follow_light_and_dark_schemes():
             root.update_idletasks()
             assert column.note.cget("fg") == scheme.note, f"note fg dark={dark}"
             assert column.note.cget("bg") == scheme.bg
-            assert column.mode_scan.cget("selectcolor") == scheme.select
+            assert column.mode_scan.cget("selectcolor") == scheme.bg
             assert column.mode_scan.cget("bg") == scheme.bg
             assert column.mode_scan.cget("fg") == scheme.fg
-            assert paste_radio.cget("selectcolor") == scheme.select
+            assert str(column.mode_scan.cget("image")) != ""
+            assert str(column.mode_scan.cget("selectimage")) != ""
+            assert paste_radio.cget("selectcolor") == scheme.bg
             assert paste_radio.cget("bg") == scheme.bg
             assert column.docs_btn.cget("bg") == scheme.button
             assert column.docs_btn.cget("fg") == scheme.fg
@@ -1033,6 +1034,52 @@ def test_right_column_widgets_follow_light_and_dark_schemes():
             assert entry.cget("bg") == scheme.field
             assert entry.cget("fg") == scheme.fg
             assert str(tree.cget("style")) == "WorkShortcuts.Treeview"
+    finally:
+        root.destroy()
+
+
+def test_radio_indicator_unselected_empty_selected_accent_both_palettes():
+    """Unselected center is field/bg; selected center is accent — for light and dark."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        _hex_rgb,
+        apply_color_scheme,
+        color_scheme,
+        radio_indicator_center_colors,
+    )
+
+    def dist(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+        return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        for dark in (False, True):
+            scheme = color_scheme(dark=dark)
+            apply_color_scheme(root, scheme)
+            off_c, on_c = radio_indicator_center_colors(root, scheme)
+            off_rgb = _hex_rgb(off_c if off_c.startswith("#") else f"#{off_c}")
+            on_rgb = _hex_rgb(on_c if on_c.startswith("#") else f"#{on_c}")
+            field_rgb = _hex_rgb(scheme.field)
+            accent_rgb = _hex_rgb(scheme.select)
+            bg_rgb = _hex_rgb(scheme.bg)
+            # Unselected well matches field (empty circle), not the accent.
+            assert dist(off_rgb, accent_rgb) > dist(off_rgb, field_rgb), (
+                f"dark={dark}: unselected center {off_c} too close to accent {scheme.select}"
+            )
+            assert dist(off_rgb, field_rgb) <= dist(off_rgb, bg_rgb) + 30
+            # Selected fill matches accent, and is clearly different from unselected.
+            assert dist(on_rgb, accent_rgb) < dist(on_rgb, field_rgb), (
+                f"dark={dark}: selected center {on_c} not accent {scheme.select}"
+            )
+            assert dist(on_rgb, off_rgb) >= 80, (
+                f"dark={dark}: selected {on_c} vs unselected {off_c} not distinct"
+            )
     finally:
         root.destroy()
 
@@ -1073,7 +1120,7 @@ def test_choice_fields_use_inline_radios_or_listbox_not_combobox():
     radio = _classic_colors("Radiobutton", scheme, top=False)
     assert radio["bg"] == scheme.bg
     assert radio["fg"] == scheme.fg
-    assert radio["selectcolor"] == scheme.select
+    assert radio["selectcolor"] == scheme.bg
     assert radio["activebackground"] == scheme.bg
     assert radio["activeforeground"] == scheme.fg
     assert radio["highlightthickness"] == 0
@@ -2527,9 +2574,10 @@ def test_mode_radios_default_scan_and_update_note_on_change():
         assert mode_var.get() == "scan"
         assert str(column.mode_scan.cget("state")) == "normal"
         assert str(column.mode_apply.cget("state")) == "normal"
-        # Enabled look: selectcolor must contrast with the window bg (not white-on-#fafafa).
-        selectcolor = str(column.mode_scan.cget("selectcolor")).lower()
-        assert selectcolor not in ("", "#ffffff", "white", "systemwindow")
+        # Custom empty/filled indicators — not accent selectcolor wells.
+        assert str(column.mode_scan.cget("image")) != ""
+        assert str(column.mode_scan.cget("selectimage")) != ""
+        assert str(column.mode_scan.cget("selectcolor")).lower() == scheme.bg.lower()
         assert column.note.cget("text").startswith("[Scan]")
         assert column.note.master is column.fields_box.master
         assert column.note.winfo_ismapped()

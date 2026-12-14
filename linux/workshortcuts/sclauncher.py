@@ -1105,6 +1105,104 @@ def _style_for(widget: tk.Misc, scheme: ColorScheme) -> None:
     )
 
 
+def _hex_rgb(color: str) -> tuple[int, int, int]:
+    raw = color.lstrip("#")
+    if len(raw) != 6:
+        return (0, 0, 0)
+    return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16))
+
+
+def _photo_put(img: tk.PhotoImage, x: int, y: int, color: str) -> None:
+    try:
+        img.put(color, (x, y))
+    except tk.TclError:
+        return
+
+
+def radio_indicator_images(
+    master: tk.Misc, scheme: ColorScheme, *, size: int = 14
+) -> tuple[tk.PhotoImage, tk.PhotoImage]:
+    """Empty-circle (off) and accent-filled-dot (on) indicators for classic Radiobuttons.
+
+    Tk's ``selectcolor`` paints the indicator *well* for both states under X11, so an
+    accent selectcolor makes unselected radios look solid blue. Custom images avoid that.
+    """
+    top = master.winfo_toplevel()
+    cache = getattr(top, "_ws_radio_img_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        setattr(top, "_ws_radio_img_cache", cache)
+    key = (size, scheme.dark, scheme.bg, scheme.field, scheme.fg, scheme.select)
+    hit = cache.get(key)
+    if isinstance(hit, tuple) and len(hit) == 2:
+        return hit  # type: ignore[return-value]
+
+    def blank() -> tk.PhotoImage:
+        img = tk.PhotoImage(master=top, width=size, height=size)
+        img.put(scheme.bg, to=(0, 0, size, size))
+        return img
+
+    off = blank()
+    on = blank()
+    cx = cy = size // 2
+    outer_r = max(size // 2 - 1, 4)
+    inner_r = max(outer_r - 3, 2)
+    # Outline circle on a field-colored well (empty / unselected).
+    for y in range(size):
+        for x in range(size):
+            d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+            if d2 <= outer_r * outer_r:
+                _photo_put(off, x, y, scheme.field)
+                _photo_put(on, x, y, scheme.field)
+            # Ring outline for both; selected also gets an accent fill.
+            if (outer_r - 1) * (outer_r - 1) <= d2 <= outer_r * outer_r + 1:
+                _photo_put(off, x, y, scheme.fg)
+                _photo_put(on, x, y, scheme.fg)
+            if d2 <= inner_r * inner_r:
+                _photo_put(on, x, y, scheme.select)
+
+    cache[key] = (off, on)
+    return off, on
+
+
+def _photo_pixel_hex(img: tk.PhotoImage, x: int, y: int) -> str:
+    pixel = img.get(x, y)
+    if isinstance(pixel, tuple) and len(pixel) >= 3:
+        return f"#{int(pixel[0]):02x}{int(pixel[1]):02x}{int(pixel[2]):02x}"
+    text = str(pixel).strip()
+    if text.startswith("#"):
+        return text.lower()
+    parts = text.replace(",", " ").split()
+    if len(parts) >= 3 and all(part.isdigit() for part in parts[:3]):
+        return f"#{int(parts[0]):02x}{int(parts[1]):02x}{int(parts[2]):02x}"
+    return text.lower()
+
+
+def radio_indicator_center_colors(
+    master: tk.Misc, scheme: ColorScheme, *, size: int = 14
+) -> tuple[str, str]:
+    """Center pixel colors of the off/on radio images (for tests)."""
+    off, on = radio_indicator_images(master, scheme, size=size)
+    cx = cy = size // 2
+    return _photo_pixel_hex(off, cx, cy), _photo_pixel_hex(on, cx, cy)
+
+
+def _paint_radiobutton(widget: tk.Misc, scheme: ColorScheme, options: dict[str, object]) -> None:
+    off, on = radio_indicator_images(widget, scheme)
+    payload = {
+        **options,
+        # Keep the widget chrome on the window bg; selection is the image, not selectcolor.
+        "selectcolor": scheme.bg,
+        "image": off,
+        "selectimage": on,
+        "compound": "left",
+        "indicatoron": False,
+    }
+    widget.configure(**payload)
+    # Prevent PhotoImage GC while the radiobutton lives.
+    setattr(widget, "_ws_radio_imgs", (off, on))
+
+
 def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
     kind = widget.winfo_class()
     if kind == "Treeview":
@@ -1119,7 +1217,10 @@ def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
             options = {"bg": scheme.bg, "fg": scheme.note}
         if options:
             try:
-                widget.configure(**options)
+                if kind == "Radiobutton":
+                    _paint_radiobutton(widget, scheme, options)
+                else:
+                    widget.configure(**options)
             except tk.TclError:
                 pass
     for child in widget.winfo_children():
@@ -1157,14 +1258,23 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
         }
     if kind == "Text":
         return {"bg": scheme.field, "fg": scheme.fg, "insertbackground": scheme.fg}
-    if kind in ("Checkbutton", "Radiobutton"):
-        # Radiobutton selectcolor must contrast with the window bg — a white
-        # indicator on #fafafa looks greyed-out / unselected under XWayland.
-        indicator = scheme.select if kind == "Radiobutton" else scheme.field
+    if kind == "Checkbutton":
         return {
             "bg": scheme.bg,
             "fg": scheme.fg,
-            "selectcolor": indicator,
+            "selectcolor": scheme.field,
+            "activebackground": scheme.bg,
+            "activeforeground": scheme.fg,
+            "highlightbackground": scheme.bg,
+            "highlightthickness": 0,
+            "disabledforeground": scheme.fg,
+        }
+    if kind == "Radiobutton":
+        # Indicator look comes from radio_indicator_images (empty vs accent fill).
+        return {
+            "bg": scheme.bg,
+            "fg": scheme.fg,
+            "selectcolor": scheme.bg,
             "activebackground": scheme.bg,
             "activeforeground": scheme.fg,
             "highlightbackground": scheme.bg,
