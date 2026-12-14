@@ -110,4 +110,4 @@ Repair apply can take a long time on Server 2016 (cumulative update). Set the Au
 
 ## ScToolLauncher
 
-The Windows/Linux SC Tool Launcher still copies **ScreenConnect** (`#!ps`) snippets only. Automate paste targets differ (no `#timeout` / `#maxlength` headers; must `exit $LASTEXITCODE`). Use this doc / `Automate-Commands.ps1` for Automate; use the launcher for ScreenConnect.
+The Windows/Linux SC Tool Launcher paste format selector includes **ConnectWise Automate** (DownloadFile + 64-bit `-File`, no `#!ps` / `#timeout` headers, ends with `exit $LASTEXITCODE`) alongside ScreenConnect and plain PowerShell. Ready-made NemesIIS blocks also stay in `Automate-Commands.ps1`.

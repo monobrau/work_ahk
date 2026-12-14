@@ -451,6 +451,9 @@ class RuleHandler:
         choice = self.dialogs.pick_sc_tool(tools, script)
         if choice is None:
             return
+        from .sclauncher import normalize_output_format, output_format_paste_hint
+
+        fmt = normalize_output_format(getattr(choice, "output_format", "screenconnect"))
         try:
             snippet = build_snippet(
                 choice.tool,
@@ -459,6 +462,7 @@ class RuleHandler:
                 include_browsers=choice.include_browsers,
                 options=getattr(choice, "options", None),
                 fields=getattr(choice, "fields", None),
+                output_format=fmt,
             )
         except UnsupportedTool as exc:
             self.dialogs.message("SC Tool Launcher", str(exc), "warning")
@@ -473,7 +477,7 @@ class RuleHandler:
         mode = "scan" if choice.scan else "apply"
         self.dialogs.message(
             "SC Tool Launcher",
-            f"Copied {choice.tool.name} ({mode}). Paste it into ScreenConnect Commands.",
+            f"Copied {choice.tool.name} ({mode}). {output_format_paste_hint(fmt)}",
         )
 
     def _hk_open_ahk_folder(self) -> None:

@@ -1,14 +1,16 @@
 """Native SC Tool Launcher for Linux.
 
 The tool list is ScToolLauncher/ScToolLauncher.ahk in this repo. This reads
-that catalog and copies the same ScreenConnect ``#!ps`` bootstrap the Windows
-picker copies. Windows does not use this module; ScToolLauncher.ahk owns the chord.
+that catalog and copies the same bootstrap the Windows picker copies
+(ScreenConnect ``#!ps``, ConnectWise Automate, or plain PowerShell).
+Windows does not use this module; ScToolLauncher.ahk owns the chord.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -21,6 +23,26 @@ from tkinter import ttk
 DEFAULT_OWNER = "monobrau"
 DEFAULT_REPO = "work_ahk"
 DEFAULT_REF = "main"
+
+# Paste targets (Windows has had ScreenConnect vs PowerShell since ScToolLauncher
+# landed in 6df87a6; Linux never ported that choice until this module grew it).
+OUTPUT_FORMATS = ("screenconnect", "automate", "powershell")
+_OUTPUT_FORMAT_ALIASES = {
+    "screenconnect": "screenconnect",
+    "sc": "screenconnect",
+    "commands": "screenconnect",
+    "#!ps": "screenconnect",
+    "automate": "automate",
+    "connectwise": "automate",
+    "connectwise automate": "automate",
+    "cwa": "automate",
+    "powershell": "powershell",
+    "plain": "powershell",
+    "plain powershell": "powershell",
+    "backstage": "powershell",
+    "one line": "powershell",
+    "one-liner": "powershell",
+}
 CATEGORY_ORDER = (
     "Updates",
     "ScreenConnect",
@@ -129,6 +151,60 @@ class ToolChoice:
     include_browsers: bool
     options: frozenset[str] = frozenset()
     fields: dict[str, str] = field(default_factory=dict)
+    output_format: str = "screenconnect"
+
+
+def normalize_output_format(value: object) -> str:
+    """Map UI / persisted labels onto screenconnect | automate | powershell."""
+    if value is None:
+        return "screenconnect"
+    key = str(value).strip().casefold()
+    if not key:
+        return "screenconnect"
+    if key in _OUTPUT_FORMAT_ALIASES:
+        return _OUTPUT_FORMAT_ALIASES[key]
+    for alias, normalized in _OUTPUT_FORMAT_ALIASES.items():
+        if alias in key:
+            return normalized
+    return "screenconnect"
+
+
+def output_format_path() -> Path:
+    from .paths import USER_DATA_DIR
+
+    return USER_DATA_DIR / "sc_launcher_output_format"
+
+
+def load_output_format() -> str:
+    path = output_format_path()
+    try:
+        return normalize_output_format(path.read_text(encoding="utf-8").strip())
+    except OSError:
+        return "screenconnect"
+
+
+def save_output_format(value: str) -> None:
+    path = output_format_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(normalize_output_format(value) + "\n", encoding="utf-8")
+
+
+def output_format_heading(fmt: str) -> str:
+    fmt = normalize_output_format(fmt)
+    if fmt == "automate":
+        return "Find a tool, then copy a ConnectWise Automate PowerShell script."
+    if fmt == "powershell":
+        return "Find a tool, then copy a plain PowerShell snippet."
+    return "Find a tool, then copy a ScreenConnect Commands snippet."
+
+
+def output_format_paste_hint(fmt: str) -> str:
+    fmt = normalize_output_format(fmt)
+    if fmt == "automate":
+        return "Paste it into Automate Execute Script -> PowerShell."
+    if fmt == "powershell":
+        return "Paste it into an elevated PowerShell console (or other RMM)."
+    return "Paste it into ScreenConnect Commands."
 
 
 def sc_tool_launcher_script(configured: str = "") -> Path | None:
@@ -247,10 +323,12 @@ def build_snippet(
     include_browsers: bool = False,
     options: frozenset[str] | None = None,
     fields: dict[str, str] | None = None,
+    output_format: str = "screenconnect",
 ) -> str:
-    """A ScreenConnect Commands snippet. Paste it on the Commands tab."""
+    """Clipboard bootstrap for ScreenConnect, Automate, or plain PowerShell."""
     from .scfields import catalog_defaults_path, prepare_fields, special_body, validate_fields
 
+    fmt = normalize_output_format(output_format)
     if tool.path == "PhpUse":
         raise UnsupportedTool(
             f"{tool.name} is assembled in the Windows launcher. Nothing was copied."
@@ -266,10 +344,15 @@ def build_snippet(
         validate_fields(tool.flags, values, scan=scan, options=chosen_options)
     except ValueError as exc:
         raise UnsupportedTool(str(exc)) from exc
-    built = special_body(tool.flags, values, scan=scan, options=chosen_options, ps5=_PS5)
+    # ScreenConnect keeps the PS 5.1 relaunch prologue; plain/Automate omit it
+    # (matching Windows FmtBackstage / Automate Execute Script hosts).
+    ps5 = _PS5 if fmt == "screenconnect" else ""
+    built = special_body(tool.flags, values, scan=scan, options=chosen_options, ps5=ps5)
     if built is not None:
         body, wrapped = built
-        return body if wrapped else _wrap(tool, body, scan=scan)
+        if wrapped:
+            return _reformat_prewrapped(body, fmt)
+        return _finalize_snippet(tool, body, scan=scan, output_format=fmt)
     if tool.fetch == "Inline":
         if scan and tool.scan_body:
             body = tool.scan_body
@@ -285,7 +368,7 @@ def build_snippet(
         if not tool.url:
             raise UnsupportedTool(f"{tool.name} has no download URL.")
         body = (
-            f"{_PS5}$ProgressPreference='SilentlyContinue'; {_TLS}; $url='{tool.url}'; "
+            f"{ps5}$ProgressPreference='SilentlyContinue'; {_TLS}; $url='{tool.url}'; "
             f"$out='{tool.out_file}'; Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing; "
             f"Start-Process -FilePath $out -ArgumentList {tool.exe_args} -Wait"
         )
@@ -297,9 +380,13 @@ def build_snippet(
             include_browsers=include_browsers,
             options=options,
             fields=values,
+            output_format=fmt,
         )
-        body = _download_body(tool) + switches
-    return _wrap(tool, body, scan=scan)
+        if fmt == "automate" and tool.fetch in ("Contents", "Raw", "IrmOutFile"):
+            body = _automate_download_body(tool, switches)
+            return _finalize_snippet(tool, body, scan=scan, output_format=fmt, body_complete=True)
+        body = _download_body(tool, include_ps5=(fmt == "screenconnect")) + switches
+    return _finalize_snippet(tool, body, scan=scan, output_format=fmt)
 
 
 def option_specs(tool: ScTool) -> list[tuple[str, str]]:
@@ -1065,8 +1152,25 @@ def _schedule_idle(widget: tk.Misc, slot: dict[str, object], fn: Callable[[], No
 
 # Scrollbar show/hide hysteresis (px): hide only when clearly fitting, show when clearly overflowing.
 # Showing the bar narrows the canvas (taller wrapped text); hiding widens it (shorter text).
-_SCROLL_SHOW_SLACK = 1
-_SCROLL_HIDE_SLACK = 16
+# Show slack must clear Tk's occasional 1–2px reqheight noise so short tools do not keep a
+# stray bar under Hyprland/XWayland; hide slack still prevents show/hide oscillation.
+_SCROLL_SHOW_SLACK = 4
+_SCROLL_HIDE_SLACK = 20
+
+
+def _inner_content_height(inner: tk.Misc) -> int:
+    """Height of packed option hosts only — ignores stale Frame reqheight after tool switches."""
+    total = 0
+    try:
+        slaves = list(inner.pack_slaves())  # type: ignore[attr-defined]
+    except tk.TclError:
+        return 1
+    for child in slaves:
+        try:
+            total += int(child.winfo_reqheight()) + _pack_pady_total(child)
+        except tk.TclError:
+            continue
+    return max(total, 1)
 
 
 def bind_tree_row_sync(frame: tk.Misc, tree: ttk.Treeview) -> Callable[[], None]:
@@ -1173,10 +1277,9 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
             except tk.TclError:
                 pass
             width = max(int(canvas.winfo_width()), 1)
-            content_h = max(int(inner.winfo_reqheight()), 1)
-            bbox = canvas.bbox("all")
-            if bbox is not None:
-                content_h = max(content_h, int(bbox[3] - bbox[1]))
+            # Prefer packed-children height over inner.winfo_reqheight()/bbox: after a tall
+            # tool, Tk can leave a stale reqheight that falsely keeps the scrollbar visible.
+            content_h = _inner_content_height(inner)
             view_h = max(int(canvas.winfo_height()), 1)
             shown = bool(layout["scroll_shown"]) or bool(scroll.winfo_ismapped())
             if shown:
@@ -1185,7 +1288,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
                 want_scroll = content_h > view_h + _SCROLL_SHOW_SLACK
             wrap_basis = max(width, int(options.winfo_width()), 1)
             wrap = max(wrap_basis - 12, 100)
-            fingerprint = (width, content_h, want_scroll, wrap)
+            fingerprint = (width, content_h, want_scroll, wrap, shown)
             if fingerprint == layout["last"]:
                 return
 
@@ -1195,9 +1298,8 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
                 # Size the embedded window to content height so short tools stay top-aligned
                 # (a stale tall height would leave a vertical gap above the controls).
                 canvas.itemconfigure(window_id, width=width, height=content_h)
-            bbox = canvas.bbox("all")
-            if bbox is not None:
-                canvas.configure(scrollregion=bbox)
+            # scrollregion follows the sized window; do not max() with a stale tall bbox.
+            canvas.configure(scrollregion=(0, 0, width, content_h))
 
             if want_scroll != shown:
                 if want_scroll:
@@ -1211,7 +1313,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
 
             # Wraplength can change content height; settle in a later idle pass (not nested).
             settled = int(layout["settle"] or 0)
-            new_h = max(int(inner.winfo_reqheight()), 1)
+            new_h = _inner_content_height(inner)
             if abs(new_h - content_h) > 1 and settled < 2:
                 layout["settle"] = settled + 1
                 layout["last"] = None
@@ -1403,7 +1505,34 @@ def pick_tool(
     scheme = desktop_color_scheme()
     result: dict[str, ToolChoice | None] = {"choice": None}
 
-    tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(anchor="w", padx=10, pady=(10, 4))
+    format_var = tk.StringVar(value=load_output_format())
+    heading = tk.Label(win, text=output_format_heading(format_var.get()), anchor="w", justify="left")
+    heading.pack(anchor="w", padx=10, pady=(10, 2))
+    format_row = tk.Frame(win)
+    format_row.pack(anchor="w", fill="x", padx=10, pady=(0, 4))
+    tk.Label(format_row, text="Paste format", anchor="w").pack(anchor="w")
+    radios = tk.Frame(format_row)
+    radios.pack(anchor="w", fill="x")
+
+    def on_format_change(*_args: object) -> None:
+        fmt = normalize_output_format(format_var.get())
+        format_var.set(fmt)
+        heading.config(text=output_format_heading(fmt))
+        save_output_format(fmt)
+
+    for value, label in (
+        ("screenconnect", "ScreenConnect"),
+        ("automate", "ConnectWise Automate"),
+        ("powershell", "Plain PowerShell"),
+    ):
+        tk.Radiobutton(
+            radios,
+            text=label,
+            value=value,
+            variable=format_var,
+            anchor="w",
+            command=on_format_change,
+        ).pack(anchor="w")
 
     body = tk.Frame(win)
     body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -1456,6 +1585,8 @@ def pick_tool(
         values = {key: var.get().strip() for key, var in field_vars.items()}
         values.update({key: "1" if var.get() else "0" for key, var in field_checks.items()})
         values.update({key: widget.get("1.0", "end").strip() for key, widget in field_texts.items()})
+        fmt = normalize_output_format(format_var.get())
+        save_output_format(fmt)
         result["choice"] = ToolChoice(
             tool,
             scan,
@@ -1463,6 +1594,7 @@ def pick_tool(
             include_browsers="IncludeBrowsers" in options,
             options=options,
             fields=values,
+            output_format=fmt,
         )
         win.destroy()
 
@@ -1689,7 +1821,7 @@ def pick_tool(
     return result["choice"]
 
 
-def _download_body(tool: ScTool) -> str:
+def _tool_url(tool: ScTool) -> str:
     owner = tool.owner or DEFAULT_OWNER
     repo = tool.repo or DEFAULT_REPO
     url = tool.url
@@ -1701,6 +1833,21 @@ def _download_body(tool: ScTool) -> str:
             url = f"https://raw.githubusercontent.com/{owner}/{repo}/{DEFAULT_REF}/{prefix}"
     if "CacheBust" in tool.flags:
         url += f"?v={tool.ua_ver}"
+    return url
+
+
+def _stage_dir_name(tool: ScTool) -> str:
+    """ASCII ProgramData folder for DownloadFile staging (Automate / NemesIIS)."""
+    if tool.path == "NemesIIS":
+        return "NemesIIS-Repair"
+    raw = tool.path or tool.ua_prefix or tool.repo or "ScToolLauncher"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-")
+    return cleaned or "ScToolLauncher"
+
+
+def _download_body(tool: ScTool, *, include_ps5: bool = True) -> str:
+    url = _tool_url(tool)
+    ps5 = _PS5 if include_ps5 else ""
     # NemesIIS short #1 bootstrap matching NemesIIS/ScreenConnect-Commands.ps1
     # DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
     # scriptblock::Create(DownloadString) under SysWOW64\\powershell.exe).
@@ -1721,24 +1868,102 @@ def _download_body(tool: ScTool) -> str:
     if tool.fetch == "IrmOutFile":
         temp = tool.temp_name or tool.script
         return (
-            f"{_PS5}Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force; {_TLS}; "
+            f"{ps5}Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force; {_TLS}; "
             f"$ProgressPreference='SilentlyContinue'; $out=Join-Path $env:TEMP '{temp}'; "
             f"Invoke-RestMethod -Uri '{url}' -OutFile $out; & $out"
         )
     if tool.fetch == "Raw":
         return (
-            f"{_PS5}{_TLS}; $url='{url}'; $script=(Invoke-WebRequest -Uri $url -UseBasicParsing).Content; "
+            f"{ps5}{_TLS}; $url='{url}'; $script=(Invoke-WebRequest -Uri $url -UseBasicParsing).Content; "
             "& ([ScriptBlock]::Create($script))"
         )
     ua_prefix = tool.ua_prefix or tool.repo or DEFAULT_REPO
     ua = f"{ua_prefix}/{tool.ua_ver}"
     return (
-        f"{_PS5}$ProgressPreference='SilentlyContinue'; {_TLS}; $wc=New-Object Net.WebClient; "
+        f"{ps5}$ProgressPreference='SilentlyContinue'; {_TLS}; $wc=New-Object Net.WebClient; "
         f"$wc.Encoding=[Text.Encoding]::UTF8; "
         f"$wc.Headers.Add('User-Agent','{ua}'); $wc.Headers.Add('Accept','application/vnd.github.raw'); "
         f"$script=$wc.DownloadString('{url}'); "
         "if ($script -match '(?i)<html|github.com/login|&redirect') { throw 'Download returned HTML, not a script.' }; "
         "& ([scriptblock]::Create($script))"
+    )
+
+
+def _switch_tokens(switches: str) -> list[str]:
+    """Split a leading-space switch string into PowerShell argument tokens."""
+    text = switches.strip()
+    if not text:
+        return []
+    tokens: list[str] = []
+    i = 0
+    while i < len(text):
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            break
+        if text[i] == "'":
+            i += 1
+            chars: list[str] = []
+            while i < len(text):
+                if text[i] == "'" and i + 1 < len(text) and text[i + 1] == "'":
+                    chars.append("'")
+                    i += 2
+                    continue
+                if text[i] == "'":
+                    i += 1
+                    break
+                chars.append(text[i])
+                i += 1
+            tokens.append("'" + "".join(chars).replace("'", "''") + "'")
+            continue
+        start = i
+        while i < len(text) and not text[i].isspace():
+            i += 1
+        tokens.append(text[start:i])
+    return tokens
+
+
+def _ps_single_quoted(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _automate_download_body(tool: ScTool, switches: str) -> str:
+    """Multi-line Automate Execute Script body: DownloadFile + 64-bit -File + exit.
+
+    Matches NemesIIS/Automate-Commands.ps1, generalized to every Contents/Raw/Irm tool.
+    Never uses DownloadString|iex (Defender Trojan:Win32/Commando.B!ml).
+    """
+    url = _tool_url(tool)
+    stage = _stage_dir_name(tool)
+    script_name = tool.script or tool.temp_name or "tool.ps1"
+    if not script_name.lower().endswith(".ps1"):
+        script_name = f"{script_name}.ps1"
+    tokens = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$f"]
+    for tok in _switch_tokens(switches):
+        tokens.append(tok if tok.startswith("'") else tok)
+    # $f must stay unquoted in the argList source; other tokens are literals.
+    rendered: list[str] = []
+    for tok in tokens:
+        if tok == "$f":
+            rendered.append("$f")
+        elif tok.startswith("'"):
+            rendered.append(tok)
+        else:
+            rendered.append(_ps_single_quoted(tok))
+    arg_list = ",".join(rendered)
+    return "\n".join(
+        [
+            "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072",
+            f"$d=Join-Path $env:ProgramData '{stage}'",
+            "New-Item -ItemType Directory -Force -Path $d|Out-Null",
+            f"$f=Join-Path $d '{script_name}'",
+            f"(New-Object Net.WebClient).DownloadFile('{url}',$f)",
+            "$ps=Join-Path $env:windir 'SysNative\\WindowsPowerShell\\v1.0\\powershell.exe'",
+            "if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'}",
+            f"$argList=@({arg_list})",
+            "& $ps @argList",
+            "exit $LASTEXITCODE",
+        ]
     )
 
 
@@ -1750,8 +1975,10 @@ def _switches(
     include_browsers: bool,
     options: frozenset[str] | None = None,
     fields: dict[str, str] | None = None,
+    output_format: str = "screenconnect",
 ) -> str:
     flags = tool.flags
+    fmt = normalize_output_format(output_format)
     chosen = set(options or ())
     if force:
         chosen.add("Force")
@@ -1820,15 +2047,55 @@ def _switches(
     # Repair-NemesIIS.ps1 re-fetches helpers using -GitHubRef when not on main.
     if tool.script == "Repair-NemesIIS.ps1" and DEFAULT_REF != "main":
         parts.append(f"-GitHubRef {DEFAULT_REF}")
+    # Match Windows BuildSwitches: ScreenConnect/Automate use -Exit; plain PS
+    # uses -NoExit only when the tool opts in via the NoExit flag.
     if tool.fetch == "Contents" and "BackstageOnly" not in flags:
-        parts.append("-Exit")
+        if fmt in ("screenconnect", "automate"):
+            parts.append("-Exit")
+        elif "NoExit" in flags:
+            parts.append("-NoExit")
     if not parts:
         return ""
     return " " + " ".join(parts)
 
 
-def _wrap(tool: ScTool, body: str, *, scan: bool) -> str:
+def _reformat_prewrapped(body: str, output_format: str) -> str:
+    """Strip ScreenConnect #! headers from special_body snippets for other targets."""
+    fmt = normalize_output_format(output_format)
+    if fmt == "screenconnect":
+        return body
+    lines = body.splitlines()
+    i = 0
+    if lines and lines[0].startswith("#!"):
+        i = 1
+        while i < len(lines) and (
+            lines[i].startswith("#timeout=") or lines[i].startswith("#maxlength=")
+        ):
+            i += 1
+    text = "\n".join(lines[i:]).lstrip("\n")
+    if fmt == "automate" and text and "exit $LASTEXITCODE" not in text:
+        text = text.rstrip() + "\nexit $LASTEXITCODE"
+    return text
+
+
+def _finalize_snippet(
+    tool: ScTool,
+    body: str,
+    *,
+    scan: bool,
+    output_format: str,
+    body_complete: bool = False,
+) -> str:
+    """Apply the paste-target wrapper. ScreenConnect output stays byte-identical."""
+    fmt = normalize_output_format(output_format)
     if "BackstageOnly" in tool.flags:
+        return body
+    if fmt == "automate":
+        text = body if body_complete else body
+        if not body_complete and "exit $LASTEXITCODE" not in text:
+            text = text.rstrip() + "\nexit $LASTEXITCODE"
+        return text
+    if fmt == "powershell":
         return body
     timeout = tool.timeout_scan if scan else tool.timeout_update
     text = f"#!ps\n#timeout={timeout}\n#maxlength={MAX_LENGTH}\n{body}"
@@ -1836,6 +2103,11 @@ def _wrap(tool: ScTool, body: str, *, scan: bool) -> str:
     if note and ("AlwaysNote" in tool.flags or ("RebootAdvisory" in tool.flags and not scan)):
         text += f"\n# {note}"
     return text
+
+
+def _wrap(tool: ScTool, body: str, *, scan: bool) -> str:
+    """ScreenConnect Commands wrapper (kept for older call sites / tests)."""
+    return _finalize_snippet(tool, body, scan=scan, output_format="screenconnect")
 
 
 def _timeout(value: object) -> int:
