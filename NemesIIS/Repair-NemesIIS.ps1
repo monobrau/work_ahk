@@ -53,9 +53,10 @@
     -CheckOnly when IIS is installed.
 
 .PARAMETER RotateAspKeys
-    After both NemesIIS patches are confirmed installed, rotate AutoGenKeys (delete after
-    backup) and static machineKey values (regenerate). Off by default. Skipped on
-    Exchange / SharePoint / RDS / Cluster hosts unless the matching -Ignore* switch is set.
+    After both NemesIIS patches are confirmed installed, rotate AutoGenKeys (backup then
+    clear AutoGen value names while keeping the ACL-protected subkey) and static machineKey
+    values (regenerate). Off by default. Skipped on Exchange / SharePoint / RDS / Cluster
+    hosts unless the matching -Ignore* switch is set.
 
 .PARAMETER AspKeysOnly
     Skip Windows Update / .NET patching and reboot scheduling. Run only the ASP.NET key
@@ -141,7 +142,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.9'
+$ScriptVersion = '1.3.10'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -1767,29 +1768,52 @@ function Get-NrUnloadedAutoGenCandidates {
     return $cands
 }
 
-function Get-NrAutoGenFindingFromItem {
-    param($Item)
+function Get-NrAutoGenMaterialFingerprint {
+    # Fingerprint actual AutoGen value bytes/strings (short SHA-256). Never logs raw material.
+    param([string]$PsPath)
     $materialParts = New-Object System.Collections.Generic.List[string]
     try {
-        $props = Get-ItemProperty -LiteralPath $Item.Path -ErrorAction SilentlyContinue
+        $props = Get-ItemProperty -LiteralPath $PsPath -ErrorAction SilentlyContinue
         if ($props) {
-            foreach ($p in $props.PSObject.Properties) {
+            foreach ($p in @($props.PSObject.Properties | Sort-Object Name)) {
                 if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
                 $val = $p.Value
-                # Fingerprint only -- never log or return raw key bytes/secrets.
-                if ($val -is [byte[]]) { $materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
-                elseif ($null -ne $val) { $materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
+                if ($val -is [byte[]]) { [void]$materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
+                elseif ($null -ne $val) { [void]$materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
             }
         }
     } catch { }
-    $fpSeed = if ($materialParts.Count) { ($materialParts -join '|') } else { $Item.RegPath }
+    if ($materialParts.Count -eq 0) { return '-' }
+    return (Get-NrSha256Fingerprint -Material ($materialParts -join '|'))
+}
+
+function Clear-NrAutoGenKeyValues {
+    # Delete AutoGen value names only (AutoGenKeyV4 / AutoGenKey / CreationTime / Format / ...).
+    # Keep the subkey and its ACL so ASP.NET / WAS can persist regenerated keys after recycle.
+    # Removing the whole key leaves keys only in memory until iisreset/reboot recreates the ACL'd key.
+    param([string]$PsPath)
+    $removed = New-Object System.Collections.Generic.List[string]
+    $props = Get-ItemProperty -LiteralPath $PsPath -ErrorAction Stop
+    foreach ($p in @($props.PSObject.Properties)) {
+        if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
+        Remove-ItemProperty -LiteralPath $PsPath -Name $p.Name -Force -ErrorAction Stop
+        [void]$removed.Add([string]$p.Name)
+    }
+    return @($removed.ToArray())
+}
+
+function Get-NrAutoGenFindingFromItem {
+    param($Item)
+    # Fingerprint AutoGen value material when present; empty keys use a labeled path id (not raw secrets).
+    $fp = Get-NrAutoGenMaterialFingerprint -PsPath $Item.Path
+    if ($fp -eq '-') { $fp = ('pathid:{0}' -f (Get-NrSha256Fingerprint -Material $Item.RegPath)) }
     return [pscustomobject]@{
         Type = 'AutoGenKeys'
         Path = $Item.RegPath
         RegistryPath = $Item.Path
         Validation = 'AutoGen'
         Decryption = 'AutoGen'
-        Fingerprint = (Get-NrSha256Fingerprint -Material $fpSeed)
+        Fingerprint = $fp
         Action = 'audited'
         Framework = $Item.Framework
         Sid = $Item.Sid
@@ -2166,6 +2190,8 @@ function Invoke-NrRotateOneAutoGenItem {
     # Prefer the live PS path's registry location for reg export
     $regExport = $Item.RegPath
     if ($Item.Path -match 'Registry::(HKEY_USERS\\.+)$') { $regExport = $Matches[1] }
+    elseif ($Item.Path -match 'Registry::(HKEY_LOCAL_MACHINE\\.+)$') { $regExport = $Matches[1] }
+    elseif ($Item.Path -match '^HKLM:(.+)$') { $regExport = 'HKEY_LOCAL_MACHINE' + $Matches[1] }
     $backed = Save-NrRegistryKeyBackup -RegPath $regExport -BackupFolder $BackupFolder -FileName $safeName
     if (-not $backed) {
         Write-NrLog ("ASP.NET key skip: could not backup {0}" -f $Item.RegPath) 'WARN'
@@ -2175,17 +2201,32 @@ function Invoke-NrRotateOneAutoGenItem {
         }
     }
     try {
-        Remove-Item -LiteralPath $Item.Path -Recurse -Force -ErrorAction Stop
+        $fpBefore = Get-NrAutoGenMaterialFingerprint -PsPath $Item.Path
+        $aclBefore = $null
+        try { $aclBefore = (Get-Acl -LiteralPath $Item.Path).Sddl } catch { }
+        $removed = @(Clear-NrAutoGenKeyValues -PsPath $Item.Path)
+        if (-not (Test-Path -LiteralPath $Item.Path)) {
+            throw 'AutoGenKeys subkey missing after value clear -- ASP.NET needs the ACL-protected key to persist new AutoGen values'
+        }
+        $aclAfter = $null
+        try { $aclAfter = (Get-Acl -LiteralPath $Item.Path).Sddl } catch { }
+        if ($aclBefore -and $aclAfter -and ($aclBefore -ne $aclAfter)) {
+            Write-NrLog ("ASP.NET AutoGenKeys ACL changed after value clear at {0}" -f $Item.RegPath) 'WARN'
+        }
         $finding = [pscustomobject]@{
             Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'rotated'
             Validation = 'AutoGen'; Decryption = 'AutoGen'
-            Fingerprint = (Get-NrSha256Fingerprint -Material ($Item.RegPath + '|removed'))
+            Fingerprint = $fpBefore
+            RemovedValues = ($removed -join ',')
         }
         Write-NrLog (Format-NrAspKeyFinding $finding)
+        if ($removed.Count -gt 0) {
+            Write-NrLog ("ASP.NET AutoGenKeys values cleared (subkey kept): {0}" -f ($removed -join ', '))
+        }
         return $finding
     }
     catch {
-        Write-NrLog ("ASP.NET key error removing {0}: {1}" -f $Item.RegPath, $_.Exception.Message) 'ERROR'
+        Write-NrLog ("ASP.NET key error clearing AutoGen values at {0}: {1}" -f $Item.RegPath, $_.Exception.Message) 'ERROR'
         return [pscustomobject]@{
             Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'error'
             Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'

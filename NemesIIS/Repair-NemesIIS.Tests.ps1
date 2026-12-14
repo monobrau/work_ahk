@@ -937,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.9'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.10'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1076,6 +1076,109 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Save-NrForensicArtifacts'
         $c | Should -Match 'Get-NrExposureTriage'
         $c | Should -Match 'Test-NrStrongCompromiseIndicators'
+    }
+}
+
+Describe 'AutoGenKeys rotation keeps subkey and ACLs' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        foreach ($fnName in @(
+                'Get-NrSha256Fingerprint',
+                'Format-NrAspKeyFinding',
+                'Get-NrAutoGenMaterialFingerprint',
+                'Clear-NrAutoGenKeyValues',
+                'Invoke-NrRotateOneAutoGenItem'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        function Write-NrLog { param($Message, $Level) }
+        function Save-NrRegistryKeyBackup { param($RegPath, $BackupFolder, $FileName) $true }
+        # Linux hosts lack Get-Acl; stub so Pester can Mock it.
+        if (-not (Get-Command Get-Acl -ErrorAction SilentlyContinue)) {
+            function Get-Acl { param($LiteralPath) [pscustomobject]@{ Sddl = '' } }
+        }
+    }
+
+    It 'Clear-NrAutoGenKeyValues removes values but not the subkey (HKU and HKLM shapes)' {
+        foreach ($path in @(
+                'Registry::HKEY_USERS\S-1-5-82-1\Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys',
+                'HKLM:\SOFTWARE\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys\S-1-5-82-1'
+            )) {
+            $script:props = [ordered]@{
+                PSPath = $path
+                PSParentPath = 'parent'
+                PSChildName = 'AutoGenKeys'
+                PSDrive = 'HKLM'
+                PSProvider = 'Registry'
+                AutoGenKeyV4 = [byte[]](1, 2, 3, 4)
+                AutoGenKey = [byte[]](5, 6)
+                AutoGenKeyCreationTime = 123456789
+                AutoGenKeyFormat = 1
+            }
+            $script:removed = @()
+            $script:keyDeleted = $false
+            Mock Get-ItemProperty {
+                $o = [pscustomobject]$script:props
+                return $o
+            }
+            Mock Remove-ItemProperty {
+                $n = [string]$PesterBoundParameters['Name']
+                $script:removed += $n
+                if ($script:props.Contains($n)) { [void]$script:props.Remove($n) }
+            }
+            Mock Remove-Item { $script:keyDeleted = $true; throw 'subkey must not be deleted' }
+
+            $cleared = @(Clear-NrAutoGenKeyValues -PsPath $path)
+            $cleared | Should -Contain 'AutoGenKeyV4'
+            $cleared | Should -Contain 'AutoGenKey'
+            $cleared | Should -Contain 'AutoGenKeyCreationTime'
+            $cleared | Should -Contain 'AutoGenKeyFormat'
+            $script:removed.Count | Should -Be 4
+            $script:keyDeleted | Should -Be $false
+            $script:RepairContent | Should -Not -Match 'Remove-Item -LiteralPath \$Item\.Path -Recurse'
+        }
+    }
+
+    It 'Invoke-NrRotateOneAutoGenItem fingerprints value material and preserves ACL SDDL' {
+        $path = 'Registry::HKEY_USERS\S-1-5-82-9\Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys'
+        $keyBytes = [byte[]](10, 20, 30, 40)
+        $script:props = [ordered]@{
+            PSPath = $path
+            AutoGenKeyV4 = $keyBytes
+            AutoGenKeyCreationTime = 99
+        }
+        $script:aclSddl = 'O:BAG:BAD:(A;;KA;;;BA)(A;;KA;;;S-1-5-82-9)'
+        $script:removedProps = @()
+        Mock Save-NrRegistryKeyBackup { $true }
+        Mock Get-ItemProperty { [pscustomobject]$script:props }
+        Mock Remove-ItemProperty {
+            $n = [string]$PesterBoundParameters['Name']
+            $script:removedProps += $n
+            if ($script:props.Contains($n)) { [void]$script:props.Remove($n) }
+        }
+        Mock Remove-Item { throw 'must not Remove-Item AutoGenKeys subkey' }
+        Mock Test-Path { $true }
+        Mock Get-Acl {
+            [pscustomobject]@{ Sddl = $script:aclSddl }
+        }
+
+        $expectedFp = Get-NrAutoGenMaterialFingerprint -PsPath $path
+        $item = [pscustomobject]@{
+            Path = $path
+            RegPath = 'HKEY_USERS\S-1-5-82-9\Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys'
+            Sid = 'S-1-5-82-9'
+            Framework = '4.0.30319.0'
+        }
+        $r = Invoke-NrRotateOneAutoGenItem -Item $item -BackupFolder 'C:\ProgramData\NemesIIS-Repair\KeyBackups-test'
+        $r.Action | Should -Be 'rotated'
+        $r.Fingerprint | Should -Be $expectedFp
+        $r.Fingerprint | Should -Not -Match 'pathid:'
+        $r.Fingerprint | Should -Not -Be (Get-NrSha256Fingerprint -Material ($item.RegPath + '|removed'))
+        $script:removedProps | Should -Contain 'AutoGenKeyV4'
+        $script:removedProps | Should -Contain 'AutoGenKeyCreationTime'
+        $r.RemovedValues | Should -Match 'AutoGenKeyV4'
     }
 }
 
@@ -1363,7 +1466,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.9'
+        $c | Should -Match 'suite v1\.3\.10'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1790,7 +1893,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.9'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.10'''
     }
 }
 
@@ -1809,7 +1912,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.9'
+        $script:ScriptVersion = '1.3.10'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -1967,14 +2070,14 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
 
 }
 
-Describe 'Suite v1.3.9 Server 2019 live-test fixes' {
+Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.9'
+        $script:ScriptVersion = '1.3.10'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -2130,17 +2233,17 @@ Describe 'Suite v1.3.9 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.9 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.3.8' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.9'"
+    It 'Suite version is 1.3.10 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.3.8' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.10'"
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.9'
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.10'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.9'
+        $sc | Should -Match '1\.3\.10'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
 
-Describe 'ConnectWise Automate support (suite v1.3.9)' {
+Describe 'ConnectWise Automate support (suite v1.3.10)' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
