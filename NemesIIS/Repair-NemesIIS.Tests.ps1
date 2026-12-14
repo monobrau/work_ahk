@@ -937,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.10'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.11'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1466,7 +1466,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.10'
+        $c | Should -Match 'suite v1\.3\.11'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1893,7 +1893,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.10'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.11'''
     }
 }
 
@@ -1912,7 +1912,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.10'
+        $script:ScriptVersion = '1.3.11'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -2077,7 +2077,7 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.10'
+        $script:ScriptVersion = '1.3.11'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -2233,17 +2233,96 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.10 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.3.8' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.10'"
+    It 'Suite version is 1.3.11 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.3.8' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.11'"
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.10'
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.11'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.10'
+        $sc | Should -Match '1\.3\.11'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
 
-Describe 'ConnectWise Automate support (suite v1.3.10)' {
+Describe 'Suite v1.3.11 WU feature-update guard and no-IIS skips' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
+
+        foreach ($fnName in @(
+                'Test-NrWuOfferIsFeatureOrUpgrade',
+                'Test-NrWuOfferLooksLikeCumulativeOrKb',
+                'Test-NrWuOobOfferAcceptable'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+    }
+
+    It 'Excludes Windows 11 version feature-update titles even when OOB KB is listed' {
+        $d = Test-NrWuOobOfferAcceptable `
+            -Title 'Windows 11, version 26H2' `
+            -CategoryNames @('Upgrades') `
+            -KbArticleIds @('5143579') `
+            -TargetKbs @('5143579') `
+            -FixMonth '2026-12'
+        $d.Accept | Should -Be $false
+        $d.SkipLog | Should -Match 'Skipping feature update offered by Windows Update: Windows 11, version 26H2'
+    }
+
+    It 'Keeps KB5143579 cumulative update offers' {
+        $title = '2026-12 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB5143579)'
+        $d = Test-NrWuOobOfferAcceptable `
+            -Title $title `
+            -CategoryNames @('Security Updates') `
+            -KbArticleIds @('5143579') `
+            -TargetKbs @('5143579') `
+            -FixMonth '2026-12'
+        $d.Accept | Should -Be $true
+        $d.SkipLog | Should -BeNullOrEmpty
+        Test-NrWuOfferLooksLikeCumulativeOrKb -Title $title -Kbs @('5143579') | Should -Be $true
+    }
+
+    It 'Keeps later-month cumulative updates that supersede the OOB month' {
+        $title = '2027-01 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB9999999)'
+        $d = Test-NrWuOobOfferAcceptable `
+            -Title $title `
+            -CategoryNames @('Updates') `
+            -KbArticleIds @('9999999') `
+            -TargetKbs @('5143579') `
+            -FixMonth '2026-12'
+        $d.Accept | Should -Be $true
+        $d.SkipLog | Should -BeNullOrEmpty
+    }
+
+    It 'Flags enablement packages and Feature Packs category as feature/upgrade' {
+        Test-NrWuOfferIsFeatureOrUpgrade -Title 'Windows 11 Version 25H2 Enablement Package' -CategoryNames @() | Should -Be $true
+        Test-NrWuOfferIsFeatureOrUpgrade -Title 'Some update' -CategoryNames @('Feature Packs') | Should -Be $true
+        Test-NrWuOfferIsFeatureOrUpgrade -Title 'Feature update to Windows 11, version 25H2' -CategoryNames @() | Should -Be $true
+    }
+
+    It 'Skips InterimMitigate when IIS is not installed' {
+        $script:RepairContent | Should -Match 'InterimMitigate skipped: IIS not present'
+        $script:RepairContent | Should -Match "skipped \(IIS not present\)"
+        $script:RepairContent | Should -Match '(?s)if \(\$InterimMitigate\).*if \(-not \$iis\.Installed\)'
+    }
+
+    It 'Reports ASP.NET keys not applicable when IIS is absent (RESULT keys=n/a)' {
+        $script:RepairContent | Should -Match 'ASP\.NET keys: not applicable \(IIS not present\)'
+        $script:RepairContent | Should -Match 'not applicable \(IIS not present\)'
+        $script:RepairContent | Should -Match "keysResultToken = if \(\`$aspKeysSummary -eq 'not applicable \(IIS not present\)'\) \{ 'n/a' \}"
+        $script:RepairContent | Should -Match '(?s)\(\$AuditAspKeys -or \$RotateAspKeys\) -and -not \$iis\.Installed'
+    }
+
+    It 'DotNetUpdate WU picker also skips feature updates / OS upgrades' {
+        $script:DotNetContent | Should -Match 'Test-DnWuOfferIsFeatureOrUpgrade'
+        $script:DotNetContent | Should -Match 'Skipping feature update offered by Windows Update:'
+        $script:DotNetContent | Should -Match '(?i)Upgrades\|Feature Packs'
+    }
+}
+
+Describe 'ConnectWise Automate support (suite v1.3.11)' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw

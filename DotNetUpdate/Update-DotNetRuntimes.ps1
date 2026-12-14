@@ -1583,6 +1583,21 @@ function Write-W3wpSystemWebRestartWarning {
     }
 }
 
+function Test-DnWuOfferIsFeatureOrUpgrade {
+    # True for OS feature updates / version upgrades / enablement packages (never install via WU path).
+    param(
+        [string]$Title,
+        [string[]]$CategoryNames = @()
+    )
+    foreach ($c in @($CategoryNames)) {
+        if ([string]$c -match '(?i)^(Upgrades|Feature Packs)$') { return $true }
+    }
+    if ($Title -match '(?i)feature update') { return $true }
+    if ($Title -match '(?i)^(Windows 1[01]|Feature update to Windows).*version \d{2}H\d') { return $true }
+    if ($Title -match '(?i)enablement package') { return $true }
+    return $false
+}
+
 function Find-FrameworkWuUpdates {
     param([string[]]$MissingKbs)
     $disableAccess = $null
@@ -1602,9 +1617,16 @@ function Find-FrameworkWuUpdates {
             $u = $result.Updates.Item($i)
             $title = [string]$u.Title
             $ids = @($u.KBArticleIDs | ForEach-Object { [string]$_ })
+            $catNames = @()
+            try { $catNames = @($u.Categories | ForEach-Object { [string]$_.Name }) } catch { }
+            if (Test-DnWuOfferIsFeatureOrUpgrade -Title $title -CategoryNames $catNames) {
+                Write-DnLog ("Skipping feature update offered by Windows Update: {0}" -f $title) 'WARN'
+                continue
+            }
             $isMissingFix = @($ids | Where-Object { $MissingKbs -contains $_ }).Count -gt 0
             $isFramework = ($title -match '\.NET Framework') -and ($title -notmatch '(?i)\bPreview\b')
-            if ($isMissingFix -or $isFramework) { $picked.Add($u) | Out-Null }
+            # Require .NET Framework in the title even when a KB ArticleID matched (avoids OS upgrades).
+            if ($isFramework -or ($isMissingFix -and ($title -match '\.NET Framework'))) { $picked.Add($u) | Out-Null }
         }
         return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
     }
