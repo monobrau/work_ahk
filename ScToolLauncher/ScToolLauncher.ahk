@@ -69,16 +69,31 @@ SelectedOutputFormat() {
     return "screenconnect"
 }
 
+OutputFormatHeading(fmt) {
+    fmt := NormalizeOutputFormat(fmt)
+    if (fmt = "automate")
+        return "Find a tool, then copy a ConnectWise Automate PowerShell script."
+    if (fmt = "powershell")
+        return "Find a tool, then copy a plain PowerShell snippet."
+    return "Find a tool, then copy a ScreenConnect Commands snippet."
+}
+
 ApplyOutputFormatToGui(fmt) {
     global gCtrls
     fmt := NormalizeOutputFormat(fmt)
     gCtrls["FmtCommands"].Value := (fmt = "screenconnect")
     gCtrls["FmtAutomate"].Value := (fmt = "automate")
     gCtrls["FmtBackstage"].Value := (fmt = "powershell")
+    if gCtrls.Has("LblHeading")
+        gCtrls["LblHeading"].Value := OutputFormatHeading(fmt)
 }
 
 OnOutputFormatChange(*) {
-    SaveOutputFormat(SelectedOutputFormat())
+    fmt := SelectedOutputFormat()
+    SaveOutputFormat(fmt)
+    global gCtrls
+    if gCtrls.Has("LblHeading")
+        gCtrls["LblHeading"].Value := OutputFormatHeading(fmt)
 }
 
 ; Fetch: Contents (api.github.com + Accept raw) | Raw (raw.githubusercontent.com?v=)
@@ -96,7 +111,7 @@ OnOutputFormatChange(*) {
 ;        BackstageOnly AutoReboot AllowServer SkipFido SkipHosting IncludeSummary SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys Help StaleAge
 HelpIntroText := Format("
 (
-SC Tool Launcher copies a ScreenConnect-ready snippet to the clipboard.
+SC Tool Launcher copies a ready-to-paste snippet to the clipboard (ScreenConnect, ConnectWise Automate, or Plain PowerShell).
 
 Hotkey: {1}
 Use {1} to open or hide this window. Tray Open also works.
@@ -104,9 +119,9 @@ Use {1} to open or hide this window. Tray Open also works.
 How to use
 1. Expand a category (and any subfolder) on the left.
 2. Select a tool.
-3. Choose Scan vs Apply, options, and paste format.
+3. Choose Scan vs Apply, options, and paste format (heading updates with the target).
 4. Copy to clipboard.
-5. Pick paste format (ScreenConnect, ConnectWise Automate, or Plain PowerShell), then paste.
+5. Paste into ScreenConnect Commands, Automate Execute Script, or an elevated PowerShell host.
 
 Tips
 - The Find box filters by name, client, folder, or category. Ctrl+F jumps there. Escape clears it.
@@ -1746,6 +1761,9 @@ ShowGui(*) {
     gGui.MarginX := 12
     gGui.MarginY := 10
 
+    ; Heading tracks paste format (ScreenConnect / Automate / Plain PowerShell).
+    gCtrls["LblHeading"] := gGui.Add("Text", "w" (UiTreeW + UiColGap + UiContentW), OutputFormatHeading(LoadOutputFormat()))
+
     ; Left column: tool tree. Right column: options. Positions set in ReflowGui.
     gCtrls["LblTools"] := gGui.Add("Text", "w" UiTreeW, "Tool (expand a category)")
     gCtrls["ToolFilter"] := gGui.Add("Edit", "w" UiTreeW " vToolFilter")
@@ -1970,8 +1988,13 @@ ReflowGui() {
     ; Freeze paint while moving controls (avoids ghosting when the window shrinks).
     try DllCall("SendMessage", "ptr", gGui.Hwnd, "uint", 0x000B, "ptr", 0, "ptr", 0) ; WM_SETREDRAW false
 
+    headingH := 18
+    headingW := treeW + colGap + contentW
+    gCtrls["LblHeading"].Move(leftX, marginY, headingW, headingH)
+    topY := marginY + headingH + sectionGap
+
     ; --- Right column (measure first so the tree can match height) ---
-    y := marginY
+    y := topY
     firstVisible := true
     for key in gFlowKeys {
         ctrl := gCtrls[key]
@@ -2036,9 +2059,9 @@ ReflowGui() {
     ; --- Left column: label + tree sized to right column ---
     lblH := 16
     filterH := 22
-    gCtrls["LblTools"].Move(leftX, marginY, treeW, lblH)
-    gCtrls["ToolFilter"].Move(leftX, marginY + lblH + gap, treeW, filterH)
-    treeTop := marginY + lblH + gap + filterH + gap
+    gCtrls["LblTools"].Move(leftX, topY, treeW, lblH)
+    gCtrls["ToolFilter"].Move(leftX, topY + lblH + gap, treeW, filterH)
+    treeTop := topY + lblH + gap + filterH + gap
     minTreeH := 280
     treeH := rightBottom - treeTop - marginBottom
     if (treeH < minTreeH)
@@ -2659,10 +2682,14 @@ RefreshOptionEnable(*) {
         SetCtrlShown(gCtrls["FmtCommands"], false)
         SetCtrlShown(gCtrls["FmtAutomate"], false)
         gCtrls["LblPaste"].Text := "Paste format (PowerShell only)"
+        if gCtrls.Has("LblHeading")
+            gCtrls["LblHeading"].Value := OutputFormatHeading("powershell")
     } else {
         SetCtrlShown(gCtrls["FmtCommands"], true)
         SetCtrlShown(gCtrls["FmtAutomate"], true)
         gCtrls["LblPaste"].Text := "Paste format"
+        if gCtrls.Has("LblHeading")
+            gCtrls["LblHeading"].Value := OutputFormatHeading(SelectedOutputFormat())
     }
     if (csOsShell)
         gCtrls["FmtBackstage"].Text := "Terminal (one line)"

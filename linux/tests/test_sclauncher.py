@@ -274,6 +274,8 @@ def test_windows_launcher_exposes_three_paste_formats():
     assert 'gCtrls["FmtCommands"]' in text
     assert 'gCtrls["FmtAutomate"]' in text
     assert 'gCtrls["FmtBackstage"]' in text
+    assert 'gCtrls["LblHeading"]' in text
+    assert "OutputFormatHeading" in text
     assert "sc_launcher_output_format" in text
     assert "BuildAutomateDownloadBody" in text
     assert "NormalizeOutputFormat" in text
@@ -286,6 +288,129 @@ def test_windows_launcher_exposes_three_paste_formats():
     assert '("screenconnect", "ScreenConnect")' in src or '"ScreenConnect"' in src
     assert "ConnectWise Automate" in src
     assert "Plain PowerShell" in src
+
+
+def test_output_format_heading_follows_each_target():
+    from workshortcuts.sclauncher import output_format_heading, output_format_radio_specs
+
+    assert "ScreenConnect" in output_format_heading("screenconnect")
+    assert "Automate" in output_format_heading("automate")
+    assert "plain powershell" in output_format_heading("powershell").casefold()
+    assert [value for value, _label in output_format_radio_specs()] == [
+        "screenconnect",
+        "automate",
+        "powershell",
+    ]
+    # Windows AHK heading helper must stay in sync with Linux copy.
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    ahk = sc_tool_launcher_script("")
+    assert ahk is not None
+    text = ahk.read_text(encoding="utf-8")
+    for fmt in ("screenconnect", "automate", "powershell"):
+        assert output_format_heading(fmt) in text
+
+
+def test_format_radios_update_the_heading_label():
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        output_format_heading,
+        output_format_radio_specs,
+        save_output_format,
+    )
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        format_var = tk.StringVar(value="screenconnect")
+        heading = tk.Label(root, text=output_format_heading("screenconnect"))
+        seen: list[str] = []
+
+        def sync(*_args: object) -> None:
+            fmt = format_var.get()
+            heading.config(text=output_format_heading(fmt))
+            save_output_format(fmt)
+            seen.append(fmt)
+
+        for value, label in output_format_radio_specs():
+            tk.Radiobutton(
+                root, text=label, value=value, variable=format_var, command=sync
+            ).pack()
+        format_var.trace_add("write", sync)
+        assert heading.cget("text") == output_format_heading("screenconnect")
+        format_var.set("automate")
+        root.update_idletasks()
+        assert heading.cget("text") == output_format_heading("automate")
+        assert "Automate" in heading.cget("text")
+        format_var.set("powershell")
+        root.update_idletasks()
+        assert heading.cget("text") == output_format_heading("powershell")
+        assert "powershell" in heading.cget("text").casefold()
+        assert "automate" in seen and "powershell" in seen
+    finally:
+        root.destroy()
+
+
+def test_tool_tree_is_populated_from_the_real_catalog():
+    """Regression guard: the left tree must list categories/tools (empty tree was a bad harness)."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import (
+        parse_catalog,
+        populate_tool_tree,
+        sc_tool_launcher_script,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    assert len(tools) > 10
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        tree = ttk.Treeview(root, show="tree")
+        populate_tool_tree(tree, tools)
+        cats = list(tree.get_children(""))
+        assert cats, "tool tree must list categories from the catalog"
+        labels = [tree.item(c, "text") for c in cats]
+        assert "Updates" in labels
+        assert any(tree.get_children(c) for c in cats), "categories must contain tools/folders"
+        # Select a real tool iid and ensure it resolves.
+        tool_ids = []
+        for cat in cats:
+            for child in tree.get_children(cat):
+                if str(child).startswith("tool:"):
+                    tool_ids.append(child)
+                else:
+                    tool_ids.extend(
+                        iid for iid in tree.get_children(child) if str(iid).startswith("tool:")
+                    )
+        assert tool_ids
+        tree.selection_set(tool_ids[0])
+        assert tree.selection() == (tool_ids[0],)
+        # pick_tool's refill() must call populate_tool_tree (not a stale empty insert path).
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parents[1] / "workshortcuts" / "sclauncher.py").read_text(
+            encoding="utf-8"
+        )
+        assert "populate_tool_tree(tree, tools" in src
+    finally:
+        root.destroy()
 
 
 def test_windows_workflow_chains_match_linux():
@@ -1266,13 +1391,13 @@ def _launcher_shell(win):
         fit_button_label,
         mode_labels,
         option_specs,
+        output_format_heading,
         sync_option_host_packing,
         sync_right_text_wrap,
     )
 
-    tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(
-        anchor="w", padx=10, pady=(10, 4)
-    )
+    heading = tk.Label(win, text=output_format_heading("screenconnect"), anchor="w")
+    heading.pack(anchor="w", fill="x", padx=10, pady=(10, 4))
     body = tk.Frame(win)
     body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
     body.grid_columnconfigure(0, weight=0, minsize=_LEFT_COL_MIN)

@@ -207,6 +207,15 @@ def output_format_paste_hint(fmt: str) -> str:
     return "Paste it into ScreenConnect Commands."
 
 
+def output_format_radio_specs() -> tuple[tuple[str, str], ...]:
+    """(value, label) rows for the paste-format radios (Linux + Windows parity)."""
+    return (
+        ("screenconnect", "ScreenConnect"),
+        ("automate", "ConnectWise Automate"),
+        ("powershell", "Plain PowerShell"),
+    )
+
+
 def sc_tool_launcher_script(configured: str = "") -> Path | None:
     """The ScToolLauncher script, from config, this repo, or an older mytools checkout."""
     from .paths import REPO_ROOT
@@ -313,6 +322,48 @@ def tool_matches(tool: ScTool, query: str) -> bool:
         (tool.name, tool.summary, tool.category, tool.folder, tool.client, tool.path, tool.script)
     ).casefold()
     return all(token.casefold() in hay for token in query.split() if token.strip())
+
+
+def populate_tool_tree(
+    tree: ttk.Treeview,
+    tools: list[ScTool],
+    query: str = "",
+) -> str:
+    """Fill the category/folder Treeview. Returns the first matching tool iid when filtering."""
+    tree.delete(*tree.get_children())
+    filtering = bool(query.strip())
+    matched = [
+        (index, tool)
+        for index, tool in enumerate(tools)
+        if tool_matches(tool, query)
+    ]
+    matched.sort(key=lambda item: tool_display_sort_key(item[1]))
+    grouped: dict[str, list[tuple[int, ScTool]]] = {}
+    seen: list[str] = []
+    for index, tool in matched:
+        category = tool.category or "Other"
+        if category not in grouped:
+            grouped[category] = []
+            seen.append(category)
+        grouped[category].append((index, tool))
+    categories = [name for name in CATEGORY_ORDER if name in grouped]
+    categories.extend(name for name in seen if name not in categories)
+    first_tool = ""
+    for category in categories:
+        category_id = tree.insert("", "end", text=category, open=filtering)
+        folders: dict[str, str] = {}
+        for index, tool in grouped[category]:
+            parent = category_id
+            folder = tool_group(tool)
+            if folder:
+                parent = folders.get(folder, "")
+                if not parent:
+                    parent = tree.insert(category_id, "end", text=folder, open=filtering)
+                    folders[folder] = parent
+            item = tree.insert(parent, "end", iid=f"tool:{index}", text=tool.name)
+            if not first_tool:
+                first_tool = item
+    return first_tool if filtering else ""
 
 
 def build_snippet(
@@ -564,9 +615,9 @@ _TREE_COL_WIDTH = 260
 _TREE_COL_MIN = 180
 _SEARCH_ENTRY_CHARS = 28
 
-OMARCHY_NOTE = """Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the ScreenConnect snippet itself.
+OMARCHY_NOTE = """Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the snippet itself.
 
-Ctrl+Alt+Shift+S. That's the whole ceremony. Categories are folders, so open one instead of scrolling a wall of headers. The column on the right belongs to the tool you actually picked. Copy scan or Copy apply puts the Commands snippet on the clipboard. Paste it on the Commands tab. You already know that part.
+Ctrl+Alt+Shift+S. That's the whole ceremony. Categories are folders, so open one instead of scrolling a wall of headers. The column on the right belongs to the tool you actually picked. Pick ScreenConnect, ConnectWise Automate, or Plain PowerShell, then Copy scan or Copy apply. Paste where that format belongs.
 
 Agent installs take a paste, same as Windows. ConnectSecure's portal script, the Automate ticket, tokens, passphrases. Fill the boxes. None of that is saved, and none of it is written to the log. I have standards.
 
@@ -1506,33 +1557,37 @@ def pick_tool(
     result: dict[str, ToolChoice | None] = {"choice": None}
 
     format_var = tk.StringVar(value=load_output_format())
-    heading = tk.Label(win, text=output_format_heading(format_var.get()), anchor="w", justify="left")
-    heading.pack(anchor="w", padx=10, pady=(10, 2))
+    heading = tk.Label(
+        win,
+        text=output_format_heading(format_var.get()),
+        anchor="w",
+        justify="left",
+        wraplength=_LEFT_COL_MIN + _RIGHT_COL_MIN,
+    )
+    heading.pack(anchor="w", fill="x", padx=10, pady=(10, 2))
     format_row = tk.Frame(win)
     format_row.pack(anchor="w", fill="x", padx=10, pady=(0, 4))
     tk.Label(format_row, text="Paste format", anchor="w").pack(anchor="w")
     radios = tk.Frame(format_row)
     radios.pack(anchor="w", fill="x")
 
-    def on_format_change(*_args: object) -> None:
+    def sync_format_chrome(*_args: object) -> None:
         fmt = normalize_output_format(format_var.get())
-        format_var.set(fmt)
+        if format_var.get() != fmt:
+            format_var.set(fmt)
         heading.config(text=output_format_heading(fmt))
         save_output_format(fmt)
 
-    for value, label in (
-        ("screenconnect", "ScreenConnect"),
-        ("automate", "ConnectWise Automate"),
-        ("powershell", "Plain PowerShell"),
-    ):
+    for value, label in output_format_radio_specs():
         tk.Radiobutton(
             radios,
             text=label,
             value=value,
             variable=format_var,
             anchor="w",
-            command=on_format_change,
+            command=sync_format_chrome,
         ).pack(anchor="w")
+    format_var.trace_add("write", sync_format_chrome)
 
     body = tk.Frame(win)
     body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -1673,40 +1728,8 @@ def pick_tool(
         apply_color_scheme(win, scheme)
 
     def refill(*_args: object, paint: bool = True) -> None:
-        tree.delete(*tree.get_children())
-        filtering = bool(query.get().strip())
-        matched = [
-            (index, tool)
-            for index, tool in enumerate(tools)
-            if tool_matches(tool, query.get())
-        ]
-        matched.sort(key=lambda item: tool_display_sort_key(item[1]))
-        grouped: dict[str, list[tuple[int, ScTool]]] = {}
-        seen: list[str] = []
-        for index, tool in matched:
-            category = tool.category or "Other"
-            if category not in grouped:
-                grouped[category] = []
-                seen.append(category)
-            grouped[category].append((index, tool))
-        categories = [name for name in CATEGORY_ORDER if name in grouped]
-        categories.extend(name for name in seen if name not in categories)
-        first_tool = ""
-        for category in categories:
-            category_id = tree.insert("", "end", text=category, open=filtering)
-            folders: dict[str, str] = {}
-            for index, tool in grouped[category]:
-                parent = category_id
-                folder = tool_group(tool)
-                if folder:
-                    parent = folders.get(folder, "")
-                    if not parent:
-                        parent = tree.insert(category_id, "end", text=folder, open=filtering)
-                        folders[folder] = parent
-                item = tree.insert(parent, "end", iid=f"tool:{index}", text=tool.name)
-                if not first_tool:
-                    first_tool = item
-        if filtering and first_tool:
+        first_tool = populate_tool_tree(tree, tools, query.get())
+        if first_tool:
             tree.selection_set(first_tool)
             tree.focus(first_tool)
             tree.see(first_tool)
