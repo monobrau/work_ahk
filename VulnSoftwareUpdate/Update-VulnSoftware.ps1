@@ -58,7 +58,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.14'
+$ScriptVersion = '1.4.15'
 # Bump whenever the catalog changes (new Id, floor, URL, or Method). Launchers read this.
 $CatalogUpdated = '2026-12-14'
 $MyToolsRepo = 'monobrau/work_ahk'
@@ -201,11 +201,97 @@ function ConvertTo-VulnVersion {
     if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
     $clean = ($Text -replace '[^\d\.].*$', '')
     if ([string]::IsNullOrWhiteSpace($clean)) { return $null }
-    try { return [version]$clean } catch {
-        $parts = ($clean -split '\.') | Select-Object -First 4
+    $parsed = $null
+    try { $parsed = [version]$clean } catch {
+        $parts = @(($clean -split '\.') | Select-Object -First 4)
         while ($parts.Count -lt 2) { $parts += '0' }
-        try { return [version](($parts -join '.')) } catch { return $null }
+        try { $parsed = [version](($parts -join '.')) } catch { return $null }
     }
+    if (-not $parsed) { return $null }
+    # Always four parts. Windows PowerShell 5.1 LanguagePrimitives throws
+    # "Argument types do not match" when -lt/-ge compare Version values that
+    # differ in defined field count (e.g. FileVersion 15.76.5.0 vs floor 15.84.7).
+    $build = if ($parsed.Build -lt 0) { 0 } else { $parsed.Build }
+    $rev = if ($parsed.Revision -lt 0) { 0 } else { $parsed.Revision }
+    return [version]::new($parsed.Major, $parsed.Minor, $build, $rev)
+}
+
+function ConvertTo-VulnVersionObject {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [version]) {
+        $build = if ($Value.Build -lt 0) { 0 } else { $Value.Build }
+        $rev = if ($Value.Revision -lt 0) { 0 } else { $Value.Revision }
+        return [version]::new($Value.Major, $Value.Minor, $build, $rev)
+    }
+    return ConvertTo-VulnVersion ([string]$Value)
+}
+
+function Compare-VulnVersion {
+    param($Left, $Right)
+    $a = ConvertTo-VulnVersionObject $Left
+    $b = ConvertTo-VulnVersionObject $Right
+    if ($null -eq $a -and $null -eq $b) { return 0 }
+    if ($null -eq $a) { return -1 }
+    if ($null -eq $b) { return 1 }
+    return $a.CompareTo($b)
+}
+
+function Test-VulnVersionOlder {
+    param($Left, $Right)
+    return ((Compare-VulnVersion -Left $Left -Right $Right) -lt 0)
+}
+
+function Format-VulnErrorDetail {
+    param($ErrorRecord)
+    if (-not $ErrorRecord) {
+        return [pscustomobject]@{
+            Brief            = 'Unknown error'
+            TypeName         = ''
+            Message          = ''
+            Line             = ''
+            ScriptStackTrace = ''
+            PositionMessage  = ''
+        }
+    }
+    $ex = $ErrorRecord.Exception
+    $typeName = if ($ex) { $ex.GetType().FullName } else { 'Exception' }
+    $msg = if ($ex) { [string]$ex.Message } else { [string]$ErrorRecord }
+    $line = ''
+    $position = ''
+    if ($ErrorRecord.InvocationInfo) {
+        if ($ErrorRecord.InvocationInfo.ScriptLineNumber) {
+            $line = [string]$ErrorRecord.InvocationInfo.ScriptLineNumber
+        }
+        $position = [string]$ErrorRecord.InvocationInfo.PositionMessage
+    }
+    $brief = ("{0}: {1}" -f $typeName, $msg)
+    if ($line) { $brief = ("{0} (line {1})" -f $brief, $line) }
+    if ($brief.Length -gt 400) { $brief = $brief.Substring(0, 397) + '...' }
+    return [pscustomobject]@{
+        Brief            = $brief
+        TypeName         = $typeName
+        Message          = $msg
+        Line             = $line
+        ScriptStackTrace = [string]$ErrorRecord.ScriptStackTrace
+        PositionMessage  = $position
+    }
+}
+
+function Write-VulnErrorRecord {
+    param($ErrorRecord, [string]$Context = '')
+    $info = Format-VulnErrorDetail -ErrorRecord $ErrorRecord
+    $prefix = if ($Context) { "$Context " } else { '' }
+    Write-VulnLog ("{0}{1}" -f $prefix, $info.Brief) 'ERROR'
+    if ($info.ScriptStackTrace) {
+        Write-VulnLog ("ScriptStackTrace: {0}" -f $info.ScriptStackTrace) 'ERROR'
+    }
+    if ($info.PositionMessage) {
+        $pos = ($info.PositionMessage -replace '\s+', ' ').Trim()
+        if ($pos.Length -gt 500) { $pos = $pos.Substring(0, 497) + '...' }
+        Write-VulnLog ("InvocationInfo: {0}" -f $pos) 'ERROR'
+    }
+    return $info.Brief
 }
 
 function Get-VulnCatalog {
@@ -630,7 +716,7 @@ function Get-WingetPath {
         }
         catch { }
     }
-    foreach ($pkg in ($packages | Sort-Object { try { [version]$_.Version } catch { [version]'0.0' } } -Descending)) {
+    foreach ($pkg in ($packages | Sort-Object { $v = ConvertTo-VulnVersion ([string]$_.Version); if ($v) { $v } else { [version]::new(0, 0, 0, 0) } } -Descending)) {
         if (-not $pkg.InstallLocation) { continue }
         $exe = Resolve-RealExecutable (Join-Path $pkg.InstallLocation 'winget.exe')
         if ($exe) { return $exe }
@@ -1144,12 +1230,11 @@ function Resolve-AdobeWingetId {
 
 function ConvertTo-DottedVersion {
     param([string]$Text)
+    # Extract a dotted numeric run, then normalize to four parts for PS 5.1 -lt safety.
     if ($Text -match '(\d+(?:\.\d+){1,3})') {
-        $parts = @($Matches[1].Split('.'))
-        while ($parts.Count -lt 3) { $parts += '0' }
-        try { return [version]($parts[0..2] -join '.') } catch { }
+        return ConvertTo-VulnVersion $Matches[1]
     }
-    return $null
+    return ConvertTo-VulnVersion $Text
 }
 
 function Get-PeMachine {
@@ -1244,7 +1329,7 @@ function Update-FirefoxWithoutWinget {
     }
     $latest = ConvertTo-DottedVersion $latestText
     $behind = $true
-    if ($local -and $latest) { $behind = ($local -lt $latest) }
+    if ($local -and $latest) { $behind = (Test-VulnVersionOlder -Left $local -Right $latest) }
     if (-not $behind) {
         Add-Result -Id 'Firefox' -Name 'Mozilla Firefox' -Status 'UP_TO_DATE' `
             -Detail ("Installed {0}. Mozilla latest is {1}. winget is not installed." -f $localText, $latestText) `
@@ -1263,15 +1348,16 @@ function Update-FirefoxWithoutWinget {
         $code = Install-MozillaFirefoxLatest -Os $os -Lang $lang
     }
     catch {
+        $brief = Write-VulnErrorRecord -ErrorRecord $_ -Context 'Mozilla Firefox'
         Add-Result -Id 'Firefox' -Name 'Mozilla Firefox' -Status 'ERROR' `
-            -Detail $_.Exception.Message -InstalledVersion $localText -TargetVersion $latestText
+            -Detail $brief -InstalledVersion $localText -TargetVersion $latestText
         return
     }
     $afterText = $localText
     $afterHit = @(Get-InstalledApps | Where-Object { $_.DisplayName -eq $chosen.DisplayName } | Select-Object -First 1)
     if ($afterHit) { $afterText = [string]$afterHit.DisplayVersion }
     $after = ConvertTo-DottedVersion $afterText
-    if ($code -eq 0 -and $after -and $latest -and $after -ge $latest) {
+    if ($code -eq 0 -and $after -and $latest -and -not (Test-VulnVersionOlder -Left $after -Right $latest)) {
         Add-Result -Id 'Firefox' -Name 'Mozilla Firefox' -Status 'UPDATED' `
             -Detail ("Mozilla installer exit 0. Now {0}." -f $afterText) `
             -InstalledVersion $afterText -TargetVersion $latestText
@@ -1495,11 +1581,19 @@ function Select-TeamViewerPreferredInstall {
     if (-not $Rows -or $Rows.Count -eq 0) { return $null }
     # Prefer Host when both Full and Host appear (corporate Host is the managed endpoint).
     # Do not use a single -Descending Sort-Object: that reverses a numeric edition key too.
+    # Sort key is always a four-part [version] (never $null) so PS 5.1 Sort-Object
+    # cannot throw "Argument types do not match" on mixed/stale DisplayVersion rows.
     $hostRows = @($Rows | Where-Object { $_.Edition -eq 'Host' })
     $pool = if ($hostRows.Count -gt 0) { $hostRows } else { @($Rows) }
     return @(
         $pool |
-            Sort-Object @{ Expression = { ConvertTo-VulnVersion ([string]$_.DisplayVersion) }; Descending = $true } |
+            Sort-Object @{
+                Expression = {
+                    $v = ConvertTo-VulnVersion ([string]$_.DisplayVersion)
+                    if ($v) { $v } else { [version]::new(0, 0, 0, 0) }
+                }
+                Descending = $true
+            } |
             Select-Object -First 1
     )[0]
 }
@@ -1552,7 +1646,7 @@ function Get-TeamViewerFixedTarget {
             }
             return [pscustomobject]@{
                 Branch         = '15.64'
-                FixedVersion   = [version]'15.64.12'
+                FixedVersion   = (ConvertTo-VulnVersion '15.64.12')
                 FixedText      = '15.64.12'
                 CanDownload    = $true
                 ManualReason   = ''
@@ -1573,11 +1667,12 @@ function Get-TeamViewerFixedTarget {
         }
     }
 
-    $major = [int]$InstalledVersion.Major
+    $installedNorm = ConvertTo-VulnVersionObject $InstalledVersion
+    $major = if ($installedNorm) { [int]$installedNorm.Major } else { [int]$InstalledVersion.Major }
     # Win7/8 only pins the 15.64 line. 13.x/14.x Full stay MANUAL (in-product); Host keeps
     # its own downloadable floors below. Never silently jump those Full clients to 15.64.12.
     if ($LegacyOs -and $major -eq 15) {
-        $fixed = [version]'15.64.12'
+        $fixed = ConvertTo-VulnVersion '15.64.12'
         $file = if ($edition -eq 'Host') {
             if ($arch -eq 'x64') { 'TeamViewer_Host_Setup_x64.exe' } else { 'TeamViewer_Host_Setup.exe' }
         }
@@ -1597,7 +1692,7 @@ function Get-TeamViewerFixedTarget {
     }
 
     if ($major -eq 15) {
-        $fixed = [version]'15.84.7'
+        $fixed = ConvertTo-VulnVersion '15.84.7'
         if ($arch -eq 'arm64') {
             $url = if ($edition -eq 'Host') {
                 'https://download.teamviewer.com/download/version_15x/TeamViewer_Host_Setup_ARM64.exe'
@@ -1635,7 +1730,7 @@ function Get-TeamViewerFixedTarget {
     }
 
     if ($major -eq 14) {
-        $fixed = [version]'14.7.48883'
+        $fixed = ConvertTo-VulnVersion '14.7.48883'
         if ($edition -eq 'Full') {
             return [pscustomobject]@{
                 Branch         = '14.7'
@@ -1661,7 +1756,7 @@ function Get-TeamViewerFixedTarget {
     }
 
     if ($major -eq 13) {
-        $fixed = [version]'13.2.36233'
+        $fixed = ConvertTo-VulnVersion '13.2.36233'
         if ($edition -eq 'Full') {
             return [pscustomobject]@{
                 Branch         = '13.2'
@@ -1788,7 +1883,7 @@ function Update-TeamViewerViaWinget {
     if (-not $after -or -not $after.Version) {
         return [pscustomobject]@{ Ok = $false; Detail = ("winget exit {0}; could not re-read TeamViewer version" -f $up.ExitCode) }
     }
-    if ($FixedVersion -and $after.Version -lt $FixedVersion) {
+    if ($FixedVersion -and (Test-VulnVersionOlder -Left $after.Version -Right $FixedVersion)) {
         return [pscustomobject]@{ Ok = $false; Detail = ("winget left TeamViewer at {0}, below fixed {1}" -f $after.VersionText, $FixedVersion) }
     }
     return [pscustomobject]@{ Ok = $true; Detail = ("winget exit {0}; now {1}" -f $up.ExitCode, $after.VersionText); Install = $after }
@@ -1835,7 +1930,7 @@ function Invoke-TeamViewerCatalogItem {
 
     if ($target.ManualReason -and -not $target.CanDownload) {
         $behind = $false
-        if ($target.FixedVersion -and $install.Version -and $install.Version -lt $target.FixedVersion) { $behind = $true }
+        if ($target.FixedVersion -and $install.Version -and (Test-VulnVersionOlder -Left $install.Version -Right $target.FixedVersion)) { $behind = $true }
         elseif ($target.FixedVersion -and -not $install.Version) { $behind = $true }
         $status = if ($behind -or -not $target.FixedVersion) { 'MANUAL' } else { 'UP_TO_DATE' }
         if ($status -eq 'UP_TO_DATE' -and -not $Force) {
@@ -1857,7 +1952,7 @@ function Invoke-TeamViewerCatalogItem {
         return
     }
 
-    $behind = (-not $install.Version) -or ($install.Version -lt $target.FixedVersion)
+    $behind = (-not $install.Version) -or (Test-VulnVersionOlder -Left $install.Version -Right $target.FixedVersion)
     if (-not $behind -and -not $Force) {
         Add-Result -Id $CatalogItem.Id -Name $CatalogItem.Name -Status 'UP_TO_DATE' `
             -Detail (($notes + ("At or above fixed {0} (branch {1})." -f $target.FixedText, $target.Branch)) -join ' ') `
@@ -1883,7 +1978,7 @@ function Invoke-TeamViewerCatalogItem {
         Restart-TeamViewerService | Out-Null
         Start-Sleep -Seconds 3
         $after = Get-TeamViewerInstall
-        if ($after -and $after.Version -and $after.Version -ge $target.FixedVersion) {
+        if ($after -and $after.Version -and -not (Test-VulnVersionOlder -Left $after.Version -Right $target.FixedVersion)) {
             $updatedOk = $true
             $detailExtra = ("Vendor installer exit {0}; now {1}." -f $code, $after.VersionText)
             $install = $after
@@ -2050,7 +2145,8 @@ foreach ($item in $selected) {
                 }
             }
             catch {
-                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $_.Exception.Message
+                $brief = Write-VulnErrorRecord -ErrorRecord $_ -Context $item.Name
+                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $brief
             }
         }
 
@@ -2093,7 +2189,8 @@ foreach ($item in $selected) {
                     -Detail ("Delegated to {0} (result {1}). See log above." -f $item.DelegatePath, $code)
             }
             catch {
-                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $_.Exception.Message
+                $brief = Write-VulnErrorRecord -ErrorRecord $_ -Context $item.Name
+                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $brief
             }
         }
 
@@ -2166,7 +2263,8 @@ foreach ($item in $selected) {
                 }
             }
             catch {
-                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $_.Exception.Message `
+                $brief = Write-VulnErrorRecord -ErrorRecord $_ -Context $item.Name
+                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $brief `
                     -InstalledVersion $localVer
             }
         }
@@ -2222,7 +2320,8 @@ foreach ($item in $selected) {
                 }
             }
             catch {
-                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $_.Exception.Message
+                $brief = Write-VulnErrorRecord -ErrorRecord $_ -Context $item.Name
+                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $brief
             }
         }
 
@@ -2231,7 +2330,8 @@ foreach ($item in $selected) {
                 Invoke-TeamViewerCatalogItem -CatalogItem $item -CheckOnly:$CheckOnly -Force:$Force -WingetPath $winget
             }
             catch {
-                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $_.Exception.Message
+                $brief = Write-VulnErrorRecord -ErrorRecord $_ -Context $item.Name
+                Add-Result -Id $item.Id -Name $item.Name -Status 'ERROR' -Detail $brief
             }
         }
 

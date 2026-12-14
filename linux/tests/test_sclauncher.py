@@ -646,7 +646,7 @@ def test_real_catalog_can_limit_the_updater_to_7zip():
     assert "ProductMulti" in tool.flags
     assert "7-Zip=SevenZip" in tool.product_list
     assert "TeamViewer=TeamViewer" in tool.product_list
-    assert tool.ua_ver == "1.4.14"
+    assert tool.ua_ver == "1.4.15"
     assert "TeamViewer Full / Host" in tool.affects
     one = build_snippet(tool, scan=True, fields={"product": "SevenZip"})
     assert one.rstrip().endswith("-CheckOnly -Product SevenZip -Exit")
