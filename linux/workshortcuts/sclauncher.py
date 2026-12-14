@@ -1682,9 +1682,62 @@ def sync_option_host_packing(column: RightColumn) -> None:
         trailing_note.pack(fill="x", anchor="nw", pady=(4, 0))
 
 
+_CATALOG_UPDATED_RE = re.compile(
+    r"^\s*\$CatalogUpdated\s*=\s*'([0-9]{4}-[0-9]{2}-[0-9]{2})'",
+    re.MULTILINE,
+)
+
+
+def vuln_catalog_script_path() -> Path | None:
+    """Installed Update-VulnSoftware.ps1 next to this launcher, then ProgramData staging."""
+    from .paths import REPO_ROOT
+
+    candidates = [
+        REPO_ROOT / "VulnSoftwareUpdate" / "Update-VulnSoftware.ps1",
+        Path(os.environ.get("ProgramData") or r"C:\ProgramData")
+        / "VulnSoftwareUpdate"
+        / "Update-VulnSoftware.ps1",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def read_vuln_catalog_updated(script_path: Path | None = None) -> str:
+    """Parse $CatalogUpdated from Update-VulnSoftware.ps1 so the banner cannot drift."""
+    path = script_path if script_path is not None else vuln_catalog_script_path()
+    if path is None or not path.is_file():
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    match = _CATALOG_UPDATED_RE.search(text)
+    return match.group(1) if match else ""
+
+
+def vuln_catalog_updated_reminder(
+    *,
+    tray_label: str = "Check for updates",
+    script_path: Path | None = None,
+) -> str:
+    date = read_vuln_catalog_updated(script_path)
+    if not date:
+        return ""
+    return (
+        f"Catalog last updated: {date}. Patching a specific vuln? "
+        f"Update the launcher first (tray > {tray_label}) so you have the latest fixes."
+    )
+
+
 def tool_note_for_mode(tool: ScTool, *, scan: bool) -> str:
     """Blue Note text for the active Mode (Windows RefreshOptionEnable reassigns Note)."""
     note = (tool.note or "").strip()
+    if "VulnSoftwareUpdate" in (tool.path or ""):
+        reminder = vuln_catalog_updated_reminder()
+        if reminder:
+            note = f"{note}\n\n{reminder}".strip() if note else reminder
     if not note:
         return ""
     scan_label, apply_label = mode_labels(tool)
