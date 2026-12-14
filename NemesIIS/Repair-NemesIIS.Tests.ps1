@@ -1085,7 +1085,8 @@ Describe 'AspKeysOnly rotation gate (patch + reboot pending)' {
         foreach ($fnName in @(
                 'Test-NrPatchesReadyForAspKeyRotation',
                 'Get-NrRepairExitCode',
-                'Resolve-NrAspKeysOnlyRotationGate'
+                'Resolve-NrAspKeysOnlyRotationGate',
+                'Resolve-NrAspKeysOnlyDotnetCode'
             )) {
             $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
             if (-not $block) { throw "Failed to extract $fnName" }
@@ -1097,6 +1098,17 @@ Describe 'AspKeysOnly rotation gate (patch + reboot pending)' {
 
     BeforeEach {
         Mock Get-NrStaleW3wpBeforeSystemWeb { @() }
+    }
+
+    It 'Unpinned System.Web floor without .NET KB fails closed (dotnetCode=2)' {
+        $sw = [pscustomobject]@{ NeedsReview = $false; V4FloorUnpinned = $true; Found = 1; Checked = 0; BelowFloor = @() }
+        $empty = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $rec = [pscustomobject]@{ Kbs = $empty; LatestCuMonth = '' }
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'Missing' -RebootPending:$false -Record $rec) | Should -Be 2
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'Active' -RebootPending:$false -Record $rec) | Should -Be 0
+        [void]$empty.Add('5143581')
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'Missing' -RebootPending:$false -Record $rec) | Should -Be 0
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'PendingRestart' -RebootPending:$false -Record $rec) | Should -Be 3
     }
 
     It 'Unpatched (Missing) refuses rotation with exit 2' {

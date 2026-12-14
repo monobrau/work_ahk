@@ -2026,28 +2026,58 @@ function Test-NrPatchesReadyForAspKeyRotation {
     return [pscustomobject]@{ Ready = $false; Reason = ('patches not confirmed ({0})' -f ($parts -join '; ')) }
 }
 
+function Resolve-NrAspKeysOnlyDotnetCode {
+    # Map System.Web inventory + KB/WU to DotNetUpdate-style codes for AspKeysOnly.
+    # When the v4 floor is unpinned (.NET 4.6.x), file versions are not authoritative --
+    # require KB/WU confirmation (or OOB Active, which carries the Framework fix on Server 2016).
+    param(
+        $Sw,
+        [string]$OobStatus,
+        [bool]$RebootPending,
+        $Record
+    )
+    if ($Sw.NeedsReview) {
+        if ($RebootPending -or $OobStatus -eq 'PendingRestart') { return 3 }
+        return 2
+    }
+    if ($Sw.V4FloorUnpinned) {
+        $dotnetConfirmed = ($OobStatus -eq 'Active')
+        if (-not $dotnetConfirmed -and $Record) {
+            foreach ($kb in @('5134786', '5143581', '5137286', '5137287', '5137284', '5137282', '5143580', '5143582', '5143583', '5143584', '5143578', '5143579')) {
+                if ($Record.Kbs.Contains($kb)) { $dotnetConfirmed = $true; break }
+            }
+            if ($Record.LatestCuMonth -and $Record.LatestCuMonth -ge '2026-12') { $dotnetConfirmed = $true }
+        }
+        if (-not $dotnetConfirmed) { return 2 }
+        if ($RebootPending -or $OobStatus -eq 'PendingRestart') { return 3 }
+        return 0
+    }
+    return 0
+}
+
 function Get-NrAspKeysOnlyPatchStatus {
     # Read-only OOB (KB/UBR) + .NET/System.Web posture for AspKeysOnly. Never installs or reboots.
     param($Os)
+    $record = Get-NrUpdateRecord
     $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $Os.Build -and ($null -eq $_.Server -or $_.Server -eq $Os.IsServer) } | Select-Object -First 1
     $oobStatus = 'NoFix'
     if ($oobRow) {
-        $record = Get-NrUpdateRecord
         $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $Os -Record $record
     }
     $rebootPending = [bool](Test-NrRestartPending)
     $sw = Test-NrSystemWebDllFloors -Os $Os
-    $dotnetCode = 0
-    if ($sw.NeedsReview) {
-        if ($rebootPending -or $oobStatus -eq 'PendingRestart') { $dotnetCode = 3 }
-        else { $dotnetCode = 2 }
-    }
+    $dotnetCode = Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus $oobStatus -RebootPending $rebootPending -Record $record
     $swSummary = if ($sw.NeedsReview) {
         if ($dotnetCode -eq 3) { ('PendingRestart ({0} copy(ies) below floor until reboot)' -f @($sw.BelowFloor).Count) }
         else { ('below floor ({0} copy(ies))' -f @($sw.BelowFloor).Count) }
     }
+    elseif ($sw.V4FloorUnpinned) {
+        if ($dotnetCode -eq 2) { 'floor unpinned; .NET KB/WU not confirmed' }
+        elseif ($dotnetCode -eq 3) { 'floor unpinned; .NET KB staged (PendingRestart)' }
+        else { ('{0} copy(ies) found (floor unpinned; KB/UBR confirmed)' -f $sw.Found) }
+    }
     elseif ($sw.Checked -gt 0) { ('OK ({0} copy(ies) checked)' -f $sw.Checked) }
-    elseif ($sw.Found -gt 0) { ('{0} copy(ies) found (floor unpinned; KB/UBR authoritative)' -f $sw.Found) }
+    elseif ($sw.Found -gt 0) { ('{0} copy(ies) found' -f $sw.Found) }
     else { 'no System.Web.dll copies found' }
     return [pscustomobject]@{
         OobStatus            = $oobStatus

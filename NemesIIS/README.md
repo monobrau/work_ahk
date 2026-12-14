@@ -189,6 +189,6 @@ Live-verified with suite **v1.3.6** on a patched Windows Server 2019 IIS test VM
 
 | Suite | Result |
 | --- | --- |
-| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **170/170 passed** |
+| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **171/171 passed** |
 | Strict 7-bit ASCII check (`linux/tests/test_nemesiis_ascii.py`) | **20/20 passed** |
 | Smoke test (`NemesIIS/smoke-test.ps1`) | **PASSED** |
