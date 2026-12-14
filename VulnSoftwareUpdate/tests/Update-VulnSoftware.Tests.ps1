@@ -256,6 +256,35 @@ Describe 'TeamViewer version compare' {
     }
 }
 
+Describe 'TeamViewer installer idle wait and 1618 retry' {
+    It 'treats exit 1618 and busy text as installer-busy' {
+        (Test-InstallerExitCodeBusy -ExitCode 1618) | Should -BeTrue
+        (Test-InstallerExitCodeBusy -ExitCode 0 -StdOut 'Another installation is already in progress. Try again later.') | Should -BeTrue
+        (Test-InstallerExitCodeBusy -ExitCode 0 -StdErr 'ERROR_INSTALL_ALREADY_RUNNING') | Should -BeTrue
+        (Test-InstallerExitCodeBusy -ExitCode 0 -StdOut 'ok') | Should -BeFalse
+        (Test-InstallerExitCodeBusy -ExitCode 2) | Should -BeFalse
+    }
+
+    It 'polls after vendor exit 2 (ISC-FISC24 handoff) but not after 0' {
+        (Test-TeamViewerShouldPollAfterVendorExit -ExitCode 2) | Should -BeTrue
+        (Test-TeamViewerShouldPollAfterVendorExit -ExitCode 0) | Should -BeFalse
+        (Test-TeamViewerShouldPollAfterVendorExit -ExitCode 1) | Should -BeFalse
+    }
+
+    It 'wires MSI idle wait, version poll, and winget 1618 retry helpers' {
+        $raw = Get-Content -LiteralPath $script:VulnScript -Raw
+        $raw | Should -Match 'function Wait-WindowsInstallerIdle'
+        $raw | Should -Match 'function Test-WindowsInstallerBusy'
+        $raw | Should -Match 'function Wait-TeamViewerVersionAtLeast'
+        $raw | Should -Match 'Test-InstallerExitCodeBusy'
+        $raw | Should -Match 'Wait-WindowsInstallerIdle -TimeoutSec 600'
+        $raw | Should -Match 'Wait-TeamViewerVersionAtLeast -MinVersion'
+        $raw | Should -Match 'winget/msiexec 1618'
+        $raw | Should -Match 'No direct vendor-MSI fallback'
+        $raw | Should -Not -Match '(?-i)@\(\$(rows|all|hostRows|hits|unique|script:Results|list)\)'
+    }
+}
+
 Describe 'TeamViewer service preserve-after-update' {
     It 'does not restart when prior snapshot was Stopped/Manual (RENO-APP1 shape)' {
         $snap = @(
@@ -318,8 +347,8 @@ Describe 'VulnSoftwareUpdate catalog and script standards' {
         @($cat | Where-Object { $_.OptionalGroup -eq 'Browsers' }).Id | Should -Not -Contain 'TeamViewer'
     }
 
-    It 'is version 1.4.18, emits RESULT, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.18'
+    It 'is version 1.4.19, emits RESULT, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.19'
         $CatalogUpdated | Should -Match '^\d{4}-\d{2}-\d{2}$'
         $raw = Get-Content -LiteralPath $script:VulnScript -Raw
         $raw | Should -Match 'RESULT:'
