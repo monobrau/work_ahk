@@ -103,19 +103,53 @@ function Get-CheckAutomateArgTokens {
 }
 
 function Set-CheckExtraSwitchFlags {
+    # Boolean switches flip flags; valued options (e.g. -ReportFolder PATH) consume the next token.
     param([string]$Raw)
-    foreach ($tok in @(Get-CheckAutomateArgTokens -Raw $Raw)) {
+    $tokens = @(Get-CheckAutomateArgTokens -Raw $Raw)
+    $i = 0
+    while ($i -lt $tokens.Count) {
+        $tok = $tokens[$i]
         $name = $null
+        $needsValue = $false
         switch -Regex ($tok) {
             '(?i)^-?Exit$' { $name = 'Exit' }
             '(?i)^-?NoExit$' { $name = 'NoExit' }
             '(?i)^-?NoPause$' { $name = 'NoPause' }
             '(?i)^-?CalledFromRepair$' { $name = 'CalledFromRepair' }
+            '(?i)^-?ReportFolder$' { $name = 'ReportFolder'; $needsValue = $true }
+            '(?i)^-?MinUriLength$' { $name = 'MinUriLength'; $needsValue = $true }
+            '(?i)^-?MaxUriLength$' { $name = 'MaxUriLength'; $needsValue = $true }
             default {
                 Write-Host ("Ignoring unknown ExtraSwitches token: {0}" -f $tok)
             }
         }
-        if ($name) { Set-Variable -Name $name -Value $true -Scope Script }
+        if ($name) {
+            if ($needsValue) {
+                if (($i + 1) -ge $tokens.Count -or $tokens[$i + 1] -match '^-') {
+                    Write-Host ("ExtraSwitches {0} requires a value; ignoring." -f $tok)
+                }
+                else {
+                    $val = $tokens[$i + 1]
+                    if ($name -in @('MinUriLength', 'MaxUriLength')) {
+                        $asInt = 0
+                        if ([int]::TryParse($val, [ref]$asInt)) {
+                            Set-Variable -Name $name -Value $asInt -Scope Script
+                        }
+                        else {
+                            Write-Host ("ExtraSwitches {0} value '{1}' is not an integer; ignoring." -f $tok, $val)
+                        }
+                    }
+                    else {
+                        Set-Variable -Name $name -Value $val -Scope Script
+                    }
+                    $i++
+                }
+            }
+            else {
+                Set-Variable -Name $name -Value $true -Scope Script
+            }
+        }
+        $i++
     }
 }
 

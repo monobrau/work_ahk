@@ -164,9 +164,15 @@ function Get-NrAutomateArgTokens {
 }
 
 function Set-NrExtraSwitchFlags {
+    # Apply tokens from -ExtraSwitches. Boolean switches flip flags; valued options
+    # (e.g. -ConfirmHost SERVER, -GitHubRef sha) consume the next token.
     param([string]$Raw)
-    foreach ($tok in @(Get-NrAutomateArgTokens -Raw $Raw)) {
+    $tokens = @(Get-NrAutomateArgTokens -Raw $Raw)
+    $i = 0
+    while ($i -lt $tokens.Count) {
+        $tok = $tokens[$i]
         $name = $null
+        $needsValue = $false
         switch -Regex ($tok) {
             '(?i)^-?CheckOnly$' { $name = 'CheckOnly' }
             '(?i)^-?Reboot$' { $name = 'Reboot' }
@@ -186,11 +192,41 @@ function Set-NrExtraSwitchFlags {
             '(?i)^-?IgnoreRds$' { $name = 'IgnoreRds' }
             '(?i)^-?IgnoreCluster$' { $name = 'IgnoreCluster' }
             '(?i)^-?IgnoreSharePoint$' { $name = 'IgnoreSharePoint' }
+            '(?i)^-?ConfirmHost$' { $name = 'ConfirmHost'; $needsValue = $true }
+            '(?i)^-?GitHubRef$' { $name = 'GitHubRef'; $needsValue = $true }
+            '(?i)^-?RebootWindowMinutes$' { $name = 'RebootWindowMinutes'; $needsValue = $true }
+            '(?i)^-?ServicingWaitMinutes$' { $name = 'ServicingWaitMinutes'; $needsValue = $true }
             default {
                 Write-Host ("Ignoring unknown ExtraSwitches token: {0}" -f $tok)
             }
         }
-        if ($name) { Set-Variable -Name $name -Value $true -Scope Script }
+        if ($name) {
+            if ($needsValue) {
+                if (($i + 1) -ge $tokens.Count -or $tokens[$i + 1] -match '^-') {
+                    Write-Host ("ExtraSwitches {0} requires a value; ignoring." -f $tok)
+                }
+                else {
+                    $val = $tokens[$i + 1]
+                    if ($name -in @('RebootWindowMinutes', 'ServicingWaitMinutes')) {
+                        $asInt = 0
+                        if ([int]::TryParse($val, [ref]$asInt)) {
+                            Set-Variable -Name $name -Value $asInt -Scope Script
+                        }
+                        else {
+                            Write-Host ("ExtraSwitches {0} value '{1}' is not an integer; ignoring." -f $tok, $val)
+                        }
+                    }
+                    else {
+                        Set-Variable -Name $name -Value $val -Scope Script
+                    }
+                    $i++
+                }
+            }
+            else {
+                Set-Variable -Name $name -Value $true -Scope Script
+            }
+        }
+        $i++
     }
 }
 

@@ -2062,12 +2062,12 @@ Describe 'ConnectWise Automate support (suite v1.3.8)' {
         $script:AutomateDoc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AUTOMATE.md') -Raw
         $script:ScCommands = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
 
-        foreach ($fnName in 'Resolve-NrAutomateText', 'Get-NrAutomateArgTokens', 'Write-NrLastResultJson', 'Get-NrRepairExitCode') {
+        foreach ($fnName in 'Resolve-NrAutomateText', 'Get-NrAutomateArgTokens', 'Set-NrExtraSwitchFlags', 'Write-NrLastResultJson', 'Get-NrRepairExitCode') {
             $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
             if (-not $block) { throw "Failed to extract $fnName" }
             . ([scriptblock]::Create($block))
         }
-        foreach ($fnName in 'Resolve-CheckAutomateText', 'Get-CheckAutomateArgTokens') {
+        foreach ($fnName in 'Resolve-CheckAutomateText', 'Get-CheckAutomateArgTokens', 'Set-CheckExtraSwitchFlags') {
             $block = [regex]::Match($script:CheckContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
             if (-not $block) { throw "Failed to extract $fnName" }
             . ([scriptblock]::Create($block))
@@ -2111,6 +2111,26 @@ Describe 'ConnectWise Automate support (suite v1.3.8)' {
         $script:RepairContent | Should -Match 'Set-NrExtraSwitchFlags'
         $script:CheckContent | Should -Match '\[string\]\$ExtraSwitches'
         $script:CheckContent | Should -Match 'Set-CheckExtraSwitchFlags'
+    }
+
+    It 'Set-NrExtraSwitchFlags binds valued options like -ConfirmHost and -GitHubRef' {
+        $script:PublicFacing = $false
+        $script:ConfirmHost = ''
+        $script:GitHubRef = 'main'
+        $script:RebootWindowMinutes = 15
+        Set-NrExtraSwitchFlags -Raw '-PublicFacing -ConfirmHost SERVER01 -GitHubRef abc1234 -RebootWindowMinutes 5'
+        $script:PublicFacing | Should -Be $true
+        $script:ConfirmHost | Should -Be 'SERVER01'
+        $script:GitHubRef | Should -Be 'abc1234'
+        $script:RebootWindowMinutes | Should -Be 5
+    }
+
+    It 'Set-CheckExtraSwitchFlags binds -ReportFolder valued option' {
+        $script:NoPause = $false
+        $script:ReportFolder = 'C:\Users\Public\NemesIIS-Check'
+        Set-CheckExtraSwitchFlags -Raw '-NoPause -ReportFolder D:\Reports\NemesIIS'
+        $script:NoPause | Should -Be $true
+        $script:ReportFolder | Should -Be 'D:\Reports\NemesIIS'
     }
 
     It 'Writes last-result.json and ends with RESULT as the Automate footer line' {

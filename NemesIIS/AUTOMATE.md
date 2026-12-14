@@ -27,7 +27,7 @@ Rules:
 
 - Use an **argument array** (`$argList=@(...); & $ps @argList`) so values with spaces cannot break quoting.
 - If a variable is unset, Automate may leave the literal `@ExtraSwitches@`. The bootstrap drops any token matching `^@[^@]+@$`.
-- Prefer switch names the scripts already support (`-CheckOnly`, `-Reboot`, `-SaveEvidence`, `-InterimMitigate`, `-RotateAspKeys`, ...). Valued parameters such as `-ConfirmHost SERVER` belong in `ExtraSwitches` as separate tokens, or pass `-ExtraSwitches` into the script (Repair/Check also parse that parameter and ignore leftover `@Var@` text).
+- Prefer switch names the scripts already support (`-CheckOnly`, `-Reboot`, `-SaveEvidence`, `-InterimMitigate`, `-RotateAspKeys`, ...). Valued options such as `-ConfirmHost SERVER` or `-GitHubRef <sha>` are supported: put them in `@ExtraSwitches@` as separate tokens (bootstrap appends them to `-File` args), or pass `-ExtraSwitches '-PublicFacing -ConfirmHost SERVER'` into the script (Repair/Check parse the next token as the value).
 
 ## Capturing RESULT into an Automate variable
 
