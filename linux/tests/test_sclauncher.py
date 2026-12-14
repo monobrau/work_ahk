@@ -263,6 +263,156 @@ def test_real_catalog_is_sorted_like_the_linux_display_order():
         assert positions == sorted(positions)
 
 
+def test_windows_launcher_exposes_three_paste_formats():
+    """Windows kept SC/PS radios since 6df87a6; Automate is the new third target."""
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    text = path.read_text(encoding="utf-8")
+    assert 'gCtrls["FmtCommands"]' in text
+    assert 'gCtrls["FmtAutomate"]' in text
+    assert 'gCtrls["FmtBackstage"]' in text
+    assert 'gCtrls["LblHeading"]' in text
+    assert "OutputFormatHeading" in text
+    assert "sc_launcher_output_format" in text
+    assert "BuildAutomateDownloadBody" in text
+    assert "NormalizeOutputFormat" in text
+    assert "Plain PowerShell" in text
+    assert "ConnectWise Automate" in text
+    # Linux must not reintroduce ttk.Combobox for the format selector either.
+    linux = (__import__("pathlib").Path(__file__).resolve().parents[1] / "workshortcuts" / "sclauncher.py")
+    src = linux.read_text(encoding="utf-8")
+    assert "ttk.Combobox(" not in src
+    assert '("screenconnect", "ScreenConnect")' in src or '"ScreenConnect"' in src
+    assert "ConnectWise Automate" in src
+    assert "Plain PowerShell" in src
+
+
+def test_output_format_heading_follows_each_target():
+    from workshortcuts.sclauncher import output_format_heading, output_format_radio_specs
+
+    assert "ScreenConnect" in output_format_heading("screenconnect")
+    assert "Automate" in output_format_heading("automate")
+    assert "plain powershell" in output_format_heading("powershell").casefold()
+    assert [value for value, _label in output_format_radio_specs()] == [
+        "screenconnect",
+        "automate",
+        "powershell",
+    ]
+    # Windows AHK heading helper must stay in sync with Linux copy.
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+
+    ahk = sc_tool_launcher_script("")
+    assert ahk is not None
+    text = ahk.read_text(encoding="utf-8")
+    for fmt in ("screenconnect", "automate", "powershell"):
+        assert output_format_heading(fmt) in text
+
+
+def test_format_radios_update_the_heading_label():
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        output_format_heading,
+        output_format_radio_specs,
+        save_output_format,
+    )
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        format_var = tk.StringVar(value="screenconnect")
+        heading = tk.Label(root, text=output_format_heading("screenconnect"))
+        seen: list[str] = []
+
+        def sync(*_args: object) -> None:
+            fmt = format_var.get()
+            heading.config(text=output_format_heading(fmt))
+            save_output_format(fmt)
+            seen.append(fmt)
+
+        for value, label in output_format_radio_specs():
+            tk.Radiobutton(
+                root, text=label, value=value, variable=format_var, command=sync
+            ).pack()
+        format_var.trace_add("write", sync)
+        assert heading.cget("text") == output_format_heading("screenconnect")
+        format_var.set("automate")
+        root.update_idletasks()
+        assert heading.cget("text") == output_format_heading("automate")
+        assert "Automate" in heading.cget("text")
+        format_var.set("powershell")
+        root.update_idletasks()
+        assert heading.cget("text") == output_format_heading("powershell")
+        assert "powershell" in heading.cget("text").casefold()
+        assert "automate" in seen and "powershell" in seen
+    finally:
+        root.destroy()
+
+
+def test_tool_tree_is_populated_from_the_real_catalog():
+    """Regression guard: the left tree must list categories/tools (empty tree was a bad harness)."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import (
+        parse_catalog,
+        populate_tool_tree,
+        sc_tool_launcher_script,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    assert len(tools) > 10
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        tree = ttk.Treeview(root, show="tree")
+        populate_tool_tree(tree, tools)
+        cats = list(tree.get_children(""))
+        assert cats, "tool tree must list categories from the catalog"
+        labels = [tree.item(c, "text") for c in cats]
+        assert "Updates" in labels
+        assert any(tree.get_children(c) for c in cats), "categories must contain tools/folders"
+        # Select a real tool iid and ensure it resolves.
+        tool_ids = []
+        for cat in cats:
+            for child in tree.get_children(cat):
+                if str(child).startswith("tool:"):
+                    tool_ids.append(child)
+                else:
+                    tool_ids.extend(
+                        iid for iid in tree.get_children(child) if str(iid).startswith("tool:")
+                    )
+        assert tool_ids
+        tree.selection_set(tool_ids[0])
+        assert tree.selection() == (tool_ids[0],)
+        # pick_tool's refill() must call populate_tool_tree (not a stale empty insert path).
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parents[1] / "workshortcuts" / "sclauncher.py").read_text(
+            encoding="utf-8"
+        )
+        assert "populate_tool_tree(tree, tools" in src
+    finally:
+        root.destroy()
+
+
 def test_windows_workflow_chains_match_linux():
     import re
 
@@ -306,6 +456,119 @@ def test_scan_snippet_is_a_screenconnect_commands_bootstrap():
     assert text.rstrip().endswith("-CheckOnly -Exit")
     assert "-IncludeBrowsers" not in text
     assert "-Force" not in text
+    # Default format is ScreenConnect; explicit alias must stay byte-identical.
+    assert build_snippet(tool, scan=True, output_format="screenconnect") == text
+
+
+def test_output_formats_for_catalog_tools_match_windows_semantics():
+    """ScreenConnect keeps #!ps; Automate is multi-line DownloadFile; Plain PS has no header."""
+    from workshortcuts.sclauncher import (
+        OUTPUT_FORMATS,
+        load_output_format,
+        normalize_output_format,
+        save_output_format,
+        sc_tool_launcher_script,
+    )
+
+    assert OUTPUT_FORMATS == ("screenconnect", "automate", "powershell")
+    assert normalize_output_format(None) == "screenconnect"
+    assert normalize_output_format("PowerShell") == "powershell"
+    assert normalize_output_format("connectwise automate") == "automate"
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = {item.name: item for item in parse_catalog(path.read_text(encoding="utf-8"))}
+
+    check = tools["NemesIIS compromise check"]
+    sc = build_snippet(check, scan=True)
+    assert sc.startswith("#!ps\n")
+    assert "DownloadFile(" in sc
+    assert "DownloadString(" not in sc
+    sc_lines = sc.splitlines()
+    assert sc_lines[0] == "#!ps"
+    body_line = sc_lines[3]
+    assert body_line.rstrip().endswith("-Exit")
+    plain = build_snippet(check, scan=True, output_format="powershell")
+    # Windows FmtBackstage: same DownloadFile body, -NoExit when the tool opts in.
+    assert plain == body_line[: -len("-Exit")] + "-NoExit"
+    assert "#timeout=" not in plain
+    assert "DownloadFile(" in plain
+    if check.clipboard_note:
+        assert any(line.startswith("# ") and check.clipboard_note in line for line in sc_lines[4:])
+        assert check.clipboard_note not in plain
+
+    automate = build_snippet(check, scan=True, output_format="automate")
+    assert not automate.startswith("#!")
+    assert "#timeout=" not in automate
+    assert "DownloadFile(" in automate
+    assert "DownloadString(" not in automate
+    assert "scriptblock]::Create" not in automate
+    assert "SysNative\\WindowsPowerShell\\v1.0\\powershell.exe" in automate
+    assert "-File" in automate
+    assert "exit $LASTEXITCODE" in automate
+    assert "-Exit" in automate
+    assert "\n" in automate  # Automate form is multi-line like Automate-Commands.ps1
+
+    connect = tools["ConnectSecure silent install"]
+    fields = {
+        "cs_os": "Windows",
+        "cs_company": "11",
+        "cs_env": "22",
+        "cs_token": "tok",
+        "cs_script": "x -c 11 -e 22 -j tok -i",
+    }
+    sc_cs = build_snippet(connect, scan=False, fields=fields)
+    plain_cs = build_snippet(connect, scan=False, fields=fields, output_format="powershell")
+    auto_cs = build_snippet(connect, scan=False, fields=fields, output_format="automate")
+    assert sc_cs.startswith("#!ps\n")
+    assert "-CompanyId '11'" in sc_cs
+    assert not plain_cs.startswith("#!")
+    assert "-CompanyId '11'" in plain_cs
+    assert "DownloadString(" not in auto_cs
+    assert "CompanyId" in auto_cs
+    assert "exit $LASTEXITCODE" in auto_cs
+
+    dotnet = tools[".NET runtime / SDK patches"]
+    sc_dn = build_snippet(dotnet, scan=False, options=frozenset({"SkipHosting"}))
+    plain_dn = build_snippet(
+        dotnet, scan=False, options=frozenset({"SkipHosting"}), output_format="powershell"
+    )
+    auto_dn = build_snippet(
+        dotnet, scan=False, options=frozenset({"SkipHosting"}), output_format="automate"
+    )
+    assert sc_dn.startswith("#!ps\n")
+    assert "-SkipHosting" in sc_dn and "-Exit" in sc_dn
+    assert (
+        build_snippet(
+            dotnet, scan=False, options=frozenset({"SkipHosting"}), output_format="screenconnect"
+        )
+        == sc_dn
+    )
+    assert not plain_dn.startswith("#!")
+    assert "-SkipHosting" in plain_dn
+    assert "-Exit" not in plain_dn  # Windows plain uses -NoExit when NoExit flag is set
+    assert "-NoExit" in plain_dn
+    assert "DownloadFile(" in auto_dn
+    assert "DownloadString(" not in auto_dn
+    assert "-SkipHosting" in auto_dn
+    assert "exit $LASTEXITCODE" in auto_dn
+    assert "scriptblock]::Create" not in auto_dn
+
+
+def test_output_format_persists_across_launches(tmp_path, monkeypatch):
+    from workshortcuts.sclauncher import load_output_format, output_format_path, save_output_format
+
+    path = tmp_path / "sc_launcher_output_format"
+    monkeypatch.setattr("workshortcuts.sclauncher.output_format_path", lambda: path)
+    assert load_output_format() == "screenconnect"
+    save_output_format("automate")
+    assert path.read_text(encoding="utf-8").strip() == "automate"
+    assert load_output_format() == "automate"
+    save_output_format("powershell")
+    assert load_output_format() == "powershell"
+    save_output_format("nope")
+    assert load_output_format() == "screenconnect"
 
 
 def test_apply_snippet_remediates_and_can_force():
@@ -460,6 +723,7 @@ def test_linux_hotkey_copies_the_chosen_snippet(monkeypatch, tmp_path):
     assert "-CheckOnly" in copied[0]
     assert "Uninstall-VulnerablePython.ps1" in copied[0]
     assert messages and "Vulnerable Python cleanup" in messages[0]
+    assert "ScreenConnect Commands" in messages[0]
 
 
 def test_real_catalog_builds_the_updater_when_mytools_is_checked_out():
@@ -1127,13 +1391,13 @@ def _launcher_shell(win):
         fit_button_label,
         mode_labels,
         option_specs,
+        output_format_heading,
         sync_option_host_packing,
         sync_right_text_wrap,
     )
 
-    tk.Label(win, text="Find a tool, then copy a ScreenConnect Commands snippet.").pack(
-        anchor="w", padx=10, pady=(10, 4)
-    )
+    heading = tk.Label(win, text=output_format_heading("screenconnect"), anchor="w")
+    heading.pack(anchor="w", fill="x", padx=10, pady=(10, 4))
     body = tk.Frame(win)
     body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
     body.grid_columnconfigure(0, weight=0, minsize=_LEFT_COL_MIN)
@@ -1489,6 +1753,106 @@ def _pump(win, rounds: int = 8) -> None:
     for _ in range(rounds):
         win.update_idletasks()
         win.update()
+
+
+def test_options_scrollbar_hidden_when_content_fits_and_shown_on_overflow():
+    """Scrollbar must stay hidden for short/medium tools that fit; only genuine overflow shows it."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        canvas_meets_action_buttons,
+        lock_right_column_size,
+        needed_right_column_height,
+        option_specs,
+        parse_catalog,
+        sc_tool_launcher_script,
+        sync_right_text_wrap,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    shortish = sorted(tools, key=lambda item: len(option_specs(item)))[:6]
+    medium = next(tool for tool in tools if tool.name == "EOL dependency use")
+    connect = next(tool for tool in tools if "ConnectSecure" in tool.name)
+
+    root = tk.Tk()
+    errors = _capture_callback_exceptions(root)
+    root.withdraw()
+    win = tk.Toplevel(root)
+    try:
+        body, left, right, frame, tree, column, paint, sync_tree_rows = _launcher_shell(win)
+        tallest = 0
+        for tool in tools:
+            paint(tool)
+            win.update_idletasks()
+            tallest = max(tallest, needed_right_column_height(column))
+        paint(None)
+        win.update_idletasks()
+        peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
+        overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
+        max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        lock_right_column_size(
+            right,
+            column,
+            content_height=tallest,
+            peer_height=peer,
+            max_height=max_h,
+        )
+        win.geometry("900x700+40+40")
+        win.deiconify()
+        _pump(win)
+
+        for tool in [*shortish, medium, None]:
+            paint(tool)
+            sync_right_text_wrap(column)
+            column.refresh_scroll()
+            _pump(win, rounds=6)
+            content_h = _canvas_content_height(column)
+            canvas_h = column.canvas.winfo_height()
+            assert content_h <= canvas_h + 2, (
+                f"{getattr(tool, 'name', '(none)')}: content {content_h} overflowed "
+                f"canvas {canvas_h} at open size"
+            )
+            assert not column.scrollbar.winfo_ismapped(), (
+                f"{getattr(tool, 'name', '(none)')}: stray scrollbar while content fits "
+                f"(content={content_h} canvas={canvas_h})"
+            )
+            assert _bottom_gap(right, column) <= 2
+            assert canvas_meets_action_buttons(column)
+            _assert_options_top_aligned(column)
+
+        # Genuine overflow: constrain the right pane under ConnectSecure's fields.
+        paint(connect)
+        win.geometry("720x420+40+40")
+        right.configure(height=260)
+        win.update_idletasks()
+        sync_right_text_wrap(column)
+        column.refresh_scroll()
+        _pump(win, rounds=8)
+        assert _canvas_content_height(column) > column.canvas.winfo_height() + 2
+        assert column.scrollbar.winfo_ismapped()
+        assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
+
+        recursion = [err for err in errors if isinstance(err, RecursionError)]
+        assert not recursion, f"scrollbar layout hit RecursionError: {recursion[:1]!r}"
+    finally:
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
 
 
 def test_refresh_scroll_survives_synchronous_configure_reentry():

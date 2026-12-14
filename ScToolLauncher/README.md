@@ -12,7 +12,7 @@ Copies a ready-to-paste Commands `#!ps` (or PowerShell one-liner) bootstrap onto
 - Keeper Fill’s tray **SC Tool Launcher enabled** can turn this off. Preference: `%LOCALAPPDATA%\WorkShortcuts\sc_tool_launcher_enabled`. When `false`, this script exits on start; Keeper Fill stops any running copy and starts it again when you re-enable.
 - First open selects **Help** (root item) with intro / how-to on the right; categories stay collapsed
 - Layout: **two columns** — tool tree on the left, mode/options/actions on the right (fits shorter screens)
-- Formats: Commands tab `#!ps` (default) or PowerShell one-liner
+- Formats: ScreenConnect Commands `#!ps` (default), ConnectWise Automate (DownloadFile + 64-bit `-File`, no headers), or Plain PowerShell
 - Modes/options depend on the tool (Scan, Update/Remediate/Delete, Force, etc.)
 - Tool list is a **TreeView** grouped by category, with subfolders (Webroot, Huntress, Automate, HP, Dell, …). The Find box above it matches name, client, folder, and category. Ctrl+F focuses it. Escape clears it.
 - Each selection shows a short **About** blurb and **Open docs in browser** (GitHub README / folder)

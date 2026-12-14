@@ -1,6 +1,6 @@
 #Requires AutoHotkey v2.0
 ; ScToolLauncher — hotkey picker for any ScreenConnect-ready tool shortcut (not vuln-only).
-; Copies a GitHub bootstrap #!ps / PowerShell one-liner to the clipboard.
+; Copies a GitHub bootstrap for ScreenConnect (#!ps), ConnectWise Automate, or plain PowerShell.
 ; Hotkey: Ctrl+Shift+Alt+S (change HotkeySpec below). Prefer Commands tab #!ps.
 ; Commands snippets relaunch Windows PowerShell 5.1 when #!ps is the v2 engine
 ; (Tls12 enum is missing; GitHub then fails). TLS uses numeric 3072, not ::Tls12.
@@ -23,11 +23,77 @@ MaxLength := "200000"
 LocalDefaultsPath := A_ScriptDir "\local-defaults.ini"
 ; Keeper Fill tray "SC Tool Launcher enabled" writes this beside config.ini (outside app\).
 LauncherEnabledPath := EnvGet("LOCALAPPDATA") "\WorkShortcuts\sc_tool_launcher_enabled"
+; Last paste-format choice (screenconnect | automate | powershell).
+OutputFormatPath := EnvGet("LOCALAPPDATA") "\WorkShortcuts\sc_launcher_output_format"
 if FileExist(LauncherEnabledPath) {
     enabledRaw := Trim(FileRead(LauncherEnabledPath))
     if (enabledRaw = "0" || enabledRaw = "false" || enabledRaw = "False" || enabledRaw = "FALSE"
         || enabledRaw = "no" || enabledRaw = "off")
         ExitApp
+}
+
+NormalizeOutputFormat(value) {
+    key := StrLower(Trim(value))
+    if (key = "" || key = "screenconnect" || key = "sc" || key = "commands" || key = "#!ps")
+        return "screenconnect"
+    if (InStr(key, "automate") || key = "cwa" || key = "connectwise")
+        return "automate"
+    if (InStr(key, "powershell") || key = "plain" || key = "backstage" || InStr(key, "one"))
+        return "powershell"
+    return "screenconnect"
+}
+
+LoadOutputFormat() {
+    global OutputFormatPath
+    if !FileExist(OutputFormatPath)
+        return "screenconnect"
+    try return NormalizeOutputFormat(FileRead(OutputFormatPath))
+    return "screenconnect"
+}
+
+SaveOutputFormat(value) {
+    global OutputFormatPath
+    dir := EnvGet("LOCALAPPDATA") "\WorkShortcuts"
+    if !DirExist(dir)
+        DirCreate(dir)
+    FileDelete(OutputFormatPath)
+    FileAppend(NormalizeOutputFormat(value) "`n", OutputFormatPath)
+}
+
+SelectedOutputFormat() {
+    global gCtrls
+    if gCtrls["FmtAutomate"].Value
+        return "automate"
+    if gCtrls["FmtBackstage"].Value
+        return "powershell"
+    return "screenconnect"
+}
+
+OutputFormatHeading(fmt) {
+    fmt := NormalizeOutputFormat(fmt)
+    if (fmt = "automate")
+        return "Find a tool, then copy a ConnectWise Automate PowerShell script."
+    if (fmt = "powershell")
+        return "Find a tool, then copy a plain PowerShell snippet."
+    return "Find a tool, then copy a ScreenConnect Commands snippet."
+}
+
+ApplyOutputFormatToGui(fmt) {
+    global gCtrls
+    fmt := NormalizeOutputFormat(fmt)
+    gCtrls["FmtCommands"].Value := (fmt = "screenconnect")
+    gCtrls["FmtAutomate"].Value := (fmt = "automate")
+    gCtrls["FmtBackstage"].Value := (fmt = "powershell")
+    if gCtrls.Has("LblHeading")
+        gCtrls["LblHeading"].Value := OutputFormatHeading(fmt)
+}
+
+OnOutputFormatChange(*) {
+    fmt := SelectedOutputFormat()
+    SaveOutputFormat(fmt)
+    global gCtrls
+    if gCtrls.Has("LblHeading")
+        gCtrls["LblHeading"].Value := OutputFormatHeading(fmt)
 }
 
 ; Fetch: Contents (api.github.com + Accept raw) | Raw (raw.githubusercontent.com?v=)
@@ -45,7 +111,7 @@ if FileExist(LauncherEnabledPath) {
 ;        BackstageOnly AutoReboot AllowServer SkipFido SkipHosting IncludeSummary SaveEvidence IgnoreExchange InterimMitigate ConvertExplicitKeys AspKeys Help StaleAge
 HelpIntroText := Format("
 (
-SC Tool Launcher copies a ScreenConnect-ready snippet to the clipboard.
+SC Tool Launcher copies a ready-to-paste snippet to the clipboard (ScreenConnect, ConnectWise Automate, or Plain PowerShell).
 
 Hotkey: {1}
 Use {1} to open or hide this window. Tray Open also works.
@@ -53,9 +119,9 @@ Use {1} to open or hide this window. Tray Open also works.
 How to use
 1. Expand a category (and any subfolder) on the left.
 2. Select a tool.
-3. Choose Scan vs Apply, options, and paste format.
+3. Choose Scan vs Apply, options, and paste format (heading updates with the target).
 4. Copy to clipboard.
-5. Paste into ScreenConnect Commands (recommended) or PowerShell.
+5. Paste into ScreenConnect Commands, Automate Execute Script, or an elevated PowerShell host.
 
 Tips
 - The Find box filters by name, client, folder, or category. Ctrl+F jumps there. Escape clears it.
@@ -1695,6 +1761,9 @@ ShowGui(*) {
     gGui.MarginX := 12
     gGui.MarginY := 10
 
+    ; Heading tracks paste format (ScreenConnect / Automate / Plain PowerShell).
+    gCtrls["LblHeading"] := gGui.Add("Text", "w" (UiTreeW + UiColGap + UiContentW), OutputFormatHeading(LoadOutputFormat()))
+
     ; Left column: tool tree. Right column: options. Positions set in ReflowGui.
     gCtrls["LblTools"] := gGui.Add("Text", "w" UiTreeW, "Tool (expand a category)")
     gCtrls["ToolFilter"] := gGui.Add("Edit", "w" UiTreeW " vToolFilter")
@@ -1839,8 +1908,13 @@ ShowGui(*) {
     gCtrls["StaleAgeUnit"].Choose(1)
 
     gCtrls["LblPaste"] := gGui.Add("Text", "Section", "Paste format")
-    gCtrls["FmtCommands"] := gGui.Add("Radio", "Group Checked vFmtCommands", "ScreenConnect Commands (recommended)")
-    gCtrls["FmtBackstage"] := gGui.Add("Radio", "vFmtBackstage", "PowerShell (one line)")
+    gCtrls["FmtCommands"] := gGui.Add("Radio", "Group Checked vFmtCommands", "ScreenConnect")
+    gCtrls["FmtCommands"].OnEvent("Click", OnOutputFormatChange)
+    gCtrls["FmtAutomate"] := gGui.Add("Radio", "vFmtAutomate", "ConnectWise Automate")
+    gCtrls["FmtAutomate"].OnEvent("Click", OnOutputFormatChange)
+    gCtrls["FmtBackstage"] := gGui.Add("Radio", "vFmtBackstage", "Plain PowerShell")
+    gCtrls["FmtBackstage"].OnEvent("Click", OnOutputFormatChange)
+    ApplyOutputFormatToGui(LoadOutputFormat())
 
     gCtrls["Note"] := gGui.Add("Text", "w" UiContentW " h48 cBlue vToolNote", "")
     gCtrls["Status"] := gGui.Add("Text", "w" UiContentW " h36 vStatus", HotkeyLabel " toggles this window. Expand a category, select a tool, then Copy.")
@@ -1880,7 +1954,7 @@ ShowGui(*) {
         "LblRoPortal", "RoPortal", "LblRoToken", "RoToken",
         "LblAdTarget", "AdTarget", "LblAdInactiveDays", "AdInactiveDays",
         "LblStaleAge", "StaleAgeAmount", "StaleAgeUnit",
-        "LblPaste", "FmtCommands", "FmtBackstage",
+        "LblPaste", "FmtCommands", "FmtAutomate", "FmtBackstage",
         "Note", "Status"
     ]
 
@@ -1914,8 +1988,13 @@ ReflowGui() {
     ; Freeze paint while moving controls (avoids ghosting when the window shrinks).
     try DllCall("SendMessage", "ptr", gGui.Hwnd, "uint", 0x000B, "ptr", 0, "ptr", 0) ; WM_SETREDRAW false
 
+    headingH := 18
+    headingW := treeW + colGap + contentW
+    gCtrls["LblHeading"].Move(leftX, marginY, headingW, headingH)
+    topY := marginY + headingH + sectionGap
+
     ; --- Right column (measure first so the tree can match height) ---
-    y := marginY
+    y := topY
     firstVisible := true
     for key in gFlowKeys {
         ctrl := gCtrls[key]
@@ -1980,9 +2059,9 @@ ReflowGui() {
     ; --- Left column: label + tree sized to right column ---
     lblH := 16
     filterH := 22
-    gCtrls["LblTools"].Move(leftX, marginY, treeW, lblH)
-    gCtrls["ToolFilter"].Move(leftX, marginY + lblH + gap, treeW, filterH)
-    treeTop := marginY + lblH + gap + filterH + gap
+    gCtrls["LblTools"].Move(leftX, topY, treeW, lblH)
+    gCtrls["ToolFilter"].Move(leftX, topY + lblH + gap, treeW, filterH)
+    treeTop := topY + lblH + gap + filterH + gap
     minTreeH := 280
     treeH := rightBottom - treeTop - marginBottom
     if (treeH < minTreeH)
@@ -2304,7 +2383,7 @@ RefreshOptionEnable(*) {
             "LblRoPortal", "RoPortal", "LblRoToken", "RoToken",
             "LblAdTarget", "AdTarget", "LblAdInactiveDays", "AdInactiveDays",
             "LblStaleAge", "StaleAgeAmount", "StaleAgeUnit",
-            "LblPaste", "FmtCommands", "FmtBackstage", "Note", "BtnAffects"
+            "LblPaste", "FmtCommands", "FmtAutomate", "FmtBackstage", "Note", "BtnAffects"
         ]
         for key in hideKeys
             SetCtrlShown(gCtrls[key], false)
@@ -2321,6 +2400,7 @@ RefreshOptionEnable(*) {
     SetCtrlShown(gCtrls["LblMode"], true)
     SetCtrlShown(gCtrls["LblPaste"], true)
     SetCtrlShown(gCtrls["FmtCommands"], true)
+    SetCtrlShown(gCtrls["FmtAutomate"], true)
     SetCtrlShown(gCtrls["FmtBackstage"], true)
 
     showForce := ToolHasFlag(t, "Force")
@@ -2598,16 +2678,23 @@ RefreshOptionEnable(*) {
     if ToolHasFlag(t, "BackstageOnly") {
         gCtrls["FmtBackstage"].Value := 1
         gCtrls["FmtCommands"].Value := 0
+        gCtrls["FmtAutomate"].Value := 0
         SetCtrlShown(gCtrls["FmtCommands"], false)
+        SetCtrlShown(gCtrls["FmtAutomate"], false)
         gCtrls["LblPaste"].Text := "Paste format (PowerShell only)"
+        if gCtrls.Has("LblHeading")
+            gCtrls["LblHeading"].Value := OutputFormatHeading("powershell")
     } else {
         SetCtrlShown(gCtrls["FmtCommands"], true)
+        SetCtrlShown(gCtrls["FmtAutomate"], true)
         gCtrls["LblPaste"].Text := "Paste format"
+        if gCtrls.Has("LblHeading")
+            gCtrls["LblHeading"].Value := OutputFormatHeading(SelectedOutputFormat())
     }
     if (csOsShell)
         gCtrls["FmtBackstage"].Text := "Terminal (one line)"
     else
-        gCtrls["FmtBackstage"].Text := "PowerShell (one line)"
+        gCtrls["FmtBackstage"].Text := "Plain PowerShell"
 
     if InStr(ToolGet(t, "Path", ""), "WindowsDefender") {
         gCtrls["ModeScan"].Text := "Check RTP + services"
@@ -3069,6 +3156,7 @@ BuildSwitches(tool, isScan, isCommands) {
         sw.Push("-GitHubRef " DefaultRef)
 
     fetch := ToolGet(tool, "Fetch", "Contents")
+    ; ScreenConnect / Automate: -Exit. Plain PowerShell: -NoExit only when opted in.
     if (fetch = "Contents") {
         if isCommands
             sw.Push("-Exit")
@@ -3252,12 +3340,23 @@ BuildConnectSecureShellSnippet(isCommands) {
     return body
 }
 
-BuildSnippet(tool, isScan, isCommands) {
+BuildSnippet(tool, isScan, format := "screenconnect") {
     global DefaultOwner, DefaultRepo, DefaultRef, MaxLength, gCtrls
+    format := NormalizeOutputFormat(format)
+    isCommands := (format = "screenconnect")
+    isAutomate := (format = "automate")
+    ; BuildSwitches treats Automate like Commands for -Exit.
+    switchModeCommands := isCommands || isAutomate
     if ToolHasFlag(tool, "ConnectSecure") && ToolHasFlag(tool, "RunOnly") {
         csOs := gCtrls["CsOs"].Text
-        if (csOs != "" && csOs != "Windows")
-            return BuildConnectSecureShellSnippet(isCommands)
+        if (csOs != "" && csOs != "Windows") {
+            body := BuildConnectSecureShellSnippet(isCommands)
+            if isAutomate && !InStr(body, "exit $LASTEXITCODE")
+                return StripScHeaders(body) "`nexit $LASTEXITCODE"
+            if !isCommands
+                return StripScHeaders(body)
+            return body
+        }
     }
     timeout := isScan ? tool["TimeoutScan"] : tool["TimeoutUpdate"]
     fetch := ToolGet(tool, "Fetch", "Contents")
@@ -3267,9 +3366,9 @@ BuildSnippet(tool, isScan, isCommands) {
     ; Huntress: no GitHub / no #Requires 5.1. Download the vendor EXE with
     ; WebClient so ScreenConnect's v2 engine can still install the agent.
     if (ToolGet(tool, "Path", "") = "PhpUse") {
-        body := BuildPhpUseBody(isCommands)
+        body := BuildPhpUseBody(switchModeCommands)
     } else if ToolHasFlag(tool, "HuntressInstall") {
-        body := BuildHuntressBody(isCommands)
+        body := BuildHuntressBody(switchModeCommands)
     } else if ToolHasFlag(tool, "SentinelOneUnload") {
         body := BuildSentinelOneUnloadBody()
     } else if ToolHasFlag(tool, "RemoteOpsEnroll") || ToolHasFlag(tool, "RemoteOpsRemove") {
@@ -3289,7 +3388,7 @@ BuildSnippet(tool, isScan, isCommands) {
         argList := ToolGet(tool, "ExeArgList", "")
         body := ps5 "$ProgressPreference='SilentlyContinue'; " tls "; $url='" url "'; $out='" outFile "'; Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing; Start-Process -FilePath $out -ArgumentList " argList " -Wait"
     } else {
-        switches := BuildSwitches(tool, isScan, isCommands)
+        switches := BuildSwitches(tool, isScan, switchModeCommands)
         defaultArgs := ToolGet(tool, "DefaultArgs", "")
         if (defaultArgs != "")
             switches .= " " defaultArgs
@@ -3301,6 +3400,11 @@ BuildSnippet(tool, isScan, isCommands) {
         ; -IsoUrl skips Fido. -IsoFallbackUrl tries Fido once, then the same file.
         if ToolHasFlag(tool, "SkipFido") && CtrlActive(gCtrls["SkipFido"]) && gCtrls["SkipFido"].Value
             switches := StrReplace(switches, "-IsoFallbackUrl", "-IsoUrl")
+
+        if isAutomate && (fetch = "Contents" || fetch = "Raw" || fetch = "IrmOutFile") {
+            body := BuildAutomateDownloadBody(tool, switches)
+            return body
+        }
 
         if (fetch = "IrmOutFile") {
             ; Download to %TEMP% and run with a one-time Process-scoped execution policy exception.
@@ -3365,7 +3469,128 @@ BuildSnippet(tool, isScan, isCommands) {
 
     if isCommands
         return "#!ps`n#timeout=" timeout "`n#maxlength=" MaxLength "`n" body noteLine
+    if isAutomate {
+        if !InStr(body, "exit $LASTEXITCODE")
+            return body "`nexit $LASTEXITCODE"
+        return body
+    }
     return body
+}
+
+StripScHeaders(text) {
+    lines := StrSplit(text, "`n", "`r")
+    i := 1
+    if (lines.Length >= 1 && SubStr(lines[1], 1, 2) = "#!") {
+        i := 2
+        while (i <= lines.Length && (SubStr(lines[i], 1, 9) = "#timeout=" || SubStr(lines[i], 1, 11) = "#maxlength="))
+            i += 1
+    }
+    out := ""
+    while (i <= lines.Length) {
+        out .= (out = "" ? "" : "`n") lines[i]
+        i += 1
+    }
+    return out
+}
+
+ToolStageDirName(tool) {
+    path := ToolGet(tool, "Path", "")
+    if (path = "NemesIIS")
+        return "NemesIIS-Repair"
+    raw := path
+    if (raw = "")
+        raw := ToolGet(tool, "UaPrefix", "")
+    if (raw = "")
+        raw := ToolGet(tool, "Repo", "ScToolLauncher")
+    cleaned := RegExReplace(raw, "[^A-Za-z0-9._-]+", "-")
+    cleaned := Trim(cleaned, "-")
+    return cleaned != "" ? cleaned : "ScToolLauncher"
+}
+
+BuildAutomateDownloadBody(tool, switches) {
+    global DefaultOwner, DefaultRepo, DefaultRef
+    owner := ToolGet(tool, "Owner", DefaultOwner)
+    repo := ToolGet(tool, "Repo", DefaultRepo)
+    if (repo = "")
+        repo := DefaultRepo
+    path := ToolGet(tool, "Path", "")
+    script := ToolGet(tool, "Script", "")
+    if (script = "")
+        script := ToolGet(tool, "TempName", "tool.ps1")
+    if !RegExMatch(script, "i)\.ps1$")
+        script .= ".ps1"
+    url := ToolGet(tool, "Url", "")
+    fetch := ToolGet(tool, "Fetch", "Contents")
+    if (url = "") {
+        if (fetch = "Raw")
+            url := "https://raw.githubusercontent.com/" owner "/" repo "/main/" ToolGet(tool, "Script", script)
+        else if (path != "")
+            url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" path "/" ToolGet(tool, "Script", script)
+        else
+            url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" ToolGet(tool, "Script", script)
+    }
+    if ToolHasFlag(tool, "CacheBust")
+        url .= "?v=" ToolGet(tool, "UaVer", "1.0.0")
+    stage := ToolStageDirName(tool)
+    argParts := ["'-NoProfile'", "'-ExecutionPolicy'", "'Bypass'", "'-File'", "$f"]
+    for tok in SwitchTokens(switches) {
+        if (SubStr(tok, 1, 1) = "'")
+            argParts.Push(tok)
+        else
+            argParts.Push("'" StrReplace(tok, "'", "''") "'")
+    }
+    argList := ""
+    for part in argParts
+        argList .= (argList = "" ? "" : ",") part
+    body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072`n"
+    body .= "$d=Join-Path $env:ProgramData '" stage "'`n"
+    body .= "New-Item -ItemType Directory -Force -Path $d|Out-Null`n"
+    body .= "$f=Join-Path $d '" script "'`n"
+    body .= "(New-Object Net.WebClient).DownloadFile('" url "',$f)`n"
+    body .= "$ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'`n"
+    body .= "if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}`n"
+    body .= "$argList=@(" argList ")`n"
+    body .= "& $ps @argList`n"
+    body .= "exit $LASTEXITCODE"
+    return body
+}
+
+SwitchTokens(switches) {
+    tokens := []
+    text := Trim(switches)
+    i := 1
+    len := StrLen(text)
+    while (i <= len) {
+        while (i <= len && (SubStr(text, i, 1) = " " || SubStr(text, i, 1) = "`t"))
+            i += 1
+        if (i > len)
+            break
+        if (SubStr(text, i, 1) = "'") {
+            i += 1
+            chars := ""
+            while (i <= len) {
+                ch := SubStr(text, i, 1)
+                if (ch = "'" && i < len && SubStr(text, i + 1, 1) = "'") {
+                    chars .= "'"
+                    i += 2
+                    continue
+                }
+                if (ch = "'") {
+                    i += 1
+                    break
+                }
+                chars .= ch
+                i += 1
+            }
+            tokens.Push("'" StrReplace(chars, "'", "''") "'")
+            continue
+        }
+        start := i
+        while (i <= len && SubStr(text, i, 1) != " " && SubStr(text, i, 1) != "`t")
+            i += 1
+        tokens.Push(SubStr(text, start, i - start))
+    }
+    return tokens
 }
 
 DescribeSelection(tool, isScan) {
@@ -3654,9 +3879,10 @@ DoCopy(*) {
     if ToolHasFlag(tool, "RunOnly")
         gCtrls["ModeUpdate"].Value := 1
     isScan := gCtrls["ModeScan"].Value
-    isCommands := gCtrls["FmtCommands"].Value
+    format := SelectedOutputFormat()
     if ToolHasFlag(tool, "BackstageOnly")
-        isCommands := false
+        format := "powershell"
+    SaveOutputFormat(format)
 
     if ToolHasFlag(tool, "ConnectSecure") && !isScan {
         if (Trim(gCtrls["CsInstallScript"].Value) != "" && !ApplyConnectSecureInstallScript(true)) {
@@ -3741,7 +3967,7 @@ DoCopy(*) {
     }
 
     try {
-        snippet := BuildSnippet(tool, isScan, isCommands)
+        snippet := BuildSnippet(tool, isScan, format)
         if (snippet = "")
             throw Error("Copy produced an empty snippet.")
         A_Clipboard := snippet
@@ -3753,7 +3979,12 @@ DoCopy(*) {
         return
     }
     desc := DescribeSelection(tool, isScan)
-    gCtrls["Status"].Value := "Copied (" StrLen(snippet) " chars): " desc
+    pasteHint := "ScreenConnect Commands"
+    if (format = "automate")
+        pasteHint := "Automate Execute Script"
+    else if (format = "powershell")
+        pasteHint := "PowerShell"
+    gCtrls["Status"].Value := "Copied (" StrLen(snippet) " chars) for " pasteHint ": " desc
     TrayTip("Copied to clipboard", desc, "Iconi")
     SetTimer(() => TrayTip(), -2500)
 }
