@@ -592,14 +592,23 @@ def _git_release_status(record: dict[str, str]) -> tuple[UpdateStatus, Path, lis
     return UpdateStatus(behind, ahead, tip, subjects), mirror, files
 
 
+# GitHub's compare API returns at most 300 file entries; a full list may be longer.
+_COMPARE_FILES_CAP = 300
+
+
 def _changed_files_from_compare(compared: object) -> list[str] | None:
+    """Changed paths from a compare payload, or None when the list is missing/truncated."""
     if not isinstance(compared, dict) or "files" not in compared:
         return None
-    return [
+    files = [
         str(item["filename"])
         for item in compared.get("files", [])
         if isinstance(item, dict) and item.get("filename")
     ]
+    # At the cap the list may omit a local path; treat as unknown so we still offer.
+    if len(files) >= _COMPARE_FILES_CAP:
+        return None
+    return files
 
 
 def _gh_release_status(record: dict[str, str]) -> tuple[UpdateStatus, list[str] | None]:
@@ -1373,11 +1382,25 @@ def _write_update_error(exc: BaseException) -> None:
         pass
 
 
-def _windows_command_lines() -> list[str]:
-    """Command lines for every process. Empty when not on Windows or the query fails."""
+def _windows_command_lines(*, exclude_pids: set[int] | frozenset[int] | None = None) -> list[str]:
+    """Command lines for processes. Empty when not on Windows or the query fails.
+
+    ``exclude_pids`` skips those ProcessIds (the finish helper must ignore itself when its
+    argv mentions keeper.ahk / main.ahk).
+    """
     if sys.platform != "win32":
         return []
-    ps = "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"
+    skip = exclude_pids or set()
+    if skip:
+        skip_list = ",".join(str(pid) for pid in sorted(skip))
+        ps = (
+            f"$skip = @({skip_list}); "
+            "Get-CimInstance Win32_Process | "
+            "Where-Object { $skip -notcontains $_.ProcessId } | "
+            "ForEach-Object { $_.CommandLine }"
+        )
+    else:
+        ps = "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"
     try:
         done = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps],
@@ -1393,12 +1416,17 @@ def _windows_command_lines() -> list[str]:
     return [line for line in done.stdout.splitlines() if line.strip()]
 
 
-def _command_line_contains(needle: str, lines: list[str] | None = None) -> bool:
+def _command_line_contains(
+    needle: str,
+    lines: list[str] | None = None,
+    *,
+    exclude_pids: set[int] | frozenset[int] | None = None,
+) -> bool:
     """True when any process command line mentions ``needle`` (slash-insensitive)."""
     if not needle:
         return False
     wanted = needle.replace("/", "\\").casefold()
-    for line in lines if lines is not None else _windows_command_lines():
+    for line in lines if lines is not None else _windows_command_lines(exclude_pids=exclude_pids):
         if wanted in (line or "").replace("/", "\\").casefold():
             return True
     return False
@@ -1471,11 +1499,15 @@ def _taskkill_pid(pid: str) -> None:
 def _wait_install_holders_gone(
     install_root: Path, *extra_scripts: str, timeout_s: float = 20.0, poll_s: float = 0.4
 ) -> None:
-    """Wait until install-folder holders exit (best-effort) before renaming the tree."""
+    """Wait until install-folder holders exit (best-effort) before renaming the tree.
+
+    Excludes this process: the finish helper argv names keeper.ahk / main.ahk.
+    """
     needles = _install_holder_needles(install_root, *extra_scripts)
+    self_pids = frozenset({os.getpid()})
     deadline = time.monotonic() + max(0.0, timeout_s)
     while time.monotonic() < deadline:
-        lines = _windows_command_lines()
+        lines = _windows_command_lines(exclude_pids=self_pids)
         if not any(_command_line_contains(needle, lines) for needle in needles):
             return
         time.sleep(poll_s)

@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -1630,3 +1631,60 @@ def test_finish_windows_release_leaves_old_app_when_swap_fails(tmp_path, monkeyp
     assert json.loads(record.read_text(encoding="utf-8"))["sha"] == "aaa"
     assert any("fail" in line.lower() or "error" in line.lower() for line in logs)
     assert (tmp_path / "update-error.txt").is_file()
+
+
+def test_changed_files_from_compare_treats_github_cap_as_unknown():
+    under = {"files": [{"filename": f"remote/{i}.ps1"} for i in range(299)]}
+    assert updatecheck._changed_files_from_compare(under) is not None
+    assert len(updatecheck._changed_files_from_compare(under)) == 299
+    capped = {"files": [{"filename": f"remote/{i}.ps1"} for i in range(300)]}
+    assert updatecheck._changed_files_from_compare(capped) is None
+    assert updatecheck._changed_files_from_compare({"files": []}) == []
+    assert updatecheck._changed_files_from_compare({}) is None
+
+
+def test_release_check_offers_update_when_compare_file_list_is_capped(tmp_path):
+    local = "e" * 40
+    tip = "f" * 40
+    installed, record = _https_install(tmp_path, sha=local)
+    compare = {
+        "status": "ahead",
+        "ahead_by": 1,
+        "behind_by": 0,
+        "commits": [{"commit": {"message": "Huge tree\n"}}],
+        "files": [{"filename": f"DotNetUpdate/f{i}.ps1"} for i in range(300)],
+    }
+
+    def urlopen(request, timeout=30):
+        url = request.full_url
+        if "/commits/main" in url:
+            return _url_response(json.dumps({"sha": tip}).encode())
+        if f"/compare/{local}...main" in url:
+            return _url_response(json.dumps(compare).encode())
+        raise AssertionError(url)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert status.behind == 1 and status.head == tip
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] == local
+        assert not saved.get("last_checked_sha")
+
+
+def test_wait_install_holders_gone_excludes_this_process(tmp_path, monkeypatch):
+    install = tmp_path / "app"
+    install.mkdir()
+    keeper = str(install / "keeper.ahk")
+    polls: list[set[int] | frozenset[int] | None] = []
+
+    def fake_lines(*, exclude_pids=None):
+        polls.append(exclude_pids)
+        # Only the helper itself would match; with exclude it looks empty.
+        if exclude_pids and os.getpid() in exclude_pids:
+            return []
+        return [f"python -c finish {keeper}"]
+
+    monkeypatch.setattr(updatecheck, "_windows_command_lines", fake_lines)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    updatecheck._wait_install_holders_gone(install, keeper, timeout_s=2.0, poll_s=0.1)
+    assert polls and polls[0] and os.getpid() in polls[0]
