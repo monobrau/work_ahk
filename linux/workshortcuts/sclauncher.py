@@ -691,6 +691,14 @@ _STATUS_IDLE = "Ctrl+Alt+Shift+S toggles this window. Expand a category, select 
 _LAUNCHER_TITLE = "SC Tool Launcher — Ctrl+Alt+Shift+S"
 # Options host keeps at least ~3 text rows before the pinned footer claims space.
 _MIN_OPTIONS_HOST_PX = 72
+# Window autosize (Windows AutoSize / ReflowGui): grow/shrink to the selected tool.
+_WIN_MIN_HEIGHT = 360
+_SCREEN_MARGIN_PX = 80
+# Two-column option layout only when each column stays usable (~label + entry).
+_OPTIONS_TWO_COL_MIN_PX = 560
+_OPTIONS_COL_MIN_PX = 240
+# Horizontal Mode / Paste / choice radios when the row estimate fits.
+_RADIO_ROW_CHAR_BUDGET = 64
 
 
 def omarchy_note_path() -> Path:
@@ -740,6 +748,66 @@ def _clipboard_text(widget: tk.Misc) -> str:
         return ""
 
 
+def _radio_labels_fit_row(
+    labels: list[str],
+    *,
+    budget: int | None = None,
+    pane_width: int | None = None,
+) -> bool:
+    """True when short radio labels can sit on one row without horizontal clipping."""
+    if not labels:
+        return True
+    if budget is None:
+        if pane_width and pane_width > 1:
+            # ~8px per character at typical Tk font sizes.
+            budget = max(40, int(pane_width) // 8)
+        else:
+            budget = _RADIO_ROW_CHAR_BUDGET
+    # Rough character budget for the right pane (Windows UiContentW ≈ 440).
+    return sum(max(len(label), 4) + 3 for label in labels) <= budget
+
+
+def _pack_radios_row(parent: tk.Misc, radios: list[tk.Radiobutton], *, horizontal: bool) -> None:
+    for child in list(parent.pack_slaves()):
+        if isinstance(child, tk.Radiobutton):
+            child.pack_forget()
+    if horizontal:
+        for index, radio in enumerate(radios):
+            radio.pack(side="left", anchor="w", padx=(0, 10 if index < len(radios) - 1 else 0))
+    else:
+        for radio in radios:
+            radio.pack(anchor="w")
+
+
+def _paste_radio_widgets(paste_frame: tk.Misc) -> list[tk.Radiobutton]:
+    return [child for child in paste_frame.winfo_children() if isinstance(child, tk.Radiobutton)]
+
+
+def pack_paste_format_radios(
+    paste_frame: tk.Misc,
+    paste_label: tk.Misc,
+    *,
+    pane_width: int | None = None,
+) -> None:
+    """Pack Paste format radios on one row when labels fit; label stays above."""
+    radios = _paste_radio_widgets(paste_frame)
+    for child in list(paste_frame.pack_slaves()):
+        child.pack_forget()
+    paste_label.pack(anchor="w")
+    labels = [str(radio.cget("text")) for radio in radios]
+    width = pane_width
+    if width is None:
+        try:
+            width = max(int(paste_frame.winfo_width()), 1)
+        except tk.TclError:
+            width = None
+    _pack_radios_row(
+        paste_frame,
+        radios,
+        horizontal=_radio_labels_fit_row(labels, pane_width=width),
+    )
+
+
 def _build_fields(
     tool: ScTool,
     parent: tk.Frame,
@@ -748,45 +816,62 @@ def _build_fields(
     field_texts: dict[str, tk.Text],
     summary: tk.Label,
     win: tk.Misc,
+    *,
+    pane_width: int | None = None,
 ) -> None:
     from .scfields import (
         catalog_defaults_path,
         default_values,
         input_specs,
-        parse_automate_deployment_ticket,
-        parse_connectsecure_install_script,
     )
 
     defaults = default_values(tool.flags, catalog_defaults_path(sc_tool_launcher_script("")))
+    specs = input_specs(tool.flags, tool.product_list)
+    # Two-column short fields when the pane is wide enough for two usable columns.
+    short_kinds = {"entry", "secret", "check"}
+    short_count = sum(1 for spec in specs if spec.kind in short_kinds)
+    pane_w = max(int(pane_width or 0), 0)
+    wide = pane_w >= _OPTIONS_TWO_COL_MIN_PX and short_count >= 3
+    short_host = tk.Frame(parent) if wide else None
+    short_index = 0
+    if short_host is not None:
+        short_host.grid_columnconfigure(0, weight=1, minsize=_OPTIONS_COL_MIN_PX)
+        short_host.grid_columnconfigure(1, weight=1, minsize=_OPTIONS_COL_MIN_PX)
     if "AutomateGpo" in tool.flags:
         tk.Button(
             parent,
             text=fit_button_label("Paste deployment ticket"),
-            width=_BUTTON_CHARS,
             anchor="w",
             justify="left",
             command=lambda: _paste_automate_ticket(field_vars, summary, win),
-        ).pack(fill="x", pady=(0, 4))
-    for spec in input_specs(tool.flags, tool.product_list):
+        ).pack(anchor="w", pady=(0, 2))
+    for spec in specs:
         initial = defaults.get(spec.key, spec.default)
         if spec.kind == "check":
             var = tk.BooleanVar(value=initial != "0")
             field_checks[spec.key] = var
-            tk.Checkbutton(
-                parent,
+            host = short_host if short_host is not None else parent
+            cb = tk.Checkbutton(
+                host,
                 text=fit_button_label(spec.label),
-                width=_BUTTON_CHARS,
                 anchor="w",
                 justify="left",
                 variable=var,
-            ).pack(anchor="w", fill="x")
+            )
+            if short_host is not None:
+                if not short_host.winfo_ismapped():
+                    short_host.pack(fill="x", anchor="nw", pady=(0, 1))
+                cb.grid(row=short_index // 2, column=short_index % 2, sticky="w", padx=(0, 8), pady=0)
+                short_index += 1
+            else:
+                cb.pack(anchor="w")
             continue
-        tk.Label(parent, text=fit_button_label(spec.label), anchor="w", justify="left").pack(anchor="w")
         if spec.kind == "multi":
             from .scfields import parse_product_multi, product_switch_value
 
+            tk.Label(parent, text=fit_button_label(spec.label), anchor="w", justify="left").pack(anchor="w")
             rows = parse_product_multi("|".join(spec.choices))
-            box = tk.Listbox(parent, selectmode="extended", height=8, exportselection=False)
+            box = tk.Listbox(parent, selectmode="extended", height=min(6, max(len(rows), 3)), exportselection=False)
             for label, _ident in rows:
                 box.insert("end", label)
             if rows:
@@ -799,23 +884,23 @@ def _build_fields(
                 var.set(product_switch_value(labels, rows))
 
             box.bind("<<ListboxSelect>>", sync)
-            box.pack(fill="x", pady=(0, 2))
+            box.pack(fill="x", pady=(0, 1))
             continue
         if spec.kind == "lines":
-            text = tk.Text(parent, height=4, width=_BUTTON_CHARS, wrap="word")
+            tk.Label(parent, text=fit_button_label(spec.label), anchor="w", justify="left").pack(anchor="w")
+            text = tk.Text(parent, height=3, width=_BUTTON_CHARS, wrap="word")
             if initial:
                 text.insert("1.0", initial)
-            text.pack(fill="x")
+            text.pack(fill="x", pady=(0, 1))
             field_texts[spec.key] = text
             if spec.key == "cs_script":
                 tk.Button(
                     parent,
                     text=fit_button_label("Fill company, environment, and token"),
-                    width=_BUTTON_CHARS,
                     anchor="w",
                     justify="left",
                     command=lambda: _fill_connectsecure(field_texts, field_vars, summary),
-                ).pack(fill="x", pady=2)
+                ).pack(anchor="w", pady=(0, 1))
             continue
         var = tk.StringVar(value=initial)
         field_vars[spec.key] = var
@@ -823,20 +908,27 @@ def _build_fields(
             # Prefer inline radios / listbox over ttk.Combobox: XWayland drops
             # clicks on the Combobox override-redirect popdown when this dialog
             # is -topmost / -type dialog (Omarchy/Hyprland).
+            tk.Label(parent, text=fit_button_label(spec.label), anchor="w", justify="left").pack(anchor="w")
             if len(spec.choices) <= 6:
                 choice_box = tk.Frame(parent)
-                choice_box.pack(fill="x", pady=(0, 2))
-                for choice in spec.choices:
+                choice_box.pack(fill="x", pady=(0, 1))
+                radios = [
                     tk.Radiobutton(
                         choice_box,
-                        text=fit_button_label(choice),
-                        width=_BUTTON_CHARS,
+                        text=choice,
                         variable=var,
                         value=choice,
                         anchor="w",
                         justify="left",
                         highlightthickness=0,
-                    ).pack(anchor="w", fill="x")
+                    )
+                    for choice in spec.choices
+                ]
+                _pack_radios_row(
+                    choice_box,
+                    radios,
+                    horizontal=_radio_labels_fit_row([str(c) for c in spec.choices]),
+                )
             else:
                 box = tk.Listbox(
                     parent,
@@ -862,14 +954,30 @@ def _build_fields(
                         var.set(box.get(selected[0]))
 
                 box.bind("<<ListboxSelect>>", sync)
-                box.pack(fill="x", pady=(0, 2))
+                box.pack(fill="x", pady=(0, 1))
+            continue
+        # entry / secret: inline label+field in one column; stacked in two-column cells
+        # so long labels cannot squeeze the Entry to a sliver.
+        host = short_host if short_host is not None else parent
+        row = tk.Frame(host)
+        label = tk.Label(row, text=fit_button_label(spec.label), anchor="w", justify="left")
+        entry = tk.Entry(
+            row,
+            textvariable=var,
+            width=14 if short_host is not None else _BUTTON_CHARS,
+            show="*" if spec.kind == "secret" else "",
+        )
+        if short_host is not None:
+            label.pack(anchor="w")
+            entry.pack(fill="x", pady=(0, 1))
+            if not short_host.winfo_ismapped():
+                short_host.pack(fill="x", anchor="nw", pady=(0, 1))
+            row.grid(row=short_index // 2, column=short_index % 2, sticky="ew", padx=(0, 8), pady=0)
+            short_index += 1
         else:
-            tk.Entry(
-                parent,
-                textvariable=var,
-                width=_BUTTON_CHARS,
-                show="*" if spec.kind == "secret" else "",
-            ).pack(fill="x", pady=(0, 2))
+            label.pack(side="left", padx=(0, 6))
+            entry.pack(side="left", fill="x", expand=True)
+            row.pack(fill="x", pady=(0, 1))
 
 
 def _fill_connectsecure(
@@ -1338,6 +1446,7 @@ class RightColumn:
     docs_btn: tk.Button
     affects_btn: tk.Button
     mode_label: tk.Label
+    mode_row: tk.Frame
     mode_scan: tk.Radiobutton
     mode_apply: tk.Radiobutton
     options_label: tk.Label
@@ -1417,6 +1526,94 @@ def canvas_meets_action_buttons(column: RightColumn, *, slack: int = 2) -> bool:
     return gap <= _pack_pady_total(column.buttons) + slack
 
 
+def usable_screen_height(win: tk.Misc, *, margin: int = _SCREEN_MARGIN_PX) -> int:
+    """Monitor usable height for AutoSize caps (Hyprland / multi-monitor)."""
+    try:
+        screen = max(int(win.winfo_vrootheight()), int(win.winfo_screenheight()), 480)
+    except tk.TclError:
+        screen = 900
+    return max(screen - max(int(margin), 0), _WIN_MIN_HEIGHT)
+
+
+def autosize_launcher_window(
+    win: tk.Misc,
+    *,
+    heading: tk.Misc,
+    body: tk.Misc,
+    left: tk.Misc,
+    right: tk.Frame,
+    column: RightColumn,
+    min_height: int = _WIN_MIN_HEIGHT,
+) -> tuple[int, int]:
+    """Grow/shrink the launcher so the selected tool's right pane fits (Windows AutoSize).
+
+    Caps at the usable screen height. Under Hyprland tiling the WM may ignore the
+    resize; compact packing + two-column options still reduce the need to scroll.
+    Returns ``(width, height)`` applied (or current size when geometry fails).
+    """
+    try:
+        win.update_idletasks()
+    except tk.TclError:
+        return max(int(win.winfo_width()), 1), max(int(win.winfo_height()), 1)
+    need_right = needed_right_column_height(column)
+    # Size from the right pane only. The left tree stretches/scrolls with the body;
+    # using left.winfo_height()/reqheight here would ratchet the window taller forever.
+    want_right = max(need_right, _MIN_OPTIONS_HOST_PX)
+    want_w = max(
+        int(win.winfo_width()),
+        int(win.winfo_reqwidth()),
+        _LEFT_COL_MIN + _RIGHT_COL_MIN + 48,
+    )
+    max_h = usable_screen_height(win)
+    try:
+        # Unlock so a previously tall right column cannot keep the window from shrinking.
+        right.pack_propagate(True)
+        right.grid_propagate(True)
+    except tk.TclError:
+        pass
+    # Keep current x/y when possible so AutoSize does not jump the window.
+    pos = ""
+    try:
+        geo = win.geometry()
+        parts = geo.split("+", 1)
+        pos = f"+{parts[1]}" if len(parts) == 2 and parts[1] else ""
+        if not pos and "+" in geo:
+            chunks = geo.split("+")
+            if len(chunks) >= 3:
+                pos = f"+{chunks[1]}+{chunks[2]}"
+    except tk.TclError:
+        pos = ""
+    try:
+        # Lock the right pane to content height first, then measure real window chrome.
+        right.configure(
+            height=want_right,
+            width=max(int(right.winfo_width()), int(right.winfo_reqwidth()), _RIGHT_COL_MIN),
+        )
+        right.pack_propagate(False)
+        right.grid_propagate(False)
+        heading_h = int(heading.winfo_reqheight()) + _pack_pady_total(heading)
+        trial_h = min(max(want_right + heading_h + 48, int(min_height)), max_h)
+        win.geometry(f"{want_w}x{trial_h}{pos}")
+        win.update_idletasks()
+        chrome = max(
+            int(win.winfo_height()) - int(heading.winfo_height()) - int(body.winfo_height()),
+            24,
+        )
+        want_h = min(max(want_right + int(heading.winfo_height()) + chrome, int(min_height)), max_h)
+        win.geometry(f"{want_w}x{want_h}{pos}")
+        win.update_idletasks()
+        # Keep right at content height — do not re-inflate to body_h (that opens a
+        # dead gap between the blue note and the pinned Paste format footer).
+        right.configure(height=want_right)
+        # Remember content lock so sync_column_fill does not stretch the pane again.
+        column.sized_height = want_right  # type: ignore[attr-defined]
+        sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
+        column.refresh_scroll()
+    except tk.TclError:
+        want_h = max(int(win.winfo_height()), 1)
+    return want_w, want_h
+
+
 def lock_right_column_size(
     right: tk.Frame,
     column: RightColumn,
@@ -1466,13 +1663,15 @@ def sync_option_host_packing(column: RightColumn) -> None:
     for child in leading:
         # Restore prior pack options loosely (anchor/fill used by Mode/Docs).
         if child in (column.docs_btn, column.affects_btn):
-            child.pack(anchor="w", fill="x", pady=2)
+            child.pack(anchor="w", fill="x", pady=1)
         elif child is column.mode_label:
-            child.pack(anchor="w", pady=(4, 0))
+            child.pack(anchor="w", pady=(2, 0))
         elif child is column.options_label:
-            child.pack(anchor="w", pady=(6, 0))
-        elif child in (column.mode_scan, column.mode_apply):
-            child.pack(anchor="w")
+            child.pack(anchor="w", pady=(2, 0))
+        elif child is column.mode_row or child in (column.mode_scan, column.mode_apply):
+            if child is column.mode_row:
+                child.pack(anchor="w")
+            # Individual Mode radios live inside mode_row; skip direct pack.
         else:
             child.pack(anchor="w", fill="x")
     if column.fields_box.winfo_children():
@@ -1480,7 +1679,7 @@ def sync_option_host_packing(column: RightColumn) -> None:
     if column.checks.winfo_children():
         column.checks.pack(fill="x", anchor="nw")
     if trailing_note is not None:
-        trailing_note.pack(fill="x", anchor="nw", pady=(8, 0))
+        trailing_note.pack(fill="x", anchor="nw", pady=(4, 0))
 
 
 def tool_note_for_mode(tool: ScTool, *, scan: bool) -> str:
@@ -1513,18 +1712,41 @@ def pack_scroll_chrome(
     scan_label: str | None,
     apply_label: str | None,
     note_text: str = "",
+    pane_width: int | None = None,
 ) -> None:
     """Pack Mode/Options/fields/checks/note inside the canvas in Windows order."""
     inner = column.fields_box.master
     for child in list(inner.pack_slaves()):
         child.pack_forget()
+    if pane_width is None:
+        try:
+            pane_width = max(
+                int(column.canvas.winfo_width()),
+                int(column.summary.master.winfo_width()),
+                1,
+            )
+        except tk.TclError:
+            pane_width = _RIGHT_COL_MIN
     if scan_label or apply_label:
-        column.mode_label.pack(anchor="w", pady=(4, 0))
+        column.mode_label.pack(anchor="w", pady=(2, 0))
+        for child in list(column.mode_row.pack_slaves()):
+            child.pack_forget()
+        labels = [text for text in (scan_label, apply_label) if text]
+        horizontal = bool(
+            scan_label
+            and apply_label
+            and _radio_labels_fit_row(labels, pane_width=pane_width)
+        )
         if scan_label:
-            column.mode_scan.pack(anchor="w")
+            column.mode_scan.pack(
+                side="left" if horizontal else "top",
+                anchor="w",
+                padx=(0, 10) if horizontal and apply_label else 0,
+            )
         if apply_label:
-            column.mode_apply.pack(anchor="w")
-    column.options_label.pack(anchor="w", pady=(6, 0))
+            column.mode_apply.pack(side="left" if horizontal else "top", anchor="w")
+        column.mode_row.pack(anchor="w")
+    column.options_label.pack(anchor="w", pady=(2, 0))
     if column.fields_box.winfo_children():
         column.fields_box.pack(fill="x", anchor="nw")
     if column.checks.winfo_children():
@@ -1532,7 +1754,7 @@ def pack_scroll_chrome(
     # Long blue notes live in the scroll canvas so they cannot starve Mode/Options.
     if note_text.strip():
         column.note.config(text=note_text.strip())
-        column.note.pack(fill="x", anchor="nw", pady=(8, 0))
+        column.note.pack(fill="x", anchor="nw", pady=(4, 0))
     else:
         column.note.config(text="")
 
@@ -1667,12 +1889,12 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     Action buttons stay pinned; options scroll only when they overflow (Linux fix).
     """
     buttons = tk.Frame(parent)
-    buttons.pack(side="bottom", fill="x", pady=(8, 0))
+    buttons.pack(side="bottom", fill="x", pady=(4, 0))
 
     footer = tk.Frame(parent)
     footer.pack(side="bottom", fill="x")
     paste_frame = tk.Frame(footer)
-    paste_frame.pack(anchor="w", fill="x", pady=(4, 0))
+    paste_frame.pack(anchor="w", fill="x", pady=(2, 0))
     paste_label = tk.Label(paste_frame, text="Paste format", anchor="w")
     paste_label.pack(anchor="w")
     # Short status only in the pinned footer — long blue notes live in the scroll
@@ -1684,7 +1906,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         justify="left",
         anchor="nw",
     )
-    status.pack(fill="x", pady=(4, 0))
+    status.pack(fill="x", pady=(2, 0))
 
     options = tk.Frame(parent)
     options.pack(side="top", fill="both", expand=True)
@@ -1715,8 +1937,9 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     inner = tk.Frame(canvas)
     window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
     mode_label = tk.Label(inner, text="Mode", anchor="w")
+    mode_row = tk.Frame(inner)
     mode_scan = tk.Radiobutton(
-        inner,
+        mode_row,
         text="Scan only (no changes)",
         value="scan",
         anchor="w",
@@ -1724,7 +1947,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         takefocus=1,
     )
     mode_apply = tk.Radiobutton(
-        inner,
+        mode_row,
         text="Apply changes (update / remove)",
         value="apply",
         anchor="w",
@@ -1744,10 +1967,11 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     # Painted with ColorScheme.note so light/dark AlwaysNote blues survive apply_color_scheme.
     note._ws_role = "note"  # type: ignore[attr-defined]
     # Default tool chrome order inside the canvas (Help hides these).
-    mode_label.pack(anchor="w", pady=(4, 0))
-    mode_scan.pack(anchor="w")
-    mode_apply.pack(anchor="w")
-    options_label.pack(anchor="w", pady=(6, 0))
+    mode_label.pack(anchor="w", pady=(2, 0))
+    mode_scan.pack(side="left", anchor="w", padx=(0, 10))
+    mode_apply.pack(side="left", anchor="w")
+    mode_row.pack(anchor="w")
+    options_label.pack(anchor="w", pady=(2, 0))
     fields_box.pack(fill="x", anchor="nw")
     checks.pack(fill="x", anchor="nw")
 
@@ -1758,6 +1982,7 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
         docs_btn=docs_btn,
         affects_btn=affects_btn,
         mode_label=mode_label,
+        mode_row=mode_row,
         mode_scan=mode_scan,
         mode_apply=mode_apply,
         options_label=options_label,
@@ -2146,7 +2371,8 @@ def pick_tool(
             variable=format_var,
             anchor="w",
             command=sync_format_chrome,
-        ).pack(anchor="w")
+        )
+    pack_paste_format_radios(column.paste_frame, column.paste_label)
     format_var.trace_add("write", sync_format_chrome)
 
     def selected() -> ScTool | None:
@@ -2234,9 +2460,20 @@ def pick_tool(
         for child in checks.winfo_children():
             child.destroy()
         opt_vars.clear()
+        visible: list[tuple[str, str]] = []
         for key, label in option_specs(tool):
-            if not option_visible_for_mode(tool, key, scan=scan):
-                continue
+            if option_visible_for_mode(tool, key, scan=scan):
+                visible.append((key, label))
+        pane_w = max(
+            int(right.winfo_width()),
+            int(column.canvas.winfo_width()),
+            _RIGHT_COL_MIN,
+        )
+        use_grid = pane_w >= _OPTIONS_TWO_COL_MIN_PX and len(visible) >= 4
+        if use_grid:
+            checks.grid_columnconfigure(0, weight=1)
+            checks.grid_columnconfigure(1, weight=1)
+        for index, (key, label) in enumerate(visible):
             var = tk.BooleanVar(value=key == "SkipIfRunning")
             opt_vars[key] = var
 
@@ -2254,15 +2491,25 @@ def pick_tool(
                 ):
                     opt_vars["Force"].set(False)
 
-            tk.Checkbutton(
+            cb = tk.Checkbutton(
                 checks,
                 text=fit_button_label(label),
-                width=_BUTTON_CHARS,
+                width=0 if use_grid else _BUTTON_CHARS,
                 anchor="w",
                 justify="left",
                 variable=var,
                 command=toggle,
-            ).pack(anchor="w", fill="x")
+            )
+            if use_grid:
+                cb.grid(
+                    row=index // 2,
+                    column=index % 2,
+                    sticky="w",
+                    padx=(0, 8),
+                    pady=0,
+                )
+            else:
+                cb.pack(anchor="w", fill="x")
 
     def refresh_mode_chrome(_event: object = None) -> None:
         """Windows RefreshOptionEnable: Mode click refreshes Note + option visibility."""
@@ -2280,11 +2527,27 @@ def pick_tool(
             scan = mode_var.get() != "apply"
         note_text = tool_note_for_mode(tool, scan=scan)
         fill_option_checks(tool, scan=scan)
+        try:
+            win.update_idletasks()
+        except tk.TclError:
+            pass
+        pane_w = max(
+            int(right.winfo_width()),
+            int(column.canvas.winfo_width()),
+            _RIGHT_COL_MIN,
+        )
         pack_scroll_chrome(
-            column, scan_label=scan_label, apply_label=apply_label, note_text=note_text
+            column,
+            scan_label=scan_label,
+            apply_label=apply_label,
+            note_text=note_text,
+            pane_width=pane_w,
         )
         sync_right_text_wrap(column)
         column.refresh_scroll()
+        autosize_launcher_window(
+            win, heading=heading, body=body, left=left, right=right, column=column
+        )
         apply_color_scheme(win, scheme)
 
     column.mode_scan.configure(command=refresh_mode_chrome)
@@ -2336,15 +2599,18 @@ def pick_tool(
             if docs:
                 column.docs_btn.config(text="Open launcher docs")
                 # Docs for Help sit under the intro text (outside the empty canvas).
-                column.docs_btn.pack(anchor="w", fill="x", pady=2)
+                column.docs_btn.pack(anchor="w", fill="x", pady=1)
             pack_action_buttons(show_copy=False)
-            column.status.pack(fill="x", pady=(4, 0))
+            column.status.pack(fill="x", pady=(2, 0))
             column.status.config(text=_STATUS_IDLE)
             sync_right_text_wrap(column)
+            autosize_launcher_window(
+                win, heading=heading, body=body, left=left, right=right, column=column
+            )
             apply_color_scheme(win, scheme)
             return
 
-        summary.pack(fill="x", pady=(2, 4))
+        summary.pack(fill="x", pady=(1, 2))
         column.about.config(text="About this tool")
         if tool is None:
             summary.config(text="Expand a category and select a tool.")
@@ -2373,13 +2639,13 @@ def pick_tool(
         show_affects = bool(tool and tool.affects.strip())
         if docs:
             column.docs_btn.config(text="Open docs in browser")
-            column.docs_btn.pack(anchor="w", fill="x", pady=2)
+            column.docs_btn.pack(anchor="w", fill="x", pady=1)
         if show_affects:
-            column.affects_btn.pack(anchor="w", fill="x", pady=2)
+            column.affects_btn.pack(anchor="w", fill="x", pady=1)
         column.host.pack(fill="both", expand=True)
 
         # Footer: paste format + short status (blue note scrolls with Mode/Options).
-        column.paste_frame.pack(anchor="w", fill="x", pady=(4, 0))
+        column.paste_frame.pack(anchor="w", fill="x", pady=(2, 0))
         if tool is not None and "BackstageOnly" in tool.flags:
             format_var.set("powershell")
             column.paste_label.config(text="Paste format (PowerShell only)")
@@ -2388,7 +2654,7 @@ def pick_tool(
                     "screenconnect",
                     "automate",
                 ):
-                    _pack_forget_safe(child)
+                    child.destroy()
         else:
             column.paste_label.config(text="Paste format")
             present = {
@@ -2406,10 +2672,17 @@ def pick_tool(
                     variable=format_var,
                     anchor="w",
                     command=sync_format_chrome,
-                ).pack(anchor="w")
-            for child in column.paste_frame.winfo_children():
-                if isinstance(child, tk.Radiobutton) and not child.winfo_ismapped():
-                    child.pack(anchor="w")
+                )
+        try:
+            win.update_idletasks()
+        except tk.TclError:
+            pass
+        pane_w = max(
+            int(right.winfo_width()),
+            int(column.canvas.winfo_width()),
+            _RIGHT_COL_MIN,
+        )
+        pack_paste_format_radios(column.paste_frame, column.paste_label, pane_width=pane_w)
 
         # Keep the long idle hint in the window title; packing it in the footer
         # starves Mode/Options on short Omarchy windows. Help still shows status.
@@ -2418,21 +2691,42 @@ def pick_tool(
 
         if tool is None:
             pack_action_buttons(show_copy=False)
-            column.status.pack(fill="x", pady=(4, 0))
-            pack_scroll_chrome(column, scan_label=None, apply_label=None, note_text="")
+            column.status.pack(fill="x", pady=(2, 0))
+            pack_scroll_chrome(
+                column, scan_label=None, apply_label=None, note_text="", pane_width=pane_w
+            )
             sync_right_text_wrap(column)
             column.refresh_scroll()
+            autosize_launcher_window(
+                win, heading=heading, body=body, left=left, right=right, column=column
+            )
             apply_color_scheme(win, scheme)
             return
 
         pack_action_buttons(show_copy=True)
-        _build_fields(tool, fields_box, field_vars, field_checks, field_texts, summary, win)
+        _build_fields(
+            tool,
+            fields_box,
+            field_vars,
+            field_checks,
+            field_texts,
+            summary,
+            win,
+            pane_width=pane_w,
+        )
         fill_option_checks(tool, scan=scan)
         pack_scroll_chrome(
-            column, scan_label=scan_label, apply_label=apply_label, note_text=note_text
+            column,
+            scan_label=scan_label,
+            apply_label=apply_label,
+            note_text=note_text,
+            pane_width=pane_w,
         )
         sync_right_text_wrap(column)
         column.refresh_scroll()
+        autosize_launcher_window(
+            win, heading=heading, body=body, left=left, right=right, column=column
+        )
         apply_color_scheme(win, scheme)
 
     def refill(*_args: object, paint: bool = True) -> None:
@@ -2492,32 +2786,13 @@ def pick_tool(
         return "break"
 
     def lock_right_column() -> None:
-        # Size to the tallest tool so options rarely need a scrollbar on open,
-        # while keeping action buttons pinned and the canvas as a shrink fallback.
+        # Windows AutoSize: size to the currently selected tool (grow/shrink later
+        # in show_selection). Cap at the usable screen; scrollbar remains last resort.
         right.pack_propagate(True)
-        tallest = 0
-        for tool in tools:
-            if "Help" in tool.flags:
-                continue
-            show_selection(tool=tool)
-            win.update_idletasks()
-            tallest = max(tallest, needed_right_column_height(column))
         show_selection()
         win.update_idletasks()
-        tallest = max(tallest, needed_right_column_height(column))
-        peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
-        overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
-        max_h = max(120, win.winfo_screenheight() - 80 - overhead)
-        win.update_idletasks()
-        body_w = max(int(body.winfo_reqwidth()), int(body.winfo_width()), 1)
-        left_w = max(int(left.winfo_reqwidth()), _LEFT_COL_MIN)
-        lock_right_column_size(
-            right,
-            column,
-            content_height=tallest,
-            peer_height=peer,
-            max_height=max_h,
-            max_width=max(body_w - left_w - 16, _RIGHT_COL_MIN),
+        autosize_launcher_window(
+            win, heading=heading, body=body, left=left, right=right, column=column
         )
 
     sync_tree_rows = bind_tree_row_sync(frame, tree)
@@ -2532,11 +2807,18 @@ def pick_tool(
             body_w = max(int(body.winfo_width()), 1)
             left_w = max(int(left.winfo_width()), 1)
             want_right_w = max(body_w - left_w - 4, 120)
-            fingerprint = (body_h, want_right_w)
+            # Prefer AutoSize content height when the window is taller than the tool;
+            # stretching to body_h opens a dead gap above the Paste footer.
+            sized = getattr(column, "sized_height", None)
+            if sized is not None and body_h > int(sized) + 8:
+                want_right_h = int(sized)
+            else:
+                want_right_h = body_h
+            fingerprint = (want_right_h, want_right_w)
             if body_h > 1 and fill_slot["last"] != fingerprint:
                 opts: dict[str, int] = {}
-                if int(right.winfo_height()) != body_h:
-                    opts["height"] = body_h
+                if int(right.winfo_height()) != want_right_h:
+                    opts["height"] = want_right_h
                 if int(right.winfo_width()) != want_right_w:
                     opts["width"] = want_right_w
                 if opts:
