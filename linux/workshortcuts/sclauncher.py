@@ -694,8 +694,9 @@ _MIN_OPTIONS_HOST_PX = 72
 # Window autosize (Windows AutoSize / ReflowGui): grow/shrink to the selected tool.
 _WIN_MIN_HEIGHT = 360
 _SCREEN_MARGIN_PX = 80
-# Two-column option layout when the right pane is at least this wide.
-_OPTIONS_TWO_COL_MIN_PX = 400
+# Two-column option layout only when each column stays usable (~label + entry).
+_OPTIONS_TWO_COL_MIN_PX = 560
+_OPTIONS_COL_MIN_PX = 240
 # Horizontal Mode / Paste / choice radios when the row estimate fits.
 _RADIO_ROW_CHAR_BUDGET = 64
 
@@ -826,12 +827,16 @@ def _build_fields(
 
     defaults = default_values(tool.flags, catalog_defaults_path(sc_tool_launcher_script("")))
     specs = input_specs(tool.flags, tool.product_list)
-    # Two-column short fields when the pane is wide and there are several entry/secret rows.
+    # Two-column short fields when the pane is wide enough for two usable columns.
     short_kinds = {"entry", "secret", "check"}
     short_count = sum(1 for spec in specs if spec.kind in short_kinds)
-    wide = (pane_width or 0) >= _OPTIONS_TWO_COL_MIN_PX and short_count >= 3
+    pane_w = max(int(pane_width or 0), 0)
+    wide = pane_w >= _OPTIONS_TWO_COL_MIN_PX and short_count >= 3
     short_host = tk.Frame(parent) if wide else None
     short_index = 0
+    if short_host is not None:
+        short_host.grid_columnconfigure(0, weight=1, minsize=_OPTIONS_COL_MIN_PX)
+        short_host.grid_columnconfigure(1, weight=1, minsize=_OPTIONS_COL_MIN_PX)
     if "AutomateGpo" in tool.flags:
         tk.Button(
             parent,
@@ -951,26 +956,27 @@ def _build_fields(
                 box.bind("<<ListboxSelect>>", sync)
                 box.pack(fill="x", pady=(0, 1))
             continue
-        # entry / secret: label + field on one row to cut vertical stack height.
+        # entry / secret: inline label+field in one column; stacked in two-column cells
+        # so long labels cannot squeeze the Entry to a sliver.
         host = short_host if short_host is not None else parent
         row = tk.Frame(host)
-        tk.Label(row, text=fit_button_label(spec.label), anchor="w", justify="left").pack(
-            side="left", padx=(0, 6)
-        )
-        tk.Entry(
+        label = tk.Label(row, text=fit_button_label(spec.label), anchor="w", justify="left")
+        entry = tk.Entry(
             row,
             textvariable=var,
-            width=18 if short_host is not None else _BUTTON_CHARS,
+            width=14 if short_host is not None else _BUTTON_CHARS,
             show="*" if spec.kind == "secret" else "",
-        ).pack(side="left", fill="x", expand=True)
+        )
         if short_host is not None:
+            label.pack(anchor="w")
+            entry.pack(fill="x", pady=(0, 1))
             if not short_host.winfo_ismapped():
                 short_host.pack(fill="x", anchor="nw", pady=(0, 1))
             row.grid(row=short_index // 2, column=short_index % 2, sticky="ew", padx=(0, 8), pady=0)
-            short_host.grid_columnconfigure(0, weight=1)
-            short_host.grid_columnconfigure(1, weight=1)
             short_index += 1
         else:
+            label.pack(side="left", padx=(0, 6))
+            entry.pack(side="left", fill="x", expand=True)
             row.pack(fill="x", pady=(0, 1))
 
 
@@ -1552,54 +1558,59 @@ def autosize_launcher_window(
     need_right = needed_right_column_height(column)
     # Size from the right pane only. The left tree stretches/scrolls with the body;
     # using left.winfo_height()/reqheight here would ratchet the window taller forever.
-    want_right = max(need_right, _MIN_OPTIONS_HOST_PX, 280)
-    heading_h = int(heading.winfo_reqheight()) + _pack_pady_total(heading) + 8
-    # Stable outer chrome (pad + decoration). Do not derive from locked column heights.
-    chrome = 56
-    max_h = usable_screen_height(win)
-    want_h = min(max(want_right + heading_h + chrome, int(min_height)), max_h)
+    want_right = max(need_right, _MIN_OPTIONS_HOST_PX)
     want_w = max(
         int(win.winfo_width()),
         int(win.winfo_reqwidth()),
         _LEFT_COL_MIN + _RIGHT_COL_MIN + 48,
     )
+    max_h = usable_screen_height(win)
     try:
         # Unlock so a previously tall right column cannot keep the window from shrinking.
         right.pack_propagate(True)
         right.grid_propagate(True)
     except tk.TclError:
         pass
+    # Keep current x/y when possible so AutoSize does not jump the window.
+    pos = ""
     try:
-        # Keep current x/y when possible so AutoSize does not jump the window.
         geo = win.geometry()
         parts = geo.split("+", 1)
         pos = f"+{parts[1]}" if len(parts) == 2 and parts[1] else ""
         if not pos and "+" in geo:
-            # geometry may be WxH+X+Y
             chunks = geo.split("+")
             if len(chunks) >= 3:
                 pos = f"+{chunks[1]}+{chunks[2]}"
-        win.geometry(f"{want_w}x{want_h}{pos}")
     except tk.TclError:
-        pass
+        pos = ""
     try:
-        win.update_idletasks()
-        # Drive the right pane from content need; then match the realized body height.
+        # Lock the right pane to content height first, then measure real window chrome.
         right.configure(
             height=want_right,
             width=max(int(right.winfo_width()), int(right.winfo_reqwidth()), _RIGHT_COL_MIN),
         )
         right.pack_propagate(False)
         right.grid_propagate(False)
+        heading_h = int(heading.winfo_reqheight()) + _pack_pady_total(heading)
+        trial_h = min(max(want_right + heading_h + 48, int(min_height)), max_h)
+        win.geometry(f"{want_w}x{trial_h}{pos}")
         win.update_idletasks()
-        body_h = max(int(body.winfo_height()), 1)
-        # Prefer the post-geometry body height, but never re-inflate past want_right
-        # by more than a few px of pack slack when shrinking.
-        right.configure(height=max(min(body_h, want_h), want_right))
+        chrome = max(
+            int(win.winfo_height()) - int(heading.winfo_height()) - int(body.winfo_height()),
+            24,
+        )
+        want_h = min(max(want_right + int(heading.winfo_height()) + chrome, int(min_height)), max_h)
+        win.geometry(f"{want_w}x{want_h}{pos}")
+        win.update_idletasks()
+        # Keep right at content height — do not re-inflate to body_h (that opens a
+        # dead gap between the blue note and the pinned Paste format footer).
+        right.configure(height=want_right)
+        # Remember content lock so sync_column_fill does not stretch the pane again.
+        column.sized_height = want_right  # type: ignore[attr-defined]
         sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
         column.refresh_scroll()
     except tk.TclError:
-        pass
+        want_h = max(int(win.winfo_height()), 1)
     return want_w, want_h
 
 
@@ -2796,11 +2807,18 @@ def pick_tool(
             body_w = max(int(body.winfo_width()), 1)
             left_w = max(int(left.winfo_width()), 1)
             want_right_w = max(body_w - left_w - 4, 120)
-            fingerprint = (body_h, want_right_w)
+            # Prefer AutoSize content height when the window is taller than the tool;
+            # stretching to body_h opens a dead gap above the Paste footer.
+            sized = getattr(column, "sized_height", None)
+            if sized is not None and body_h > int(sized) + 8:
+                want_right_h = int(sized)
+            else:
+                want_right_h = body_h
+            fingerprint = (want_right_h, want_right_w)
             if body_h > 1 and fill_slot["last"] != fingerprint:
                 opts: dict[str, int] = {}
-                if int(right.winfo_height()) != body_h:
-                    opts["height"] = body_h
+                if int(right.winfo_height()) != want_right_h:
+                    opts["height"] = want_right_h
                 if int(right.winfo_width()) != want_right_w:
                     opts["width"] = want_right_w
                 if opts:
