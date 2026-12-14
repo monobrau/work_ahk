@@ -11,15 +11,17 @@
 # Pin to a commit SHA: replace /main/ in the URL with /<commit-sha>/.
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'NemesIIS-Repair'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Check-NemesIIS.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/main/NemesIIS/Check-NemesIIS.ps1',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -Exit
 
-# NemesIIS repair v1.3.10: installs the CVE-2026-105519 out-of-band Windows update and the
+# NemesIIS repair v1.3.11: installs the CVE-2026-105519 out-of-band Windows update and the
 # CVE-2026-142748 .NET Framework update on any Windows PC or server. Verifies System.Web.dll
 # file versions; auto-preserves evidence on strong IOCs and prints ISOLATE AND REBUILD (skips
 # auto-reboot/key rotation). Ends with a RESULT: line for RMM.
+# Never installs Windows feature updates / OS version upgrades from Windows Update.
 # -Reboot restarts only public-facing IIS machines.
 # ASP.NET keys: -AuditAspKeys / -RotateAspKeys / -AspKeysOnly / -AuditAspKeysOnly /
 # -RotateAspKeysOnly. Never prints raw key material. Rotation is skipped on
 # Exchange/SharePoint/RDS/Cluster unless -IgnoreExchange / -IgnoreSharePoint / -IgnoreRds /
 # -IgnoreCluster (role-specific next steps are printed instead of a silent skip).
+# On non-IIS machines, -InterimMitigate and ASP.NET key steps are skipped (n/a).
 # Opt-in: -InterimMitigate (disable HTTP/2+3 for iis2bleed CVE-2026-145705 until patch/reboot);
 # -ConvertExplicitKeysToAutoGen (single-server only; converts explicit machineKey to AutoGen).
 # Add -SaveEvidence for a full snapshot to %ProgramData%\NemesIIS-Repair before changes.

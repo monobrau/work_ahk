@@ -76,8 +76,9 @@
 
 .PARAMETER InterimMitigate
     Opt-in interim mitigation for CVE-2026-145705 (iis2bleed): sets EnableHttp2Tls,
-    EnableHttp2Cleartext, and EnableHttp3 to 0 under HTTP\Parameters. Machine-wide; breaks
-    gRPC; requires reboot or http.sys restart. Verify with curl --http2 negotiating HTTP/1.1.
+    EnableHttp2Cleartext, and EnableHttp3 to 0 under HTTP\Parameters. Skipped when IIS
+    (W3SVC) is not installed. Machine-wide; breaks gRPC; requires reboot or http.sys
+    restart. Verify with curl --http2 negotiating HTTP/1.1.
 
 .PARAMETER ConvertExplicitKeysToAutoGen
     Opt-in (single-server IIS only): convert explicit web.config machineKey entries to
@@ -142,7 +143,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.10'
+$ScriptVersion = '1.3.11'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -1047,6 +1048,60 @@ function Find-NrPublicClient {
     [pscustomobject]@{ Result = 'Internal'; Detail = "$lines requests in the last $PublicLogDays days, all from $($seen.Count) private address(es)." }
 }
 
+function Test-NrWuOfferIsFeatureOrUpgrade {
+    # True for OS feature updates / version upgrades / enablement packages (never install via WU path).
+    param(
+        [string]$Title,
+        [string[]]$CategoryNames = @()
+    )
+    foreach ($c in @($CategoryNames)) {
+        if ([string]$c -match '(?i)^(Upgrades|Feature Packs)$') { return $true }
+    }
+    if ($Title -match '(?i)feature update') { return $true }
+    if ($Title -match '(?i)^(Windows 1[01]|Feature update to Windows).*version \d{2}H\d') { return $true }
+    if ($Title -match '(?i)enablement package') { return $true }
+    return $false
+}
+
+function Test-NrWuOfferLooksLikeCumulativeOrKb {
+    # Accept only titles that look like a cumulative/security update or name the target KB.
+    param(
+        [string]$Title,
+        [string[]]$Kbs = @()
+    )
+    if ($Title -match '(?i)cumulative update') { return $true }
+    if ($Title -match '(?i)security update') { return $true }
+    foreach ($kb in @($Kbs)) {
+        if (-not $kb) { continue }
+        if ($Title -match ("(?i)\bKB{0}\b" -f [regex]::Escape([string]$kb))) { return $true }
+    }
+    return $false
+}
+
+function Test-NrWuOobOfferAcceptable {
+    # Whether a WU Software update is an acceptable OOB/later-CU candidate (not a feature upgrade).
+    param(
+        [string]$Title,
+        [string[]]$CategoryNames = @(),
+        [string[]]$KbArticleIds = @(),
+        [string[]]$TargetKbs,
+        [string]$FixMonth
+    )
+    $ids = @($KbArticleIds | ForEach-Object { [string]$_ })
+    $isFix = @($ids | Where-Object { $TargetKbs -contains $_ }).Count -gt 0
+    $isLaterCu = ($Title -match '^(\d{4}-\d{2}) Cumulative Update for ') -and ($Matches[1] -gt $FixMonth) -and ($Title -notmatch '\.NET|(?i)\bPreview\b')
+    if (-not ($isFix -or $isLaterCu)) {
+        return [pscustomobject]@{ Accept = $false; SkipLog = $null }
+    }
+    if (Test-NrWuOfferIsFeatureOrUpgrade -Title $Title -CategoryNames $CategoryNames) {
+        return [pscustomobject]@{ Accept = $false; SkipLog = ("Skipping feature update offered by Windows Update: {0}" -f $Title) }
+    }
+    if (-not (Test-NrWuOfferLooksLikeCumulativeOrKb -Title $Title -Kbs $TargetKbs)) {
+        return [pscustomobject]@{ Accept = $false; SkipLog = ("Skipping feature update offered by Windows Update: {0}" -f $Title) }
+    }
+    return [pscustomobject]@{ Accept = $true; SkipLog = $null }
+}
+
 function Find-NrOobWuUpdates {
     param([string[]]$Kbs)
     $disableAccess = $null
@@ -1065,9 +1120,11 @@ function Find-NrOobWuUpdates {
             $u = $result.Updates.Item($i)
             $title = [string]$u.Title
             $ids = @($u.KBArticleIDs | ForEach-Object { [string]$_ })
-            $isFix = @($ids | Where-Object { $Kbs -contains $_ }).Count -gt 0
-            $isLaterCu = ($title -match '^(\d{4}-\d{2}) Cumulative Update for ') -and ($Matches[1] -gt $OobFixMonth) -and ($title -notmatch '\.NET|(?i)\bPreview\b')
-            if ($isFix -or $isLaterCu) { $picked.Add($u) | Out-Null }
+            $catNames = @()
+            try { $catNames = @($u.Categories | ForEach-Object { [string]$_.Name }) } catch { }
+            $decision = Test-NrWuOobOfferAcceptable -Title $title -CategoryNames $catNames -KbArticleIds $ids -TargetKbs $Kbs -FixMonth $OobFixMonth
+            if ($decision.SkipLog) { Write-NrLog $decision.SkipLog 'WARN' }
+            if ($decision.Accept) { $picked.Add($u) | Out-Null }
         }
         return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
     }
@@ -3466,8 +3523,14 @@ $diskSkip = $false
 if ($InterimMitigate) {
     Write-Host ''
     Write-NrLog 'Interim mitigate (CVE-2026-145705 / iis2bleed)'
-    $im = Invoke-NrInterimMitigate
-    $interimSummary = $im.Summary
+    if (-not $iis.Installed) {
+        Write-NrLog 'InterimMitigate skipped: IIS not present'
+        $interimSummary = 'skipped (IIS not present)'
+    }
+    else {
+        $im = Invoke-NrInterimMitigate
+        $interimSummary = $im.Summary
+    }
 }
 
 # ---- Keys-only mode: skip WU / .NET patching and reboot scheduling ----
@@ -3491,45 +3554,51 @@ if ($AspKeysOnly) {
         $keysPatch.OobStatus, $keysPatch.DotnetCode, $keysPatch.RebootPending, $keysPatch.SystemWebSummary)
     $iis2bleedSummary = Get-NrIis2BleedSummary -Os $os -OobStatus $keysPatch.OobStatus
 
-    if ($AuditAspKeys) {
-        Write-Host ''
-        Write-NrLog 'ASP.NET keys: read-only audit'
-        $audit = Invoke-NrAspKeyAudit
-        $aspKeysSummary = $audit.Summary
-    }
-
     $rotationRefused = $false
     $keysOnlyExitHint = 0
     $keysRestartToken = if ($keysPatch.RebootPending -or $keysPatch.OobStatus -eq 'PendingRestart' -or $keysPatch.DotnetCode -eq 3) { 'NEEDED' } else { 'NO' }
-    if ($RotateAspKeys) {
-        Write-Host ''
-        Write-NrLog 'ASP.NET keys: rotation'
-        $gate = Resolve-NrAspKeysOnlyRotationGate `
-            -OobStatus $keysPatch.OobStatus `
-            -DotnetCode $keysPatch.DotnetCode `
-            -RebootPending ([bool]$keysPatch.RebootPending) `
-            -CompromiseSummary $script:NrCompromiseSummary
-        $keysRestartToken = $gate.RestartToken
-        if (-not $gate.Ready) {
-            Write-NrLog ("ASP.NET key rotation deferred: {0}" -f $gate.Reason) 'WARN'
-            $aspKeysSummary = $gate.KeysSummary
-            $rotationRefused = $true
-            $keysOnlyExitHint = [int]$gate.ExitCode
+    if (($AuditAspKeys -or $RotateAspKeys) -and -not $iis.Installed) {
+        Write-NrLog 'ASP.NET keys: not applicable (IIS not present)'
+        $aspKeysSummary = 'not applicable (IIS not present)'
+    }
+    elseif ($AuditAspKeys -or $RotateAspKeys) {
+        if ($AuditAspKeys) {
+            Write-Host ''
+            Write-NrLog 'ASP.NET keys: read-only audit'
+            $audit = Invoke-NrAspKeyAudit
+            $aspKeysSummary = $audit.Summary
         }
-        else {
-            Write-NrLog ("ASP.NET key rotation: {0}" -f $gate.Reason)
-            $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
-                -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools `
-                -ConvertToAutoGen:$ConvertExplicitKeysToAutoGen
-            if ($rot.Skipped) {
-                $aspKeysSummary = $rot.Summary
+
+        if ($RotateAspKeys) {
+            Write-Host ''
+            Write-NrLog 'ASP.NET keys: rotation'
+            $gate = Resolve-NrAspKeysOnlyRotationGate `
+                -OobStatus $keysPatch.OobStatus `
+                -DotnetCode $keysPatch.DotnetCode `
+                -RebootPending ([bool]$keysPatch.RebootPending) `
+                -CompromiseSummary $script:NrCompromiseSummary
+            $keysRestartToken = $gate.RestartToken
+            if (-not $gate.Ready) {
+                Write-NrLog ("ASP.NET key rotation deferred: {0}" -f $gate.Reason) 'WARN'
+                $aspKeysSummary = $gate.KeysSummary
+                $rotationRefused = $true
+                $keysOnlyExitHint = [int]$gate.ExitCode
             }
             else {
-                $aspKeysSummary = $rot.Summary
-                if ($rot.RecycledPools -gt 0) {
-                    $aspKeysSummary = "{0}; recycled {1} app pool(s)" -f $aspKeysSummary, $rot.RecycledPools
+                Write-NrLog ("ASP.NET key rotation: {0}" -f $gate.Reason)
+                $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
+                    -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools `
+                    -ConvertToAutoGen:$ConvertExplicitKeysToAutoGen
+                if ($rot.Skipped) {
+                    $aspKeysSummary = $rot.Summary
                 }
-                if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
+                else {
+                    $aspKeysSummary = $rot.Summary
+                    if ($rot.RecycledPools -gt 0) {
+                        $aspKeysSummary = "{0}; recycled {1} app pool(s)" -f $aspKeysSummary, $rot.RecycledPools
+                    }
+                    if (@($rot.Results | Where-Object { $_.Action -match 'error' }).Count -gt 0) { $aspKeysFailed = $true }
+                }
             }
         }
     }
@@ -3559,8 +3628,9 @@ if ($AspKeysOnly) {
     Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
     Write-Host ("InterimMitigate: {0}" -f $interimSummary)
     Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
+    $keysResultToken = if ($aspKeysSummary -eq 'not applicable (IIS not present)') { 'n/a' } else { $aspKeysSummary }
     $resultLine = ("RESULT: AspKeysOnly exit={0} oob={1} dotnet={2} restart={3} keys={4} compromise={5}" -f `
-        $finalCode, $keysPatch.OobStatus, $keysPatch.DotnetCode, $keysRestartToken, $aspKeysSummary, $script:NrCompromiseSummary)
+        $finalCode, $keysPatch.OobStatus, $keysPatch.DotnetCode, $keysRestartToken, $keysResultToken, $script:NrCompromiseSummary)
     Write-Host '================================================================================'
     Write-NrAutomateFooter -ResultLine $resultLine -LogPath $logPath -Summary ([ordered]@{
             Timestamp    = (Get-Date).ToString('o')
@@ -3868,7 +3938,11 @@ $dotnetText = switch ($dotnetCode) {
 }
 
 # ---- ASP.NET keys (audit always with CheckOnly+IIS; rotation only after patches confirmed) ----
-if ($AuditAspKeys -or $RotateAspKeys) {
+if (($AuditAspKeys -or $RotateAspKeys) -and -not $iis.Installed) {
+    Write-NrLog 'ASP.NET keys: not applicable (IIS not present)'
+    $aspKeysSummary = 'not applicable (IIS not present)'
+}
+elseif ($AuditAspKeys -or $RotateAspKeys) {
     Write-Host ''
     Write-Host '================================================================================'
     Write-NrLog 'ASP.NET machineKey / AutoGenKeys'
@@ -4093,9 +4167,10 @@ $resultDotnetToken = if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } else { [string]$
 $resultSystemWebToken = if ($dotnetNeedsReview) { 'NEEDS_REVIEW' } elseif ($systemWebResultToken -eq 'PendingRestart') { 'PendingRestart' } else { 'OK' }
 $restartToken = if ($doReboot) { 'SCHEDULED' } elseif ($restartNeeded) { 'NEEDED' } else { 'NO' }
 $iis2Token = if ($iis2bleedSummary -match 'not affected|covered|PendingRestart|staged') { 'OK' } else { 'CHECK' }
+$keysResultToken = if ($aspKeysSummary -eq 'not applicable (IIS not present)') { 'n/a' } else { $aspKeysSummary }
 $resultLine = ('RESULT: exit={0} oob={1} dotnet={2} systemweb={3} restart={4} keys={5} compromise={6} iis2bleed={7}' -f `
     $finalCode, $oobStatus, $resultDotnetToken, $resultSystemWebToken, `
-    $restartToken, $aspKeysSummary, $script:NrCompromiseSummary, $iis2Token)
+    $restartToken, $keysResultToken, $script:NrCompromiseSummary, $iis2Token)
 Write-Host '================================================================================'
 Write-NrAutomateFooter -ResultLine $resultLine -LogPath $logPath -Summary ([ordered]@{
         Timestamp    = (Get-Date).ToString('o')
