@@ -311,7 +311,7 @@ def help_intro_text(*, hotkey: str = "Ctrl+Alt+Shift+S") -> str:
         "Tips\n"
         "- The Find box filters by name, client, folder, or category. Ctrl+F jumps there. Escape clears it.\n"
         "- Untested means the tool has not been validated yet.\n"
-        "- To update the launcher and catalog, use Keeper Fill tray > Check for updates now.\n"
+        "- To update the launcher and catalog, use Keeper Fill tray > Check for updates now, then Update now when offered.\n"
         "- After you edit ScToolLauncher.ahk, use Reload.\n"
         "- Tokens and keys are only in the snippet you copy — they are not saved here."
     )
@@ -1729,8 +1729,8 @@ def vuln_catalog_updated_reminder(
         return ""
     return (
         f"Catalog last updated: {date}. Patching a specific vuln? "
-        f"Update through Keeper Fill first (Keeper Fill tray > {tray_label}) "
-        f"so you have the latest fixes."
+        f"Update through Keeper Fill first (Keeper Fill tray > {tray_label}, "
+        f"then Update now when offered) so you have the latest fixes."
     )
 
 

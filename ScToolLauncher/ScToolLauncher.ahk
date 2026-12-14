@@ -126,7 +126,7 @@ How to use
 Tips
 - The Find box filters by name, client, folder, or category. Ctrl+F jumps there. Escape clears it.
 - Untested means the tool has not been validated yet.
-- To update the launcher and catalog, use Keeper Fill tray > Check for updates now. Git checkouts can also use tray Update launcher to pull and restart.
+- To update the launcher and catalog, use Keeper Fill tray > Check for updates now, then Update now when offered. Git checkouts can also use tray Update launcher to pull and restart.
 - After you edit this script, use Reload. {1} does not reload the catalog.
 - Tokens and keys are only in the snippet you copy — they are not saved here.
 )", HotkeyLabel)
@@ -1432,7 +1432,7 @@ VulnCatalogUpdatedReminder(trayLabel := "Check for updates now") {
     date := ReadVulnCatalogUpdated()
     if (date = "")
         return ""
-    return "Catalog last updated: " date ". Patching a specific vuln? Update through Keeper Fill first (Keeper Fill tray > " trayLabel ") so you have the latest fixes."
+    return "Catalog last updated: " date ". Patching a specific vuln? Update through Keeper Fill first (Keeper Fill tray > " trayLabel ", then Update now when offered) so you have the latest fixes."
 }
 
 GitRun(repo, gitArgs, timeoutSec := 25) {
@@ -1488,7 +1488,7 @@ CheckLauncherUpdate(interactive := false) {
         repo := LauncherRepoRoot()
         if (repo = "") {
             if interactive
-                MsgBox("This launcher is not a git checkout. Installed copies update through Keeper Fill (tray > Check for updates now).", AppName, "Iconi")
+                MsgBox("This launcher is not a git checkout. Installed copies update through Keeper Fill (tray > Check for updates now, then Update now when offered).", AppName, "Iconi")
             return
         }
         branch := GitText(repo, "rev-parse --abbrev-ref HEAD")

@@ -59,7 +59,7 @@ def test_read_vuln_catalog_updated_from_installed_script():
     reminder = vuln_catalog_updated_reminder(script_path=script)
     assert reminder.startswith("Catalog last updated: 2026-12-14.")
     assert "Update through Keeper Fill first" in reminder
-    assert "(Keeper Fill tray > Check for updates now)" in reminder
+    assert "(Keeper Fill tray > Check for updates now, then Update now when offered)" in reminder
     assert "Patching a specific vuln?" in reminder
     assert "Update launcher" not in reminder
     assert "(tray > Check for updates)" not in reminder
