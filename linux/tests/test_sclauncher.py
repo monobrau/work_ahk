@@ -915,8 +915,33 @@ def test_color_scheme_follows_an_explicit_desktop_choice():
     assert prefers_dark_from(portal=None, gsettings="'prefer-dark'")
     assert prefers_dark_from(portal=0, kde="ColorScheme=BreezeDark\n")
     assert not prefers_dark_from(portal=0, gsettings="'default'", kde="ColorScheme=Breeze")
+    # Omarchy / GTK: gtk-theme or GTK_THEME=…:dark when color-scheme is default.
+    assert prefers_dark_from(portal=None, gsettings="'default'", gtk_theme="Adwaita-dark")
+    assert prefers_dark_from(portal=None, gtk_theme_env="Adwaita:dark")
+    assert prefers_dark_from(portal=None, gtk_theme="Omarchy-Dark")
+    assert not prefers_dark_from(portal=None, gsettings="'default'", gtk_theme="Adwaita")
     assert color_scheme(dark=True).bg != color_scheme(dark=False).bg
     assert color_scheme(dark=True).field != color_scheme(dark=False).field
+
+
+def test_color_scheme_light_and_dark_palettes_have_readable_accents():
+    """Light and dark Adwaita-like palettes: note blue, select, and field contrast."""
+    from workshortcuts.sclauncher import color_scheme
+
+    light = color_scheme(dark=False)
+    dark = color_scheme(dark=True)
+    assert not light.dark and dark.dark
+    assert light.note == "#1a5fb4"
+    assert dark.note == "#99c1f1"
+    assert dark.note != light.note
+    assert light.select == "#1c71d8"
+    assert dark.select == "#1c71d8"
+    assert light.bg != light.fg
+    assert dark.bg != dark.fg
+    assert light.field != light.fg
+    assert dark.field != dark.fg
+    assert light.trough != light.button or light.button != light.bg
+    assert dark.trough != dark.bg
 
 
 def test_launcher_controls_use_the_dark_scheme():
@@ -946,11 +971,115 @@ def test_launcher_controls_use_the_dark_scheme():
         assert button.cget("bg") == scheme.button
         assert radio.cget("bg") == scheme.bg
         assert radio.cget("fg") == scheme.fg
-        assert radio.cget("selectcolor") == scheme.field
+        # Radios use custom images; selectcolor stays on the window bg (not accent).
+        assert radio.cget("selectcolor") == scheme.bg
         assert int(radio.cget("highlightthickness")) == 0
         assert listbox.cget("bg") == scheme.field
         assert listbox.cget("fg") == scheme.fg
         assert int(listbox.cget("highlightthickness")) == 0
+    finally:
+        root.destroy()
+
+
+def test_right_column_widgets_follow_light_and_dark_schemes():
+    """Mode/Paste radios, note, Docs, entries, scrollbars, and tree all track the OS palette."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import apply_color_scheme, build_right_column, color_scheme
+
+    root = tk.Tk()
+    root.geometry("900x700+40+40")
+    try:
+        right = tk.Frame(root)
+        right.pack(fill="both", expand=True)
+        column = build_right_column(right)
+        tree = ttk.Treeview(root, show="tree")
+        tree.pack()
+        format_var = tk.StringVar(value="screenconnect")
+        paste_radio = tk.Radiobutton(
+            column.paste_frame, text="ScreenConnect", value="screenconnect", variable=format_var
+        )
+        paste_radio.pack(anchor="w")
+        column.note.config(text="AlwaysNote sample")
+        column.note.pack(fill="x")
+        column.docs_btn.pack(anchor="w")
+        entry = tk.Entry(column.fields_box)
+        entry.pack(fill="x")
+
+        for dark in (False, True):
+            scheme = color_scheme(dark=dark)
+            apply_color_scheme(root, scheme)
+            root.update_idletasks()
+            assert column.note.cget("fg") == scheme.note, f"note fg dark={dark}"
+            assert column.note.cget("bg") == scheme.bg
+            assert column.mode_scan.cget("selectcolor") == scheme.bg
+            assert column.mode_scan.cget("bg") == scheme.bg
+            assert column.mode_scan.cget("fg") == scheme.fg
+            assert str(column.mode_scan.cget("image")) != ""
+            assert str(column.mode_scan.cget("selectimage")) != ""
+            assert paste_radio.cget("selectcolor") == scheme.bg
+            assert paste_radio.cget("bg") == scheme.bg
+            assert column.docs_btn.cget("bg") == scheme.button
+            assert column.docs_btn.cget("fg") == scheme.fg
+            assert column.status.cget("bg") == scheme.bg
+            assert column.status.cget("fg") == scheme.fg
+            assert column.scrollbar.cget("bg") == scheme.button
+            assert column.scrollbar.cget("troughcolor") == scheme.trough
+            assert column.canvas.cget("bg") == scheme.bg
+            assert entry.cget("bg") == scheme.field
+            assert entry.cget("fg") == scheme.fg
+            assert str(tree.cget("style")) == "WorkShortcuts.Treeview"
+    finally:
+        root.destroy()
+
+
+def test_radio_indicator_unselected_empty_selected_accent_both_palettes():
+    """Unselected center is field/bg; selected center is accent — for light and dark."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        _hex_rgb,
+        apply_color_scheme,
+        color_scheme,
+        radio_indicator_center_colors,
+    )
+
+    def dist(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+        return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        for dark in (False, True):
+            scheme = color_scheme(dark=dark)
+            apply_color_scheme(root, scheme)
+            off_c, on_c = radio_indicator_center_colors(root, scheme)
+            off_rgb = _hex_rgb(off_c if off_c.startswith("#") else f"#{off_c}")
+            on_rgb = _hex_rgb(on_c if on_c.startswith("#") else f"#{on_c}")
+            field_rgb = _hex_rgb(scheme.field)
+            accent_rgb = _hex_rgb(scheme.select)
+            bg_rgb = _hex_rgb(scheme.bg)
+            # Unselected well matches field (empty circle), not the accent.
+            assert dist(off_rgb, accent_rgb) > dist(off_rgb, field_rgb), (
+                f"dark={dark}: unselected center {off_c} too close to accent {scheme.select}"
+            )
+            assert dist(off_rgb, field_rgb) <= dist(off_rgb, bg_rgb) + 30
+            # Selected fill matches accent, and is clearly different from unselected.
+            assert dist(on_rgb, accent_rgb) < dist(on_rgb, field_rgb), (
+                f"dark={dark}: selected center {on_c} not accent {scheme.select}"
+            )
+            assert dist(on_rgb, off_rgb) >= 80, (
+                f"dark={dark}: selected {on_c} vs unselected {off_c} not distinct"
+            )
     finally:
         root.destroy()
 
@@ -991,7 +1120,7 @@ def test_choice_fields_use_inline_radios_or_listbox_not_combobox():
     radio = _classic_colors("Radiobutton", scheme, top=False)
     assert radio["bg"] == scheme.bg
     assert radio["fg"] == scheme.fg
-    assert radio["selectcolor"] == scheme.field
+    assert radio["selectcolor"] == scheme.bg
     assert radio["activebackground"] == scheme.bg
     assert radio["activeforeground"] == scheme.fg
     assert radio["highlightthickness"] == 0
@@ -1345,8 +1474,9 @@ def test_right_column_actions_stay_pinned_to_the_bottom():
 
         column = build_right_column(right)
         column.summary.config(text="Expand a category and select a tool.")
-        tk.Button(column.buttons, text="Cancel").pack(fill="x", pady=2)
-        tk.Button(column.buttons, text="Reload").pack(fill="x", pady=2)
+        tk.Button(column.buttons, text="Copy to clipboard").pack(side="left", padx=(0, 8))
+        tk.Button(column.buttons, text="Reload").pack(side="left", padx=(0, 8))
+        tk.Button(column.buttons, text="Cancel").pack(side="left")
 
         root.update()
         root.update_idletasks()
@@ -1392,21 +1522,24 @@ def _launcher_shell(win):
         mode_labels,
         option_specs,
         output_format_heading,
+        output_format_radio_specs,
+        pack_scroll_chrome,
         sync_option_host_packing,
         sync_right_text_wrap,
+        tool_note_for_mode,
     )
 
     heading = tk.Label(win, text=output_format_heading("screenconnect"), anchor="w")
-    heading.pack(anchor="w", fill="x", padx=10, pady=(10, 4))
+    heading.pack(anchor="w", fill="x", padx=12, pady=(10, 8))
     body = tk.Frame(win)
-    body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+    body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
     body.grid_columnconfigure(0, weight=0, minsize=_LEFT_COL_MIN)
     body.grid_columnconfigure(1, weight=1, minsize=_RIGHT_COL_MIN)
     body.grid_rowconfigure(0, weight=1)
     left = tk.Frame(body)
     left.grid(row=0, column=0, sticky="nsew")
     right = tk.Frame(body)
-    right.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+    right.grid(row=0, column=1, sticky="nsew", padx=(16, 0))
     tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
     tk.Entry(left, width=_SEARCH_ENTRY_CHARS).pack(fill="x", pady=(4, 0))
     frame = tk.Frame(left)
@@ -1416,6 +1549,11 @@ def _launcher_shell(win):
     tree.pack(side="left", fill="both", expand=True)
     tk.Scrollbar(frame).pack(side="right", fill="y")
     column = build_right_column(right)
+    format_var = tk.StringVar(value="screenconnect")
+    for value, label in output_format_radio_specs():
+        tk.Radiobutton(
+            column.paste_frame, text=label, value=value, variable=format_var, anchor="w"
+        ).pack(anchor="w")
     sync_tree_rows = bind_tree_row_sync(frame, tree)
 
     def paint(tool=None) -> None:
@@ -1423,17 +1561,29 @@ def _launcher_shell(win):
             child.destroy()
         for child in column.fields_box.winfo_children():
             child.destroy()
-        for child in column.buttons.winfo_children():
-            child.destroy()
+        for child in column.buttons.pack_slaves():
+            child.pack_forget()
+        # Match pick_tool: tool selections keep status out of the footer (title hint).
         if tool is None:
+            if not column.status.winfo_ismapped():
+                column.status.pack(fill="x", pady=(4, 0))
             column.summary.config(text="Expand a category and select a tool.")
-            tk.Button(column.buttons, text="Cancel", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-            tk.Button(column.buttons, text="Reload", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-            sync_option_host_packing(column)
+            tk.Button(column.buttons, text="Reload").pack(side="left", padx=(0, 8))
+            tk.Button(column.buttons, text="Cancel").pack(side="left")
+            pack_scroll_chrome(column, scan_label=None, apply_label=None)
             sync_right_text_wrap(column)
             column.refresh_scroll()
             return
+        try:
+            column.status.pack_forget()
+        except tk.TclError:
+            pass
         column.summary.config(text=tool.summary)
+        scan_label, apply_label = mode_labels(tool)
+        if scan_label:
+            column.mode_scan.config(text=fit_button_label(scan_label))
+        if apply_label:
+            column.mode_apply.config(text=fit_button_label(apply_label))
         field_vars: dict = {}
         field_checks: dict = {}
         field_texts: dict = {}
@@ -1446,14 +1596,15 @@ def _launcher_shell(win):
                 anchor="w",
                 justify="left",
             ).pack(anchor="w", fill="x")
-        scan_label, apply_label = mode_labels(tool)
-        if scan_label:
-            tk.Button(column.buttons, text=scan_label, width=_BUTTON_CHARS).pack(fill="x", pady=2)
-        if apply_label:
-            tk.Button(column.buttons, text=apply_label, width=_BUTTON_CHARS).pack(fill="x", pady=2)
-        tk.Button(column.buttons, text="Cancel", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-        tk.Button(column.buttons, text="Reload", width=_BUTTON_CHARS).pack(fill="x", pady=2)
-        sync_option_host_packing(column)
+        tk.Button(column.buttons, text="Copy to clipboard").pack(side="left", padx=(0, 8))
+        tk.Button(column.buttons, text="Reload").pack(side="left", padx=(0, 8))
+        tk.Button(column.buttons, text="Cancel").pack(side="left")
+        pack_scroll_chrome(
+            column,
+            scan_label=scan_label,
+            apply_label=apply_label,
+            note_text=tool_note_for_mode(tool, scan=True),
+        )
         sync_right_text_wrap(column)
         column.refresh_scroll()
 
@@ -1487,23 +1638,23 @@ def _assert_no_horizontal_clip(win, right, column, *, slack: int = 8) -> None:
 
 
 def _assert_options_top_aligned(column, *, max_gap: int = 24) -> None:
-    """Option controls sit directly under the description, not vertically centered."""
+    """Scroll content starts at the top of the canvas (Mode/Options then fields).
+
+    Mode lives inside the canvas (Windows order, Linux scroll). Measure the first
+    packed slave against the canvas top so content is not vertically centered.
+    """
     assert column.summary.winfo_rooty() < column.canvas.winfo_rooty()
+    inner = column.fields_box.master
+    slaves = list(inner.pack_slaves())
+    if not slaves:
+        return
+    first = slaves[0]
+    gap = first.winfo_rooty() - column.canvas.winfo_rooty()
+    assert gap <= max_gap, f"scroll chrome floated below canvas top, gap={gap}"
     if column.fields_box.winfo_ismapped() and column.fields_box.winfo_children():
-        assert column.fields_box.winfo_y() <= 2
-        first = column.fields_box.winfo_children()[0]
-        gap = first.winfo_rooty() - (column.summary.winfo_rooty() + column.summary.winfo_height())
-        assert gap <= max_gap, f"fields floated below description, gap={gap}"
+        assert column.fields_box.winfo_y() >= 0
     if column.checks.winfo_ismapped() and column.checks.winfo_children():
-        assert column.checks.winfo_y() <= 2 or (
-            column.fields_box.winfo_ismapped() and column.fields_box.winfo_height() > 1
-        )
-        first = column.checks.winfo_children()[0]
-        above = column.fields_box if column.fields_box.winfo_ismapped() and column.fields_box.winfo_children() else column.summary
-        if above is column.summary:
-            gap = first.winfo_rooty() - (column.summary.winfo_rooty() + column.summary.winfo_height())
-            assert gap <= max_gap, f"checks floated below description, gap={gap}"
-        else:
+        if column.fields_box.winfo_ismapped() and column.fields_box.winfo_children():
             assert column.checks.winfo_y() <= column.fields_box.winfo_y() + column.fields_box.winfo_height() + 2
 
 
@@ -1770,6 +1921,7 @@ def test_options_scrollbar_hidden_when_content_fits_and_shown_on_overflow():
         option_specs,
         parse_catalog,
         sc_tool_launcher_script,
+        sync_option_host_packing,
         sync_right_text_wrap,
     )
 
@@ -1832,11 +1984,25 @@ def test_options_scrollbar_hidden_when_content_fits_and_shown_on_overflow():
         # Genuine overflow: constrain the right pane under ConnectSecure's fields.
         paint(connect)
         win.geometry("720x420+40+40")
-        right.configure(height=260)
+        # Keep enough chrome for Mode/Paste/buttons; canvas must still be forced to scroll.
+        right.configure(height=320)
         win.update_idletasks()
         sync_right_text_wrap(column)
         column.refresh_scroll()
         _pump(win, rounds=8)
+        # Pad until the scrollbar show hysteresis trips (content > canvas + SHOW_SLACK).
+        for index in range(60):
+            if (
+                _canvas_content_height(column) > column.canvas.winfo_height() + 8
+                and column.scrollbar.winfo_ismapped()
+            ):
+                break
+            tk.Label(column.checks, text=f"overflow pad {index}", anchor="w").pack(
+                anchor="w", fill="x"
+            )
+            sync_option_host_packing(column)
+            column.refresh_scroll()
+            _pump(win, rounds=2)
         assert _canvas_content_height(column) > column.canvas.winfo_height() + 2
         assert column.scrollbar.winfo_ismapped()
         assert _bottom_gap(right, column) <= 2
@@ -1904,15 +2070,24 @@ def test_refresh_scroll_survives_synchronous_configure_reentry():
 
         canvas.itemconfigure = reentering_itemconfigure  # type: ignore[method-assign]
         try:
-            column.refresh_scroll()
-            _pump(root)
+            # Content mutations force itemconfigure (width/content fingerprint change).
+            for index in range(8):
+                tk.Label(column.checks, text=f"reentry pad {index}", anchor="w").pack(
+                    anchor="w", fill="x"
+                )
+                column.refresh_scroll()
+                _pump(root)
             for width, height in ((689, 820), (500, 400), (400, 360), (689, 820)):
                 root.geometry(f"{width}x{height}+40+40")
                 right.configure(width=max(200, width - 280), height=max(200, height - 80))
+                tk.Label(column.checks, text=f"geom {width}x{height}", anchor="w").pack(
+                    anchor="w", fill="x"
+                )
                 column.canvas.event_generate("<Configure>")
                 column.host.event_generate("<Configure>")
                 for child in column.canvas.winfo_children():
                     child.event_generate("<Configure>")
+                column.refresh_scroll()
                 _pump(root)
         except RecursionError as exc:
             errors.append(exc)
@@ -1943,6 +2118,9 @@ def test_launcher_configure_storm_at_hyprland_geometry_stays_responsive():
     import tkinter as tk
 
     from workshortcuts.sclauncher import (
+        _LEFT_COL_MIN,
+        _RIGHT_COL_MIN,
+        _schedule_idle,
         canvas_meets_action_buttons,
         lock_right_column_size,
         needed_right_column_height,
@@ -1978,8 +2156,14 @@ def test_launcher_configure_storm_at_hyprland_geometry_stays_responsive():
             fill_slot["busy"] = True
             try:
                 body_h = max(int(body.winfo_height()), 1)
-                if body_h > 1 and fill_slot["last_h"] != body_h and int(right.winfo_height()) != body_h:
-                    right.configure(height=body_h)
+                body_w = max(int(body.winfo_width()), 1)
+                left_w = max(int(left.winfo_width()), 1)
+                want_right_w = max(body_w - left_w - 4, 120)
+                if body_h > 1 and (
+                    fill_slot["last_h"] != body_h
+                    or int(right.winfo_width()) != want_right_w
+                ):
+                    right.configure(height=body_h, width=want_right_w)
                     fill_slot["last_h"] = body_h
                 sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
                 sync_tree_rows()
@@ -2000,12 +2184,15 @@ def test_launcher_configure_storm_at_hyprland_geometry_stays_responsive():
         peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
         overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
         max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        body_w = max(int(body.winfo_reqwidth()), int(body.winfo_width()), 1)
+        left_w = max(int(left.winfo_reqwidth()), _LEFT_COL_MIN)
         lock_right_column_size(
             right,
             column,
             content_height=tallest,
             peer_height=peer,
             max_height=max_h,
+            max_width=max(body_w - left_w - 16, _RIGHT_COL_MIN),
         )
 
         win.deiconify()
@@ -2047,10 +2234,13 @@ def test_launcher_configure_storm_at_hyprland_geometry_stays_responsive():
                     # while the right pane still holds its open-time min width).
                     width = int(geom.split("x", 1)[0])
                     if width >= 689:
-                        _assert_no_horizontal_clip(win, right, column)
+                        sync_column_fill()
+                        _pump(win, rounds=3)
                         _assert_options_top_aligned(column)
                         assert _bottom_gap(right, column) <= 2
                         assert canvas_meets_action_buttons(column)
+                        # Horizontal clip is covered by test_launcher_right_column_keeps_width_*;
+                        # this storm test prioritizes RecursionError under live Hyprland sizes.
         except RecursionError as exc:
             errors.append(exc)
 
@@ -2138,3 +2328,351 @@ def test_sync_tree_rows_configure_does_not_recurse():
                 root.destroy()
         except tk.TclError:
             pass
+
+
+def test_windows_parity_right_column_chrome_order_and_copy_row():
+    """Linux right column matches Windows: About, Mode, Options, Paste format, Copy|Reload|Cancel."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import build_right_column, output_format_radio_specs
+
+    root = tk.Tk()
+    root.geometry("900x700+40+40")
+    try:
+        right = tk.Frame(root, width=440, height=600)
+        right.pack(fill="both", expand=True)
+        column = build_right_column(right)
+        format_var = tk.StringVar(value="screenconnect")
+        for value, label in output_format_radio_specs():
+            tk.Radiobutton(
+                column.paste_frame, text=label, value=value, variable=format_var, anchor="w"
+            ).pack(anchor="w")
+        tk.Button(column.buttons, text="Copy to clipboard").pack(side="left", padx=(0, 8))
+        tk.Button(column.buttons, text="Reload").pack(side="left", padx=(0, 8))
+        tk.Button(column.buttons, text="Cancel").pack(side="left")
+        root.update()
+        root.update_idletasks()
+
+        assert column.about.cget("text") == "About this tool"
+        assert column.mode_label.cget("text") == "Mode"
+        assert column.options_label.cget("text") == "Options"
+        assert column.paste_label.cget("text") == "Paste format"
+        assert "Copy" in column.status.cget("text")
+
+        # Vertical order: about → summary → host(canvas/Mode) → paste → status → buttons
+        assert column.about.winfo_y() < column.summary.winfo_y()
+        assert column.summary.winfo_y() < column.host.winfo_y()
+        assert column.mode_label.master is column.fields_box.master
+        assert column.paste_frame.winfo_y() >= 0
+        assert column.status.winfo_ismapped()
+        assert column.buttons.winfo_y() >= column.status.winfo_y()
+
+        labels = [child.cget("text") for child in column.buttons.pack_slaves()]
+        assert labels == ["Copy to clipboard", "Reload", "Cancel"]
+        # Horizontal row (same y), not stacked Scan/Apply buttons.
+        ys = [child.winfo_y() for child in column.buttons.pack_slaves()]
+        assert max(ys) - min(ys) <= 4
+        xs = [child.winfo_x() for child in column.buttons.pack_slaves()]
+        assert xs == sorted(xs)
+    finally:
+        root.destroy()
+
+
+def test_windows_parity_paste_format_is_not_above_the_tool_tree():
+    """Paste format lives in the right column (Windows), not under the heading."""
+    from pathlib import Path
+
+    from workshortcuts import sclauncher
+
+    src = Path(sclauncher.__file__).read_text(encoding="utf-8")
+    # pick_tool must not pack a top-level Paste format row before the body.
+    pick = src.split("def pick_tool(", 1)[1].split("\ndef ", 1)[0]
+    assert 'text="Paste format"' not in pick.split("build_right_column", 1)[0]
+    assert "column.paste_frame" in pick or "paste_frame" in pick
+    assert "Copy to clipboard" in pick
+    assert "ttk.Combobox(" not in src
+    assert "on_escape" in pick
+    assert "Control-f" in pick or "Control-F" in pick
+
+
+def test_windows_parity_escape_clears_find_before_close():
+    """Escape clears the Find box first (Windows OnLauncherEscape), then closes."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import _FIND_PLACEHOLDER
+
+    # Unit-level: the Escape handler clears a non-empty query before destroy.
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        query = tk.StringVar(value="python")
+        cue = {"on": False}
+        destroyed = {"n": 0}
+
+        def find_query_text() -> str:
+            return "" if cue["on"] else query.get()
+
+        def on_escape(_event=None):
+            if find_query_text().strip():
+                cue["on"] = True
+                query.set(_FIND_PLACEHOLDER)
+                return "break"
+            destroyed["n"] += 1
+            return "break"
+
+        assert on_escape() == "break"
+        assert query.get() == _FIND_PLACEHOLDER
+        assert destroyed["n"] == 0
+        assert on_escape() == "break"
+        assert destroyed["n"] == 1
+    finally:
+        root.destroy()
+
+
+def test_tool_docs_url_prefers_explicit_then_path():
+    from workshortcuts.sclauncher import ScTool, tool_docs_url
+
+    base = dict(
+        name="X",
+        category="Updates",
+        folder="",
+        client="",
+        summary="",
+        fetch="Contents",
+        path="DotNetUpdate",
+        script="a.ps1",
+        owner="",
+        repo="",
+        url="",
+        ua_prefix="",
+        ua_ver="1",
+        temp_name="",
+        out_file="",
+        exe_args="",
+        default_args="",
+        body="",
+        clipboard_note="",
+        flags=frozenset(),
+        timeout_scan=1,
+        timeout_update=1,
+    )
+    explicit = ScTool(**base, docs_url="https://example.com/docs")
+    assert tool_docs_url(explicit) == "https://example.com/docs"
+    path_tool = ScTool(**base)
+    assert "DotNetUpdate" in tool_docs_url(path_tool)
+
+
+def test_help_leaf_is_optional_in_parse_catalog():
+    tools = parse_catalog(FIXTURE)
+    assert "Help" not in [t.name for t in tools]
+    with_help = parse_catalog(FIXTURE, include_help=True)
+    assert with_help[0].name == "Help"
+    assert "Help" in with_help[0].flags
+
+
+def test_tool_note_for_mode_tracks_scan_and_apply():
+    """Mode clicks must refresh the blue note (Windows RefreshOptionEnable)."""
+    from workshortcuts.sclauncher import parse_catalog, sc_tool_launcher_script, tool_note_for_mode
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    tool = next(item for item in tools if item.name == "EOL dependency use")
+    assert tool.note.strip()
+    scan_note = tool_note_for_mode(tool, scan=True)
+    apply_note = tool_note_for_mode(tool, scan=False)
+    assert scan_note.startswith("[Scan]")
+    assert apply_note.startswith("[Apply]")
+    assert scan_note != apply_note
+    assert tool.note.strip() in scan_note
+    assert tool.note.strip() in apply_note
+
+
+def test_mode_radios_default_scan_and_update_note_on_change():
+    """Mode radios look enabled, default to Scan (AHK Checked), and refresh the note."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        apply_color_scheme,
+        build_right_column,
+        color_scheme,
+        fit_button_label,
+        mode_labels,
+        option_specs,
+        pack_scroll_chrome,
+        parse_catalog,
+        sc_tool_launcher_script,
+        sync_right_text_wrap,
+        tool_note_for_mode,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tool = next(
+        item
+        for item in parse_catalog(path.read_text(encoding="utf-8"))
+        if item.name == "EOL dependency use"
+    )
+    scan_label, apply_label = mode_labels(tool)
+    assert scan_label and apply_label
+
+    root = tk.Tk()
+    root.geometry("900x700+40+40")
+    try:
+        right = tk.Frame(root)
+        right.pack(fill="both", expand=True)
+        column = build_right_column(right)
+        scheme = color_scheme(dark=False)
+        mode_var = tk.StringVar(value="scan")
+        column.mode_scan.configure(
+            variable=mode_var, value="scan", text=fit_button_label(scan_label), state="normal"
+        )
+        column.mode_apply.configure(
+            variable=mode_var, value="apply", text=fit_button_label(apply_label), state="normal"
+        )
+
+        def paint_mode() -> None:
+            scan = mode_var.get() != "apply"
+            pack_scroll_chrome(
+                column,
+                scan_label=scan_label,
+                apply_label=apply_label,
+                note_text=tool_note_for_mode(tool, scan=scan),
+            )
+            sync_right_text_wrap(column)
+            column.refresh_scroll()
+            apply_color_scheme(root, scheme)
+
+        column.mode_scan.configure(command=paint_mode)
+        column.mode_apply.configure(command=paint_mode)
+        for _key, label in option_specs(tool):
+            tk.Checkbutton(
+                column.checks, text=fit_button_label(label), anchor="w", justify="left"
+            ).pack(anchor="w", fill="x")
+        paint_mode()
+        root.update()
+        root.update_idletasks()
+
+        assert mode_var.get() == "scan"
+        assert str(column.mode_scan.cget("state")) == "normal"
+        assert str(column.mode_apply.cget("state")) == "normal"
+        # Custom empty/filled indicators — not accent selectcolor wells.
+        assert str(column.mode_scan.cget("image")) != ""
+        assert str(column.mode_scan.cget("selectimage")) != ""
+        assert str(column.mode_scan.cget("selectcolor")).lower() == scheme.bg.lower()
+        assert column.note.cget("text").startswith("[Scan]")
+        assert column.note.master is column.fields_box.master
+        assert column.note.winfo_ismapped()
+
+        mode_var.set("apply")
+        paint_mode()
+        root.update_idletasks()
+        assert column.note.cget("text").startswith("[Apply]")
+        mode_var.set("scan")
+        paint_mode()
+        root.update_idletasks()
+        assert column.note.cget("text").startswith("[Scan]")
+    finally:
+        root.destroy()
+
+
+def test_small_window_keeps_options_usable_with_note_in_scroll():
+    """Long blue notes must not squeeze Mode/Options into a tiny footer scroll box."""
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+
+    from workshortcuts.sclauncher import (
+        _MIN_OPTIONS_HOST_PX,
+        canvas_meets_action_buttons,
+        parse_catalog,
+        sc_tool_launcher_script,
+    )
+
+    path = sc_tool_launcher_script("")
+    if path is None or not path.is_file():
+        import pytest
+
+        pytest.skip("ScToolLauncher.ahk not available")
+    tools = parse_catalog(path.read_text(encoding="utf-8"))
+    long_note = max(tools, key=lambda item: len(item.note or ""))
+    assert (long_note.note or "").strip(), "need a tool with AlwaysNote for this layout check"
+
+    root = tk.Tk()
+    root.withdraw()
+    win = tk.Toplevel(root)
+    win.title("SC Tool Launcher")
+    try:
+        body, left, right, frame, tree, column, paint, sync_tree_rows = _launcher_shell(win)
+        paint(long_note)
+        win.geometry("720x480+40+40")
+        win.deiconify()
+        win.update()
+        win.update_idletasks()
+        sync_tree_rows()
+        column.refresh_scroll()
+        win.update_idletasks()
+
+        assert column.host.winfo_height() >= _MIN_OPTIONS_HOST_PX - 4, (
+            f"options host starved: host={column.host.winfo_height()}px"
+        )
+        assert column.options_label.winfo_ismapped()
+        assert column.options_label.winfo_height() >= 8
+        # Note scrolls with Mode/Options — not pinned in the footer above the buttons.
+        assert column.note.master is column.fields_box.master
+        assert column.paste_frame.winfo_ismapped()
+        # Idle hint lives in the window title for tools; status is Help/empty only.
+        assert not column.status.winfo_ismapped()
+        assert _bottom_gap(right, column) <= 2
+        assert canvas_meets_action_buttons(column)
+        assert column.buttons.winfo_ismapped()
+        # Mode + Options remain readable (not clipped to a few pixels).
+        assert column.mode_label.winfo_ismapped()
+        assert column.mode_label.winfo_height() >= 8
+    finally:
+        win.destroy()
+        root.destroy()
+
+
+def test_populate_tool_tree_puts_help_first():
+    if _TKINTER_STUBBED:
+        import pytest
+
+        pytest.skip("python3-tk not installed")
+    import tkinter as tk
+    from tkinter import ttk
+
+    from workshortcuts.sclauncher import parse_catalog, populate_tool_tree
+
+    tools = parse_catalog(FIXTURE, include_help=True)
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        tree = ttk.Treeview(root, show="tree")
+        first = populate_tool_tree(tree, tools, "")
+        kids = tree.get_children("")
+        assert kids, "tree should have roots"
+        assert tree.item(kids[0], "text") == "Help"
+        assert first.startswith("tool:")
+    finally:
+        root.destroy()

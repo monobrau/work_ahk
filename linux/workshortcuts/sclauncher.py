@@ -141,6 +141,9 @@ class ScTool:
     product_list: str = ""
     scan_body: str = ""
     apply_body: str = ""
+    docs_url: str = ""
+    affects: str = ""
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -230,14 +233,20 @@ def sc_tool_launcher_script(configured: str = "") -> Path | None:
     return None
 
 
-def parse_catalog(text: str) -> list[ScTool]:
-    """Tools in file order. The Help row is the Windows intro and is left out."""
+def parse_catalog(text: str, *, include_help: bool = False) -> list[ScTool]:
+    """Tools in file order.
+
+    The Help row is the Windows intro leaf. Snippet callers leave it out
+    (``include_help=False``); the picker tree can pass ``include_help=True``.
+    """
     tools: list[ScTool] = []
     for body in _map_bodies(text):
         fields = _pairs(body)
         name = str(fields.get("Name", "")).strip()
         flags = frozenset(str(fields.get("Flags", "")).split())
-        if not name or "Help" in flags:
+        if not name:
+            continue
+        if "Help" in flags and not include_help:
             continue
         tools.append(
             ScTool(
@@ -266,9 +275,45 @@ def parse_catalog(text: str) -> list[ScTool]:
                 product_list=str(fields.get("ProductList", "")),
                 scan_body=str(fields.get("ScanBody", "")),
                 apply_body=str(fields.get("ApplyBody", "")),
+                docs_url=str(fields.get("DocsUrl", "")),
+                affects=str(fields.get("Affects", "")),
+                note=str(fields.get("Note", "")),
             )
         )
     return tools
+
+
+def tool_docs_url(tool: ScTool) -> str:
+    """Docs link for the selected tool (explicit DocsUrl, else repo Path / Owner)."""
+    if tool.docs_url.strip():
+        return tool.docs_url.strip()
+    if (tool.fetch or "Contents") == "Contents" and tool.path:
+        return f"https://github.com/{DEFAULT_OWNER}/{DEFAULT_REPO}/tree/main/{tool.path}"
+    owner = tool.owner or DEFAULT_OWNER
+    if tool.repo:
+        return f"https://github.com/{owner}/{tool.repo}"
+    return ""
+
+
+def help_intro_text(*, hotkey: str = "Ctrl+Alt+Shift+S") -> str:
+    """Windows HelpBody text, adapted for the Linux chord and paste targets."""
+    return (
+        "SC Tool Launcher copies a ready-to-paste snippet to the clipboard "
+        "(ScreenConnect, ConnectWise Automate, or Plain PowerShell).\n\n"
+        f"Hotkey: {hotkey}\n"
+        f"Use {hotkey} to open or hide this window.\n\n"
+        "How to use\n"
+        "1. Expand a category (and any subfolder) on the left.\n"
+        "2. Select a tool.\n"
+        "3. Choose Scan vs Apply, options, and paste format (heading updates with the target).\n"
+        "4. Copy to clipboard.\n"
+        "5. Paste into ScreenConnect Commands, Automate Execute Script, or an elevated PowerShell host.\n\n"
+        "Tips\n"
+        "- The Find box filters by name, client, folder, or category. Ctrl+F jumps there. Escape clears it.\n"
+        "- Untested means the tool has not been validated yet.\n"
+        "- After you edit ScToolLauncher.ahk, use Reload.\n"
+        "- Tokens and keys are only in the snippet you copy — they are not saved here."
+    )
 
 
 def tool_label(tool: ScTool) -> str:
@@ -329,7 +374,11 @@ def populate_tool_tree(
     tools: list[ScTool],
     query: str = "",
 ) -> str:
-    """Fill the category/folder Treeview. Returns the first matching tool iid when filtering."""
+    """Fill the category/folder Treeview. Returns the first matching tool iid when filtering.
+
+    Help (Flags Help) is a root leaf so first open matches Windows: intro selected,
+    categories collapsed underneath.
+    """
     tree.delete(*tree.get_children())
     filtering = bool(query.strip())
     matched = [
@@ -337,10 +386,20 @@ def populate_tool_tree(
         for index, tool in enumerate(tools)
         if tool_matches(tool, query)
     ]
-    matched.sort(key=lambda item: tool_display_sort_key(item[1]))
+    help_rows = [(index, tool) for index, tool in matched if "Help" in tool.flags]
+    work_rows = [(index, tool) for index, tool in matched if "Help" not in tool.flags]
+    work_rows.sort(key=lambda item: tool_display_sort_key(item[1]))
+    first_tool = ""
+    help_leaf = ""
+    for index, tool in help_rows:
+        item = tree.insert("", "end", iid=f"tool:{index}", text=tool.name)
+        if not help_leaf:
+            help_leaf = item
+        if not first_tool:
+            first_tool = item
     grouped: dict[str, list[tuple[int, ScTool]]] = {}
     seen: list[str] = []
-    for index, tool in matched:
+    for index, tool in work_rows:
         category = tool.category or "Other"
         if category not in grouped:
             grouped[category] = []
@@ -348,7 +407,6 @@ def populate_tool_tree(
         grouped[category].append((index, tool))
     categories = [name for name in CATEGORY_ORDER if name in grouped]
     categories.extend(name for name in seen if name not in categories)
-    first_tool = ""
     for category in categories:
         category_id = tree.insert("", "end", text=category, open=filtering)
         folders: dict[str, str] = {}
@@ -363,7 +421,9 @@ def populate_tool_tree(
             item = tree.insert(parent, "end", iid=f"tool:{index}", text=tool.name)
             if not first_tool:
                 first_tool = item
-    return first_tool if filtering else ""
+    if filtering:
+        return first_tool
+    return help_leaf or first_tool
 
 
 def build_snippet(
@@ -607,23 +667,30 @@ def mode_labels(tool: ScTool) -> tuple[str | None, str | None]:
     return scan, apply
 
 
-_BUTTON_CHARS = 32
-# Left tree stays bounded so the Options column keeps usable width under pack/grid squeeze.
-_LEFT_COL_MIN = 260
-_RIGHT_COL_MIN = 380
-_TREE_COL_WIDTH = 260
-_TREE_COL_MIN = 180
-_SEARCH_ENTRY_CHARS = 28
-
 OMARCHY_NOTE = """Look at you, on Omarchy, about to ask where AutoHotkey went. It didn't come. This machine copies the snippet itself.
 
-Ctrl+Alt+Shift+S. That's the whole ceremony. Categories are folders, so open one instead of scrolling a wall of headers. The column on the right belongs to the tool you actually picked. Pick ScreenConnect, ConnectWise Automate, or Plain PowerShell, then Copy scan or Copy apply. Paste where that format belongs.
+Ctrl+Alt+Shift+S. That's the whole ceremony. Categories are folders, so open one instead of scrolling a wall of headers. The column on the right belongs to the tool you actually picked. Choose Scan vs Apply, pick ScreenConnect / ConnectWise Automate / Plain PowerShell, then Copy to clipboard. Paste where that format belongs.
 
 Agent installs take a paste, same as Windows. ConnectSecure's portal script, the Automate ticket, tokens, passphrases. Fill the boxes. None of that is saved, and none of it is written to the log. I have standards.
 
 PHP use still lives on the Windows launcher. Even I have limits.
 
 You're welcome."""
+
+# Prefer Windows UiTreeW (360) / UiContentW (440) when space allows; mins stay
+# slightly under those so a ~700px Omarchy window still fits without clipping.
+_BUTTON_CHARS = 32
+_LEFT_COL_MIN = 280
+_RIGHT_COL_MIN = 400
+_TREE_COL_WIDTH = 280
+_TREE_COL_MIN = 180
+_SEARCH_ENTRY_CHARS = 32
+_FIND_PLACEHOLDER = "Find a tool or folder"
+_STATUS_IDLE = "Ctrl+Alt+Shift+S toggles this window. Expand a category, select a tool, then Copy."
+# Short title carries the hotkey hint so the pinned footer stays compact on small windows.
+_LAUNCHER_TITLE = "SC Tool Launcher — Ctrl+Alt+Shift+S"
+# Options host keeps at least ~3 text rows before the pinned footer claims space.
+_MIN_OPTIONS_HOST_PX = 72
 
 
 def omarchy_note_path() -> Path:
@@ -853,16 +920,34 @@ class ColorScheme:
     select: str
     select_fg: str
     trough: str
+    # AlwaysNote / tool tip text (Windows cBlue). Lighter in dark mode for contrast.
+    note: str
 
 
 def color_scheme(*, dark: bool) -> ColorScheme:
     """Adwaita-like colors. The window uses these so Tk does not stay light gray."""
     if dark:
         return ColorScheme(
-            True, "#242424", "#f6f5f4", "#303030", "#3a3a3a", "#1c71d8", "#ffffff", "#1a1a1a"
+            True,
+            "#242424",
+            "#f6f5f4",
+            "#303030",
+            "#3a3a3a",
+            "#1c71d8",
+            "#ffffff",
+            "#1a1a1a",
+            "#99c1f1",
         )
     return ColorScheme(
-        False, "#fafafa", "#241f31", "#ffffff", "#e8e6e3", "#1c71d8", "#ffffff", "#d6d6d6"
+        False,
+        "#fafafa",
+        "#241f31",
+        "#ffffff",
+        "#e8e6e3",
+        "#1c71d8",
+        "#ffffff",
+        "#d6d6d6",
+        "#1a5fb4",
     )
 
 
@@ -874,13 +959,30 @@ def portal_color_scheme(text: str) -> int | None:
     return None
 
 
-def prefers_dark_from(*, portal: int | None, gsettings: str = "", kde: str = "") -> bool:
-    """An explicit portal choice wins. Otherwise GNOME/Hyprland, then Plasma."""
+def _theme_name_is_dark(name: str) -> bool:
+    """True when a GTK / Omarchy theme name asks for dark (Adwaita-dark, Adwaita:dark, …)."""
+    low = name.strip().lower()
+    if not low:
+        return False
+    return "dark" in low or low.endswith(":dark")
+
+
+def prefers_dark_from(
+    *,
+    portal: int | None,
+    gsettings: str = "",
+    kde: str = "",
+    gtk_theme: str = "",
+    gtk_theme_env: str = "",
+) -> bool:
+    """An explicit portal choice wins. Otherwise GNOME/Hyprland, GTK_THEME, then Plasma."""
     if portal == 1:
         return True
     if portal == 2:
         return False
     if "prefer-dark" in gsettings:
+        return True
+    if _theme_name_is_dark(gtk_theme_env) or _theme_name_is_dark(gtk_theme):
         return True
     for raw in kde.splitlines():
         line = raw.strip()
@@ -899,6 +1001,8 @@ def _desktop_prefers_dark() -> bool:
         portal=_portal_color_scheme(),
         gsettings=_gsettings_color_scheme(),
         kde=_kde_color_scheme(),
+        gtk_theme=_gsettings_gtk_theme(),
+        gtk_theme_env=os.environ.get("GTK_THEME", ""),
     )
 
 
@@ -945,6 +1049,22 @@ def _gsettings_color_scheme() -> str:
     return done.stdout or ""
 
 
+def _gsettings_gtk_theme() -> str:
+    """Omarchy / GNOME gtk-theme name (may include Dark when color-scheme is default)."""
+    try:
+        done = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (done.stdout or "").strip().strip("'\"")
+
+
 def _kde_color_scheme() -> str:
     config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     chunks: list[str] = []
@@ -985,6 +1105,137 @@ def _style_for(widget: tk.Misc, scheme: ColorScheme) -> None:
     )
 
 
+def _hex_rgb(color: str) -> tuple[int, int, int]:
+    raw = color.lstrip("#")
+    if len(raw) != 6:
+        return (0, 0, 0)
+    return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16))
+
+
+def _photo_put(img: tk.PhotoImage, x: int, y: int, color: str) -> None:
+    try:
+        img.put(color, (x, y))
+    except tk.TclError:
+        return
+
+
+# Gap between the custom radio circle and the label text (compound image + text).
+_RADIO_LABEL_GAP_PX = 8
+
+
+def radio_indicator_images(
+    master: tk.Misc, scheme: ColorScheme, *, size: int = 14, gap: int = _RADIO_LABEL_GAP_PX
+) -> tuple[tk.PhotoImage, tk.PhotoImage]:
+    """Empty-circle (off) and accent-filled-dot (on) indicators for classic Radiobuttons.
+
+    Tk's ``selectcolor`` paints the indicator *well* for both states under X11, so an
+    accent selectcolor makes unselected radios look solid blue. Custom images avoid that.
+    Trailing ``gap`` pixels of window bg separate the circle from the label text.
+    """
+    top = master.winfo_toplevel()
+    cache = getattr(top, "_ws_radio_img_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        setattr(top, "_ws_radio_img_cache", cache)
+    width = size + max(int(gap), 0)
+    key = (size, gap, scheme.dark, scheme.bg, scheme.field, scheme.fg, scheme.select)
+    hit = cache.get(key)
+    if isinstance(hit, tuple) and len(hit) == 2:
+        return hit  # type: ignore[return-value]
+
+    def blank() -> tk.PhotoImage:
+        img = tk.PhotoImage(master=top, width=width, height=size)
+        img.put(scheme.bg, to=(0, 0, width, size))
+        return img
+
+    off = blank()
+    on = blank()
+    cx = cy = size // 2
+    outer_r = max(size // 2 - 1, 4)
+    inner_r = max(outer_r - 3, 2)
+    # Outline circle on a field-colored well (empty / unselected).
+    for y in range(size):
+        for x in range(size):
+            d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+            if d2 <= outer_r * outer_r:
+                _photo_put(off, x, y, scheme.field)
+                _photo_put(on, x, y, scheme.field)
+            # Ring outline for both; selected also gets an accent fill.
+            if (outer_r - 1) * (outer_r - 1) <= d2 <= outer_r * outer_r + 1:
+                _photo_put(off, x, y, scheme.fg)
+                _photo_put(on, x, y, scheme.fg)
+            if d2 <= inner_r * inner_r:
+                _photo_put(on, x, y, scheme.select)
+
+    cache[key] = (off, on)
+    return off, on
+
+
+def _photo_pixel_hex(img: tk.PhotoImage, x: int, y: int) -> str:
+    pixel = img.get(x, y)
+    if isinstance(pixel, tuple) and len(pixel) >= 3:
+        return f"#{int(pixel[0]):02x}{int(pixel[1]):02x}{int(pixel[2]):02x}"
+    text = str(pixel).strip()
+    if text.startswith("#"):
+        return text.lower()
+    parts = text.replace(",", " ").split()
+    if len(parts) >= 3 and all(part.isdigit() for part in parts[:3]):
+        return f"#{int(parts[0]):02x}{int(parts[1]):02x}{int(parts[2]):02x}"
+    return text.lower()
+
+
+def radio_indicator_center_colors(
+    master: tk.Misc, scheme: ColorScheme, *, size: int = 14
+) -> tuple[str, str]:
+    """Center pixel colors of the off/on radio images (for tests)."""
+    off, on = radio_indicator_images(master, scheme, size=size)
+    cx = cy = size // 2
+    return _photo_pixel_hex(off, cx, cy), _photo_pixel_hex(on, cx, cy)
+
+
+def _paint_radiobutton(widget: tk.Misc, scheme: ColorScheme, options: dict[str, object]) -> None:
+    off, on = radio_indicator_images(widget, scheme)
+    payload = {
+        **options,
+        # Keep the widget chrome on the window bg; selection is the image, not selectcolor.
+        "selectcolor": scheme.bg,
+        "image": off,
+        "selectimage": on,
+        "compound": "left",
+        "indicatoron": False,
+        # No relief / border box around image radios (indicatoron=False defaults look like buttons).
+        "relief": "flat",
+        "offrelief": "flat",
+        "overrelief": "flat",
+        "borderwidth": 0,
+        "highlightthickness": 0,
+        "highlightbackground": scheme.bg,
+        "highlightcolor": scheme.bg,
+        "anchor": "w",
+        "justify": "left",
+        "padx": 0,
+        "pady": 1,
+        # Avoid a wide wrap box; long Mode labels stay on one line at intrinsic width.
+        "wraplength": 0,
+    }
+    widget.configure(**payload)
+    # Prevent PhotoImage GC while the radiobutton lives.
+    setattr(widget, "_ws_radio_imgs", (off, on))
+    # Prefer intrinsic width (no full-row stretch) so flat chrome does not draw a wide box.
+    try:
+        info = widget.pack_info()
+        if str(info.get("fill") or "") in ("x", "both"):
+            widget.pack_configure(fill="none", expand=0, anchor="w")
+    except tk.TclError:
+        pass
+    try:
+        # Drop any fixed width= from choice-field radios so they hug the label.
+        if int(widget.cget("width") or 0) > 0:
+            widget.configure(width=0)
+    except (tk.TclError, ValueError, TypeError):
+        pass
+
+
 def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
     kind = widget.winfo_class()
     if kind == "Treeview":
@@ -994,9 +1245,15 @@ def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
             pass
     else:
         options = _classic_colors(kind, scheme, top=top)
+        # Blue AlwaysNote must keep scheme.note (not body fg) after every repaint.
+        if kind == "Label" and getattr(widget, "_ws_role", None) == "note":
+            options = {"bg": scheme.bg, "fg": scheme.note}
         if options:
             try:
-                widget.configure(**options)
+                if kind == "Radiobutton":
+                    _paint_radiobutton(widget, scheme, options)
+                else:
+                    widget.configure(**options)
             except tk.TclError:
                 pass
     for child in widget.winfo_children():
@@ -1034,7 +1291,7 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
         }
     if kind == "Text":
         return {"bg": scheme.field, "fg": scheme.fg, "insertbackground": scheme.fg}
-    if kind in ("Checkbutton", "Radiobutton"):
+    if kind == "Checkbutton":
         return {
             "bg": scheme.bg,
             "fg": scheme.fg,
@@ -1043,6 +1300,24 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
             "activeforeground": scheme.fg,
             "highlightbackground": scheme.bg,
             "highlightthickness": 0,
+            "disabledforeground": scheme.fg,
+        }
+    if kind == "Radiobutton":
+        # Indicator look comes from radio_indicator_images (empty vs accent fill).
+        return {
+            "bg": scheme.bg,
+            "fg": scheme.fg,
+            "selectcolor": scheme.bg,
+            "activebackground": scheme.bg,
+            "activeforeground": scheme.fg,
+            "highlightbackground": scheme.bg,
+            "highlightcolor": scheme.bg,
+            "highlightthickness": 0,
+            "disabledforeground": scheme.fg,
+            "relief": "flat",
+            "offrelief": "flat",
+            "overrelief": "flat",
+            "borderwidth": 0,
         }
     if kind == "Scrollbar":
         return {"bg": scheme.button, "troughcolor": scheme.trough, "activebackground": scheme.select}
@@ -1053,11 +1328,25 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
 
 @dataclass
 class RightColumn:
-    """Right pane: scrollable options above action buttons pinned to the bottom."""
+    """Right pane matching Windows flow: about/summary/mode, scrollable options,
+    paste format + status, then Copy | Reload | Cancel pinned to the bottom.
+    """
 
+    about: tk.Label
     summary: tk.Label
+    help_body: tk.Text
+    docs_btn: tk.Button
+    affects_btn: tk.Button
+    mode_label: tk.Label
+    mode_scan: tk.Radiobutton
+    mode_apply: tk.Radiobutton
+    options_label: tk.Label
     fields_box: tk.Frame
     checks: tk.Frame
+    paste_frame: tk.Frame
+    paste_label: tk.Label
+    note: tk.Label
+    status: tk.Label
     buttons: tk.Frame
     canvas: tk.Canvas
     scrollbar: tk.Scrollbar
@@ -1082,7 +1371,7 @@ def needed_right_column_height(column: RightColumn) -> int:
     """Pixels required so the current options, summary, and buttons fit without scrolling.
 
     Does not mutate canvas height: Canvas ignores create_window content for reqheight, so
-    this sums options chrome + content bbox + bottom-pinned buttons instead.
+    this sums chrome above the canvas + content bbox + footer + bottom-pinned buttons.
     """
     column.refresh_scroll()
     bbox = column.canvas.bbox("all")
@@ -1093,14 +1382,38 @@ def needed_right_column_height(column: RightColumn) -> int:
         if child is column.host:
             break
         top += int(child.winfo_reqheight()) + _pack_pady_total(child)
-    return top + content_h + int(column.buttons.winfo_reqheight()) + _pack_pady_total(column.buttons)
+    footer = 0
+    # Note lives in the scroll canvas (content_h); only paste + status stay pinned.
+    # Use pack membership (not winfo_ismapped): lock_right_column runs while withdrawn,
+    # when mapped is false even for packed footer widgets.
+    footer_host = column.paste_frame.master
+    packed = set(footer_host.pack_slaves())
+    for widget in (column.paste_frame, column.status):
+        try:
+            if widget in packed or widget.winfo_ismapped():
+                footer += int(widget.winfo_reqheight()) + _pack_pady_total(widget)
+        except tk.TclError:
+            continue
+    return (
+        top
+        + content_h
+        + footer
+        + int(column.buttons.winfo_reqheight())
+        + _pack_pady_total(column.buttons)
+    )
 
 
 def canvas_meets_action_buttons(column: RightColumn, *, slack: int = 2) -> bool:
-    """True when the options canvas reaches the action buttons (no dead gap above them)."""
-    gap = int(column.buttons.winfo_rooty()) - (
-        int(column.canvas.winfo_rooty()) + int(column.canvas.winfo_height())
-    )
+    """True when the options canvas reaches the footer/buttons (no dead gap above them)."""
+    # Footer (paste/status) sits between canvas and buttons; measure to the next mapped peer.
+    next_y = int(column.buttons.winfo_rooty())
+    for widget in (column.paste_frame, column.status):
+        try:
+            if widget.winfo_ismapped():
+                next_y = min(next_y, int(widget.winfo_rooty()))
+        except tk.TclError:
+            continue
+    gap = next_y - (int(column.canvas.winfo_rooty()) + int(column.canvas.winfo_height()))
     return gap <= _pack_pady_total(column.buttons) + slack
 
 
@@ -1111,6 +1424,7 @@ def lock_right_column_size(
     content_height: int,
     peer_height: int,
     max_height: int,
+    max_width: int | None = None,
 ) -> int:
     """Lock width/height so options fit on open, match the left pane, and stay on-screen."""
     height = min(max(int(content_height), int(peer_height), 1), max(int(max_height), 1))
@@ -1121,6 +1435,8 @@ def lock_right_column_size(
         int(column.summary.winfo_reqwidth()) + 8,
         _RIGHT_COL_MIN,
     )
+    if max_width is not None:
+        width = min(width, max(int(max_width), 120))
     right.configure(width=width, height=height)
     right.pack_propagate(False)
     right.grid_propagate(False)
@@ -1131,22 +1447,94 @@ def lock_right_column_size(
 
 
 def sync_option_host_packing(column: RightColumn) -> None:
-    """Repack option hosts so empty frames do not keep a stale reqheight.
+    """Repack fields/checks without dropping Mode/Docs chrome or keeping empty frames tall.
 
     Tk leaves a Frame's requested size after its children are destroyed. Measuring
     every tool at open (including tall ones) then selecting a short tool would
     otherwise leave a large blank gap above the checkbox/controls.
     """
-    fields_box = column.fields_box
-    checks = column.checks
-    has_fields = bool(fields_box.winfo_children())
-    has_checks = bool(checks.winfo_children())
-    fields_box.pack_forget()
-    checks.pack_forget()
-    if has_fields:
-        fields_box.pack(fill="x", anchor="nw")
-    if has_checks:
-        checks.pack(fill="x", anchor="nw")
+    inner = column.fields_box.master
+    # Snapshot chrome that should stay ahead of fields/checks (note trails them).
+    trailing_note = column.note if column.note in inner.pack_slaves() else None
+    leading = [
+        child
+        for child in inner.pack_slaves()
+        if child not in (column.fields_box, column.checks, column.note)
+    ]
+    for child in list(inner.pack_slaves()):
+        child.pack_forget()
+    for child in leading:
+        # Restore prior pack options loosely (anchor/fill used by Mode/Docs).
+        if child in (column.docs_btn, column.affects_btn):
+            child.pack(anchor="w", fill="x", pady=2)
+        elif child is column.mode_label:
+            child.pack(anchor="w", pady=(4, 0))
+        elif child is column.options_label:
+            child.pack(anchor="w", pady=(6, 0))
+        elif child in (column.mode_scan, column.mode_apply):
+            child.pack(anchor="w")
+        else:
+            child.pack(anchor="w", fill="x")
+    if column.fields_box.winfo_children():
+        column.fields_box.pack(fill="x", anchor="nw")
+    if column.checks.winfo_children():
+        column.checks.pack(fill="x", anchor="nw")
+    if trailing_note is not None:
+        trailing_note.pack(fill="x", anchor="nw", pady=(8, 0))
+
+
+def tool_note_for_mode(tool: ScTool, *, scan: bool) -> str:
+    """Blue Note text for the active Mode (Windows RefreshOptionEnable reassigns Note)."""
+    note = (tool.note or "").strip()
+    if not note:
+        return ""
+    scan_label, apply_label = mode_labels(tool)
+    if scan_label and apply_label:
+        # Lead with the active mode so Mode clicks visibly refresh the note.
+        tag = "Scan" if scan else "Apply"
+        if note.startswith(f"[{tag}]"):
+            return note
+        return f"[{tag}] {note}"
+    return note
+
+
+def option_visible_for_mode(tool: ScTool, key: str, *, scan: bool) -> bool:
+    """Match Windows RefreshOptionEnable: some options only appear in Apply mode."""
+    if key == "AutoReboot" and scan and "RunOnly" not in tool.flags:
+        return False
+    if key == "ResetPlatform" and scan and "WindowsDefender" in tool.path:
+        return False
+    return True
+
+
+def pack_scroll_chrome(
+    column: RightColumn,
+    *,
+    scan_label: str | None,
+    apply_label: str | None,
+    note_text: str = "",
+) -> None:
+    """Pack Mode/Options/fields/checks/note inside the canvas in Windows order."""
+    inner = column.fields_box.master
+    for child in list(inner.pack_slaves()):
+        child.pack_forget()
+    if scan_label or apply_label:
+        column.mode_label.pack(anchor="w", pady=(4, 0))
+        if scan_label:
+            column.mode_scan.pack(anchor="w")
+        if apply_label:
+            column.mode_apply.pack(anchor="w")
+    column.options_label.pack(anchor="w", pady=(6, 0))
+    if column.fields_box.winfo_children():
+        column.fields_box.pack(fill="x", anchor="nw")
+    if column.checks.winfo_children():
+        column.checks.pack(fill="x", anchor="nw")
+    # Long blue notes live in the scroll canvas so they cannot starve Mode/Options.
+    if note_text.strip():
+        column.note.config(text=note_text.strip())
+        column.note.pack(fill="x", anchor="nw", pady=(8, 0))
+    else:
+        column.note.config(text="")
 
 
 def sync_right_text_wrap(column: RightColumn, width: int | None = None) -> None:
@@ -1154,16 +1542,23 @@ def sync_right_text_wrap(column: RightColumn, width: int | None = None) -> None:
     if width is None:
         width = max(int(column.summary.master.winfo_width()), int(column.canvas.winfo_width()), 1)
     wrap = max(int(width) - 12, 100)
-    try:
-        if int(column.summary.cget("wraplength") or 0) != wrap:
-            column.summary.configure(wraplength=wrap)
-    except tk.TclError:
-        pass
-    for host in (column.fields_box, column.checks):
+    for label in (column.summary, column.note, column.status, column.about, column.paste_label):
+        _set_wraplength(label, wrap)
+    for host in (column.fields_box, column.checks, column.paste_frame):
         for child in host.winfo_children():
+            # Image radios must not get a wide wraplength — it stretches the row
+            # into a full-width box even when pack fill is none.
+            if child.winfo_class() == "Radiobutton":
+                _set_wraplength(child, 0)
+                continue
             _set_wraplength(child, wrap)
             for grand in child.winfo_children():
-                _set_wraplength(grand, wrap)
+                if grand.winfo_class() == "Radiobutton":
+                    _set_wraplength(grand, 0)
+                else:
+                    _set_wraplength(grand, wrap)
+    for radio in (column.mode_scan, column.mode_apply):
+        _set_wraplength(radio, 0)
 
 
 def _set_wraplength(widget: tk.Misc, wrap: int) -> None:
@@ -1267,19 +1662,50 @@ def bind_tree_row_sync(frame: tk.Misc, tree: ttk.Treeview) -> Callable[[], None]
 
 
 def build_right_column(parent: tk.Misc) -> RightColumn:
-    """Pack action buttons on the bottom edge; options expand and scroll above them."""
+    """Windows-ordered right pane: about → mode → scrollable options → paste → Copy row.
+
+    Action buttons stay pinned; options scroll only when they overflow (Linux fix).
+    """
     buttons = tk.Frame(parent)
     buttons.pack(side="bottom", fill="x", pady=(8, 0))
 
+    footer = tk.Frame(parent)
+    footer.pack(side="bottom", fill="x")
+    paste_frame = tk.Frame(footer)
+    paste_frame.pack(anchor="w", fill="x", pady=(4, 0))
+    paste_label = tk.Label(paste_frame, text="Paste format", anchor="w")
+    paste_label.pack(anchor="w")
+    # Short status only in the pinned footer — long blue notes live in the scroll
+    # canvas so they cannot starve Mode/Options on small Omarchy windows.
+    status = tk.Label(
+        footer,
+        text=_STATUS_IDLE,
+        wraplength=_RIGHT_COL_MIN - 12,
+        justify="left",
+        anchor="nw",
+    )
+    status.pack(fill="x", pady=(4, 0))
+
     options = tk.Frame(parent)
     options.pack(side="top", fill="both", expand=True)
-    tk.Label(options, text="Options", anchor="w").pack(anchor="w")
-    summary = tk.Label(options, text="", wraplength=_RIGHT_COL_MIN - 12, justify="left", anchor="nw")
-    summary.pack(fill="x", pady=(4, 4))
+    about = tk.Label(options, text="About this tool", anchor="w")
+    about.pack(anchor="w")
+    summary = tk.Label(
+        options, text="", wraplength=_RIGHT_COL_MIN - 12, justify="left", anchor="nw"
+    )
+    summary.pack(fill="x", pady=(2, 4))
+    help_body = tk.Text(options, height=12, wrap="word", width=_BUTTON_CHARS)
+    # Packed only when Help is selected (replaces the scroll host).
+    docs_btn = tk.Button(options, text="Open docs in browser", anchor="w")
+    affects_btn = tk.Button(options, text="What this affects", anchor="w")
 
+    # Mode + Options + fields live inside the scroll canvas so short Omarchy
+    # windows cannot pack-unmap the options host (Tk drops later pack slaves).
     host = tk.Frame(options)
     host.pack(fill="both", expand=True)
-    host.grid_rowconfigure(0, weight=1)
+    # Prefer at least ~3 option rows before the footer eats the scroll host.
+    host.configure(height=_MIN_OPTIONS_HOST_PX)
+    host.grid_rowconfigure(0, weight=1, minsize=_MIN_OPTIONS_HOST_PX)
     host.grid_columnconfigure(0, weight=1)
     canvas = tk.Canvas(host, highlightthickness=0, borderwidth=0)
     scroll = tk.Scrollbar(host, orient="vertical", command=canvas.yview)
@@ -1288,15 +1714,59 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
 
     inner = tk.Frame(canvas)
     window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+    mode_label = tk.Label(inner, text="Mode", anchor="w")
+    mode_scan = tk.Radiobutton(
+        inner,
+        text="Scan only (no changes)",
+        value="scan",
+        anchor="w",
+        justify="left",
+        takefocus=1,
+    )
+    mode_apply = tk.Radiobutton(
+        inner,
+        text="Apply changes (update / remove)",
+        value="apply",
+        anchor="w",
+        justify="left",
+        takefocus=1,
+    )
+    options_label = tk.Label(inner, text="Options", anchor="w")
     fields_box = tk.Frame(inner)
-    fields_box.pack(fill="x", anchor="nw")
     checks = tk.Frame(inner)
+    note = tk.Label(
+        inner,
+        text="",
+        wraplength=_RIGHT_COL_MIN - 12,
+        justify="left",
+        anchor="nw",
+    )
+    # Painted with ColorScheme.note so light/dark AlwaysNote blues survive apply_color_scheme.
+    note._ws_role = "note"  # type: ignore[attr-defined]
+    # Default tool chrome order inside the canvas (Help hides these).
+    mode_label.pack(anchor="w", pady=(4, 0))
+    mode_scan.pack(anchor="w")
+    mode_apply.pack(anchor="w")
+    options_label.pack(anchor="w", pady=(6, 0))
+    fields_box.pack(fill="x", anchor="nw")
     checks.pack(fill="x", anchor="nw")
 
     column = RightColumn(
+        about=about,
         summary=summary,
+        help_body=help_body,
+        docs_btn=docs_btn,
+        affects_btn=affects_btn,
+        mode_label=mode_label,
+        mode_scan=mode_scan,
+        mode_apply=mode_apply,
+        options_label=options_label,
         fields_box=fields_box,
         checks=checks,
+        paste_frame=paste_frame,
+        paste_label=paste_label,
+        note=note,
+        status=status,
         buttons=buttons,
         canvas=canvas,
         scrollbar=scroll,
@@ -1525,17 +1995,41 @@ def hide_open_launcher() -> bool:
     return True
 
 
-def reload_catalog(tools: list[ScTool], path: Path) -> str | None:
+def reload_catalog(tools: list[ScTool], path: Path, *, include_help: bool = True) -> str | None:
     """Replace tools with a fresh read of ScToolLauncher.ahk. An error leaves the list as it was."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         return f"Could not reload {path.name}: {exc}"
-    fresh = parse_catalog(text)
+    fresh = parse_catalog(text, include_help=include_help)
     if not fresh:
         return f"No tools were found in {path.name}."
     tools[:] = fresh
     return None
+
+
+def _pack_forget_safe(widget: tk.Misc) -> None:
+    try:
+        widget.pack_forget()
+    except tk.TclError:
+        pass
+
+
+def _set_mapped(widget: tk.Misc, shown: bool, **pack_opts: object) -> None:
+    _pack_forget_safe(widget)
+    if shown:
+        widget.pack(**pack_opts)
+
+
+def _tree_leaf_ids(tree: ttk.Treeview) -> list[str]:
+    """All Treeview item ids under the root (categories, folders, and tool leaves)."""
+    found: list[str] = []
+    stack = list(tree.get_children(""))
+    while stack:
+        item = stack.pop()
+        found.append(str(item))
+        stack.extend(tree.get_children(item))
+    return found
 
 
 def pick_tool(
@@ -1545,11 +2039,17 @@ def pick_tool(
     xauthority: str | None,
     catalog: Path | None = None,
 ) -> ToolChoice | None:
-    """Searchable picker. Scan copies a no-change snippet. Apply copies the change snippet."""
+    """Windows-parity picker: Mode radios + Copy to clipboard; paste format in the right column."""
     from .dialogs import _new_dialog, _place_on_active_monitor
 
     global _open_launcher
-    win = _new_dialog(root, "SC Tool Launcher")
+    # Picker tree includes the Help intro leaf (Windows PopulateToolTree).
+    if catalog is not None and not any("Help" in tool.flags for tool in tools):
+        try:
+            tools[:] = parse_catalog(catalog.read_text(encoding="utf-8"), include_help=True)
+        except (OSError, UnicodeError):
+            pass
+    win = _new_dialog(root, _LAUNCHER_TITLE)
     hide_when_minimized(win)
     win.withdraw()
     _open_launcher = win
@@ -1557,6 +2057,7 @@ def pick_tool(
     result: dict[str, ToolChoice | None] = {"choice": None}
 
     format_var = tk.StringVar(value=load_output_format())
+    mode_var = tk.StringVar(value="scan")
     heading = tk.Label(
         win,
         text=output_format_heading(format_var.get()),
@@ -1564,33 +2065,10 @@ def pick_tool(
         justify="left",
         wraplength=_LEFT_COL_MIN + _RIGHT_COL_MIN,
     )
-    heading.pack(anchor="w", fill="x", padx=10, pady=(10, 2))
-    format_row = tk.Frame(win)
-    format_row.pack(anchor="w", fill="x", padx=10, pady=(0, 4))
-    tk.Label(format_row, text="Paste format", anchor="w").pack(anchor="w")
-    radios = tk.Frame(format_row)
-    radios.pack(anchor="w", fill="x")
-
-    def sync_format_chrome(*_args: object) -> None:
-        fmt = normalize_output_format(format_var.get())
-        if format_var.get() != fmt:
-            format_var.set(fmt)
-        heading.config(text=output_format_heading(fmt))
-        save_output_format(fmt)
-
-    for value, label in output_format_radio_specs():
-        tk.Radiobutton(
-            radios,
-            text=label,
-            value=value,
-            variable=format_var,
-            anchor="w",
-            command=sync_format_chrome,
-        ).pack(anchor="w")
-    format_var.trace_add("write", sync_format_chrome)
+    heading.pack(anchor="w", fill="x", padx=12, pady=(10, 8))
 
     body = tk.Frame(win)
-    body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+    body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
     # Grid: left stays bounded; right takes leftover width so Options/buttons do not clip.
     body.grid_columnconfigure(0, weight=0, minsize=_LEFT_COL_MIN)
     body.grid_columnconfigure(1, weight=1, minsize=_RIGHT_COL_MIN)
@@ -1598,11 +2076,34 @@ def pick_tool(
     left = tk.Frame(body)
     left.grid(row=0, column=0, sticky="nsew")
     right = tk.Frame(body)
-    right.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+    right.grid(row=0, column=1, sticky="nsew", padx=(16, 0))
 
-    tk.Label(left, text="Tool (expand a category)", anchor="w").pack(anchor="w")
+    tools_label = tk.Label(left, text="Tool (expand a category)", anchor="w")
+    tools_label.pack(anchor="w")
     query = tk.StringVar()
-    tk.Entry(left, textvariable=query, width=_SEARCH_ENTRY_CHARS).pack(fill="x", pady=(4, 0))
+    find_entry = tk.Entry(left, textvariable=query, width=_SEARCH_ENTRY_CHARS)
+    find_entry.pack(fill="x", pady=(4, 0))
+    # Cue banner like Windows EM_SETCUEBANNER ("Find a tool or folder").
+    find_showing_cue = {"on": True}
+    query.set(_FIND_PLACEHOLDER)
+
+    def find_focus_in(_event: object = None) -> None:
+        if find_showing_cue["on"]:
+            find_showing_cue["on"] = False
+            query.set("")
+
+    def find_focus_out(_event: object = None) -> None:
+        if not query.get().strip():
+            find_showing_cue["on"] = True
+            query.set(_FIND_PLACEHOLDER)
+
+    def find_query_text() -> str:
+        if find_showing_cue["on"]:
+            return ""
+        return query.get()
+
+    find_entry.bind("<FocusIn>", find_focus_in)
+    find_entry.bind("<FocusOut>", find_focus_out)
 
     frame = tk.Frame(left)
     frame.pack(fill="both", expand=True, pady=(6, 0))
@@ -1622,6 +2123,31 @@ def pick_tool(
     field_vars: dict[str, tk.StringVar] = {}
     field_checks: dict[str, tk.BooleanVar] = {}
     field_texts: dict[str, tk.Text] = {}
+    # Windows ModeScan is Group Checked (AHK Default / first mode).
+    mode_var.set("scan")
+    column.mode_scan.configure(variable=mode_var, value="scan", state="normal")
+    column.mode_apply.configure(variable=mode_var, value="apply", state="normal")
+
+    def sync_format_chrome(*_args: object) -> None:
+        fmt = normalize_output_format(format_var.get())
+        if format_var.get() != fmt:
+            format_var.set(fmt)
+        heading.config(text=output_format_heading(fmt))
+        save_output_format(fmt)
+
+    for child in column.paste_frame.winfo_children():
+        if child is not column.paste_label:
+            child.destroy()
+    for value, label in output_format_radio_specs():
+        tk.Radiobutton(
+            column.paste_frame,
+            text=label,
+            value=value,
+            variable=format_var,
+            anchor="w",
+            command=sync_format_chrome,
+        ).pack(anchor="w")
+    format_var.trace_add("write", sync_format_chrome)
 
     def selected() -> ScTool | None:
         picked = tree.selection()
@@ -1632,10 +2158,26 @@ def pick_tool(
     def checked_options() -> frozenset[str]:
         return frozenset(key for key, var in opt_vars.items() if var.get())
 
-    def choose(scan: bool) -> None:
+    def do_copy(_event: object = None) -> str | None:
+        # Enter inside a multiline Text field inserts a newline (ConnectSecure script).
+        if _event is not None:
+            try:
+                focused = win.focus_get()
+            except tk.TclError:
+                focused = None
+            if focused is not None and focused.winfo_class() == "Text":
+                return None
         tool = selected()
-        if tool is None:
-            return
+        if tool is None or "Help" in tool.flags:
+            # Do not return "break": Treeview needs double-click to expand/collapse folders.
+            return None
+        scan = mode_var.get() != "apply"
+        # Scan-only / run-only: force the only available mode.
+        scan_label, apply_label = mode_labels(tool)
+        if scan_label is None:
+            scan = False
+        elif apply_label is None:
+            scan = True
         options = checked_options()
         values = {key: var.get().strip() for key, var in field_vars.items()}
         values.update({key: "1" if var.get() else "0" for key, var in field_checks.items()})
@@ -1652,65 +2194,64 @@ def pick_tool(
             output_format=fmt,
         )
         win.destroy()
+        return "break" if _event is not None else None
 
-    btn_scan = tk.Button(buttons, command=lambda: choose(True))
-    btn_apply = tk.Button(buttons, command=lambda: choose(False))
+    btn_copy = tk.Button(buttons, text="Copy to clipboard", command=do_copy, default="active")
+    btn_reload = tk.Button(buttons, text="Reload", command=lambda: reload_script())
     btn_cancel = tk.Button(buttons, text="Cancel", command=win.destroy)
-    btn_reload = tk.Button(buttons, command=lambda: reload_script())
 
-    def show_button(button: tk.Button, label: str) -> None:
-        button.config(
-            text=fit_button_label(label),
-            width=_BUTTON_CHARS,
-            anchor="w",
-            justify="left",
-        )
-        button.pack(fill="x", pady=2)
+    def pack_action_buttons(*, show_copy: bool) -> None:
+        for child in buttons.pack_slaves():
+            child.pack_forget()
+        if show_copy:
+            btn_copy.pack(side="left", padx=(0, 8))
+        btn_reload.pack(side="left", padx=(0, 8))
+        btn_cancel.pack(side="left")
 
-    def show_selection(_event: object = None, tool: ScTool | None = None) -> None:
+    def open_docs() -> None:
+        tool = selected()
+        if tool is None:
+            return
+        url = tool_docs_url(tool)
+        if not url:
+            return
+        import webbrowser
+
+        webbrowser.open(url)
+
+    def show_affects() -> None:
+        tool = selected()
+        if tool is None or not tool.affects.strip():
+            return
+        from tkinter import messagebox
+
+        messagebox.showinfo("What this affects", tool.affects.strip(), parent=win)
+
+    column.docs_btn.configure(command=open_docs)
+    column.affects_btn.configure(command=show_affects)
+
+    def fill_option_checks(tool: ScTool, *, scan: bool) -> None:
         for child in checks.winfo_children():
             child.destroy()
-        for child in fields_box.winfo_children():
-            child.destroy()
         opt_vars.clear()
-        field_vars.clear()
-        field_checks.clear()
-        field_texts.clear()
-        btn_scan.pack_forget()
-        btn_apply.pack_forget()
-        btn_cancel.pack_forget()
-        btn_reload.pack_forget()
-        if _event is not None or tool is None and tree.selection():
-            tool = selected()
-        if tool is None and query.get().strip() and not tree.get_children():
-            summary.config(text="No matching tools")
-        else:
-            summary.config(text=tool.summary if tool else "Expand a category and select a tool.")
-        if tool is None:
-            show_button(btn_cancel, "Cancel")
-            show_button(btn_reload, "Reload")
-            sync_option_host_packing(column)
-            sync_right_text_wrap(column)
-            column.refresh_scroll()
-            return
-        scan_label, apply_label = mode_labels(tool)
-        if scan_label:
-            show_button(btn_scan, scan_label)
-        if apply_label:
-            show_button(btn_apply, apply_label)
-        show_button(btn_cancel, "Cancel")
-        show_button(btn_reload, "Reload")
-        _build_fields(tool, fields_box, field_vars, field_checks, field_texts, summary, win)
         for key, label in option_specs(tool):
+            if not option_visible_for_mode(tool, key, scan=scan):
+                continue
             var = tk.BooleanVar(value=key == "SkipIfRunning")
             opt_vars[key] = var
 
             def toggle(changed: str = key) -> None:
                 if "HuntressInstall" not in tool.flags:
                     return
-                if changed == "Force" and opt_vars["Force"].get() and "AutoReboot" in opt_vars:
-                    opt_vars["AutoReboot"].set(False)
-                elif changed == "AutoReboot" and opt_vars["AutoReboot"].get() and "Force" in opt_vars:
+                if changed == "Force" and opt_vars.get("Force") and opt_vars["Force"].get():
+                    if "AutoReboot" in opt_vars:
+                        opt_vars["AutoReboot"].set(False)
+                elif (
+                    changed == "AutoReboot"
+                    and opt_vars.get("AutoReboot")
+                    and opt_vars["AutoReboot"].get()
+                    and "Force" in opt_vars
+                ):
                     opt_vars["Force"].set(False)
 
             tk.Checkbutton(
@@ -1722,13 +2263,180 @@ def pick_tool(
                 variable=var,
                 command=toggle,
             ).pack(anchor="w", fill="x")
-        sync_option_host_packing(column)
+
+    def refresh_mode_chrome(_event: object = None) -> None:
+        """Windows RefreshOptionEnable: Mode click refreshes Note + option visibility."""
+        tool = selected()
+        if tool is None or "Help" in tool.flags:
+            return
+        scan_label, apply_label = mode_labels(tool)
+        if scan_label is None:
+            mode_var.set("apply")
+            scan = False
+        elif apply_label is None:
+            mode_var.set("scan")
+            scan = True
+        else:
+            scan = mode_var.get() != "apply"
+        note_text = tool_note_for_mode(tool, scan=scan)
+        fill_option_checks(tool, scan=scan)
+        pack_scroll_chrome(
+            column, scan_label=scan_label, apply_label=apply_label, note_text=note_text
+        )
+        sync_right_text_wrap(column)
+        column.refresh_scroll()
+        apply_color_scheme(win, scheme)
+
+    column.mode_scan.configure(command=refresh_mode_chrome)
+    column.mode_apply.configure(command=refresh_mode_chrome)
+
+    def show_selection(_event: object = None, tool: ScTool | None = None) -> None:
+        for child in checks.winfo_children():
+            child.destroy()
+        for child in fields_box.winfo_children():
+            child.destroy()
+        opt_vars.clear()
+        field_vars.clear()
+        field_checks.clear()
+        field_texts.clear()
+        if _event is not None or tool is None and tree.selection():
+            tool = selected()
+
+        filtering = bool(find_query_text().strip())
+        if tool is None and filtering and not any(
+            str(item).startswith("tool:")
+            for item in _tree_leaf_ids(tree)
+        ):
+            tools_label.config(text="No matching tools")
+        elif filtering:
+            match_count = sum(1 for item in _tree_leaf_ids(tree) if str(item).startswith("tool:"))
+            if match_count == 1:
+                tools_label.config(text="1 matching tool")
+            else:
+                tools_label.config(text=f"{match_count} matching tools")
+        else:
+            tools_label.config(text="Tool (expand a category)")
+
+        _pack_forget_safe(column.note)
+        footer = column.paste_frame.master
+        for child in list(footer.pack_slaves()):
+            child.pack_forget()
+
+        options = column.summary.master
+        for child in list(options.pack_slaves()):
+            child.pack_forget()
+        column.about.pack(anchor="w")
+
+        if tool is not None and "Help" in tool.flags:
+            column.about.config(text="SC Tool Launcher")
+            column.help_body.delete("1.0", "end")
+            column.help_body.insert("1.0", help_intro_text())
+            column.help_body.pack(fill="both", expand=True, pady=(2, 4))
+            docs = tool_docs_url(tool)
+            if docs:
+                column.docs_btn.config(text="Open launcher docs")
+                # Docs for Help sit under the intro text (outside the empty canvas).
+                column.docs_btn.pack(anchor="w", fill="x", pady=2)
+            pack_action_buttons(show_copy=False)
+            column.status.pack(fill="x", pady=(4, 0))
+            column.status.config(text=_STATUS_IDLE)
+            sync_right_text_wrap(column)
+            apply_color_scheme(win, scheme)
+            return
+
+        summary.pack(fill="x", pady=(2, 4))
+        column.about.config(text="About this tool")
+        if tool is None:
+            summary.config(text="Expand a category and select a tool.")
+        else:
+            summary.config(text=tool.summary)
+
+        scan_label = apply_label = None
+        note_text = ""
+        scan = True
+        if tool is not None:
+            scan_label, apply_label = mode_labels(tool)
+            if scan_label:
+                column.mode_scan.config(text=fit_button_label(scan_label))
+            if apply_label:
+                column.mode_apply.config(text=fit_button_label(apply_label))
+            # Match Windows ModeScan Checked default whenever Scan is available.
+            if scan_label is None:
+                mode_var.set("apply")
+                scan = False
+            else:
+                mode_var.set("scan")
+                scan = True
+            note_text = tool_note_for_mode(tool, scan=scan)
+
+        docs = tool_docs_url(tool) if tool is not None else ""
+        show_affects = bool(tool and tool.affects.strip())
+        if docs:
+            column.docs_btn.config(text="Open docs in browser")
+            column.docs_btn.pack(anchor="w", fill="x", pady=2)
+        if show_affects:
+            column.affects_btn.pack(anchor="w", fill="x", pady=2)
+        column.host.pack(fill="both", expand=True)
+
+        # Footer: paste format + short status (blue note scrolls with Mode/Options).
+        column.paste_frame.pack(anchor="w", fill="x", pady=(4, 0))
+        if tool is not None and "BackstageOnly" in tool.flags:
+            format_var.set("powershell")
+            column.paste_label.config(text="Paste format (PowerShell only)")
+            for child in column.paste_frame.winfo_children():
+                if isinstance(child, tk.Radiobutton) and str(child.cget("value")) in (
+                    "screenconnect",
+                    "automate",
+                ):
+                    _pack_forget_safe(child)
+        else:
+            column.paste_label.config(text="Paste format")
+            present = {
+                str(child.cget("value"))
+                for child in column.paste_frame.winfo_children()
+                if isinstance(child, tk.Radiobutton)
+            }
+            for value, label in output_format_radio_specs():
+                if value in present:
+                    continue
+                tk.Radiobutton(
+                    column.paste_frame,
+                    text=label,
+                    value=value,
+                    variable=format_var,
+                    anchor="w",
+                    command=sync_format_chrome,
+                ).pack(anchor="w")
+            for child in column.paste_frame.winfo_children():
+                if isinstance(child, tk.Radiobutton) and not child.winfo_ismapped():
+                    child.pack(anchor="w")
+
+        # Keep the long idle hint in the window title; packing it in the footer
+        # starves Mode/Options on short Omarchy windows. Help still shows status.
+        column.status.config(text=_STATUS_IDLE)
+        _pack_forget_safe(column.status)
+
+        if tool is None:
+            pack_action_buttons(show_copy=False)
+            column.status.pack(fill="x", pady=(4, 0))
+            pack_scroll_chrome(column, scan_label=None, apply_label=None, note_text="")
+            sync_right_text_wrap(column)
+            column.refresh_scroll()
+            apply_color_scheme(win, scheme)
+            return
+
+        pack_action_buttons(show_copy=True)
+        _build_fields(tool, fields_box, field_vars, field_checks, field_texts, summary, win)
+        fill_option_checks(tool, scan=scan)
+        pack_scroll_chrome(
+            column, scan_label=scan_label, apply_label=apply_label, note_text=note_text
+        )
         sync_right_text_wrap(column)
         column.refresh_scroll()
         apply_color_scheme(win, scheme)
 
     def refill(*_args: object, paint: bool = True) -> None:
-        first_tool = populate_tool_tree(tree, tools, query.get())
+        first_tool = populate_tool_tree(tree, tools, find_query_text())
         if first_tool:
             tree.selection_set(first_tool)
             tree.focus(first_tool)
@@ -1757,7 +2465,7 @@ def pick_tool(
             return
         current = selected()
         name = current.name if current is not None else ""
-        error = reload_catalog(tools, catalog)
+        error = reload_catalog(tools, catalog, include_help=True)
         if error:
             summary.config(text=error)
             apply_color_scheme(win, scheme)
@@ -1767,13 +2475,30 @@ def pick_tool(
             select_named(name)
         show_selection()
 
+    def on_escape(_event: object = None) -> str:
+        # Windows OnLauncherEscape: clear Find first, then close.
+        if find_query_text().strip():
+            find_showing_cue["on"] = True
+            query.set(_FIND_PLACEHOLDER)
+            refill()
+            return "break"
+        win.destroy()
+        return "break"
+
+    def focus_find(_event: object = None) -> str:
+        find_entry.focus_set()
+        find_focus_in()
+        find_entry.selection_range(0, "end")
+        return "break"
+
     def lock_right_column() -> None:
         # Size to the tallest tool so options rarely need a scrollbar on open,
         # while keeping action buttons pinned and the canvas as a shrink fallback.
-        # Width is locked so the column does not collapse (default frame width is 0).
         right.pack_propagate(True)
         tallest = 0
         for tool in tools:
+            if "Help" in tool.flags:
+                continue
             show_selection(tool=tool)
             win.update_idletasks()
             tallest = max(tallest, needed_right_column_height(column))
@@ -1783,32 +2508,40 @@ def pick_tool(
         peer = max(left.winfo_reqheight(), left.winfo_height(), 1)
         overhead = max(win.winfo_reqheight() - max(right.winfo_reqheight(), 1), 0)
         max_h = max(120, win.winfo_screenheight() - 80 - overhead)
+        win.update_idletasks()
+        body_w = max(int(body.winfo_reqwidth()), int(body.winfo_width()), 1)
+        left_w = max(int(left.winfo_reqwidth()), _LEFT_COL_MIN)
         lock_right_column_size(
             right,
             column,
             content_height=tallest,
             peer_height=peer,
             max_height=max_h,
+            max_width=max(body_w - left_w - 16, _RIGHT_COL_MIN),
         )
 
-    # ttk.Treeview keeps a fixed row count; grow/shrink it so the white list fills
-    # the left pane. Idle-coalesced + equality-cached so height mutations cannot
-    # re-enter <Configure> (Hyprland/XWayland RecursionError).
     sync_tree_rows = bind_tree_row_sync(frame, tree)
-    fill_slot: dict[str, object] = {"busy": False, "after_id": None, "last_h": None}
+    fill_slot: dict[str, object] = {"busy": False, "after_id": None, "last": None}
 
     def sync_column_fill() -> None:
-        # Keep the locked right pane matched to the body so left/right share a bottom
-        # edge after window resize, and the options canvas always meets the buttons.
-        # Horizontal split is owned by body grid (left weight 0, right weight 1).
         if fill_slot["busy"]:
             return
         fill_slot["busy"] = True
         try:
             body_h = max(int(body.winfo_height()), 1)
-            if body_h > 1 and fill_slot["last_h"] != body_h and int(right.winfo_height()) != body_h:
-                right.configure(height=body_h)
-                fill_slot["last_h"] = body_h
+            body_w = max(int(body.winfo_width()), 1)
+            left_w = max(int(left.winfo_width()), 1)
+            want_right_w = max(body_w - left_w - 4, 120)
+            fingerprint = (body_h, want_right_w)
+            if body_h > 1 and fill_slot["last"] != fingerprint:
+                opts: dict[str, int] = {}
+                if int(right.winfo_height()) != body_h:
+                    opts["height"] = body_h
+                if int(right.winfo_width()) != want_right_w:
+                    opts["width"] = want_right_w
+                if opts:
+                    right.configure(**opts)
+                fill_slot["last"] = fingerprint
             sync_right_text_wrap(column, max(int(right.winfo_width()), 1))
             sync_tree_rows()
             column.refresh_scroll()
@@ -1818,12 +2551,23 @@ def pick_tool(
     def on_body_configure(_event: object = None) -> None:
         _schedule_idle(body, fill_slot, sync_column_fill)
 
+    # Avoid refill while the cue banner text is in the StringVar.
+    def on_query_write(*_args: object) -> None:
+        if find_showing_cue["on"]:
+            return
+        refill()
+
     refill()
-    query.trace_add("write", refill)
+    query.trace_add("write", on_query_write)
     tree.bind("<<TreeviewSelect>>", show_selection)
-    tree.bind("<Double-Button-1>", lambda _event: choose(btn_scan.winfo_ismapped()) if selected() else None)
+    # Windows Default button is Copy; double-click / Enter copy with the selected Mode.
+    tree.bind("<Double-Button-1>", do_copy)
+    win.bind("<Return>", do_copy)
+    win.bind("<KP_Enter>", do_copy)
     win.protocol("WM_DELETE_WINDOW", win.destroy)
-    win.bind("<Escape>", lambda _event: win.destroy())
+    win.bind("<Escape>", on_escape)
+    win.bind("<Control-f>", focus_find)
+    win.bind("<Control-F>", focus_find)
     body.bind("<Configure>", on_body_configure)
     tree.focus_set()
     lock_right_column()
