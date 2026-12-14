@@ -899,7 +899,7 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "AspKeys" in repair.flags
     assert "InterimMitigate" in repair.flags
     assert "ConvertExplicitKeys" in repair.flags
-    assert repair.ua_ver == "1.3.7"
+    assert repair.ua_ver == "1.3.8"
     short_prefix = (
         "[Net.ServicePointManager]::SecurityProtocol="
         "[Net.ServicePointManager]::SecurityProtocol -bor 3072; "
@@ -921,7 +921,7 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "ProgressPreference" not in plain_cmd
     check = tools["NemesIIS compromise check"]
     assert check.category == "Forensics"
-    assert check.ua_ver == "1.3.7"
+    assert check.ua_ver == "1.3.8"
     check_cmd = build_snippet(check, scan=True).splitlines()[3]
     assert check_cmd.startswith(short_prefix)
     assert (
