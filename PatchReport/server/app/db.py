@@ -326,9 +326,9 @@ def list_latest(
         f"""
         SELECT c.* FROM checkins c
         INNER JOIN (
-            SELECT hostname, product_id, MAX(id) AS max_id
+            SELECT COALESCE(client_name, '') AS client_name, hostname, product_id, MAX(id) AS max_id
             FROM checkins
-            GROUP BY hostname, product_id
+            GROUP BY COALESCE(client_name, ''), hostname, product_id
         ) latest ON c.id = latest.max_id
         {where}
         ORDER BY c.received_at DESC, c.id DESC

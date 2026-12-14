@@ -381,11 +381,15 @@ function Import-NrPatchReport {
 }
 
 function ConvertTo-NrPatchStatus {
-    param([Nullable[int]]$ExitCode, [string]$ResultLine)
+    param([Nullable[int]]$ExitCode, [string]$ResultLine, [string]$Mode = '')
     if ($ResultLine -match 'ALREADY_RUNNING') { return 'error' }
     if ($null -eq $ExitCode) { return 'error' }
     switch ([int]$ExitCode) {
-        0 { return 'patched' }
+        0 {
+            # Check-only / audit-only exit 0 means no change was required, not "patched".
+            if ($Mode -eq 'check-only') { return 'clean' }
+            return 'patched'
+        }
         1 { return 'error' }
         2 { return 'still-needed' }
         3 { return 'restart-needed' }
@@ -410,7 +414,7 @@ function Invoke-NrPatchReport {
         }
         $mode = 'repair'
         if ($CheckOnly -or $AuditAspKeysOnly) { $mode = 'check-only' }
-        $status = ConvertTo-NrPatchStatus -ExitCode $code -ResultLine $ResultLine
+        $status = ConvertTo-NrPatchStatus -ExitCode $code -ResultLine $ResultLine -Mode $mode
         $sumText = if ($Summary) { ($Summary | ConvertTo-Json -Compress -Depth 4) } else { $ResultLine }
         Send-PatchCheckin `
             -ReportUrl $script:NrReportUrl `

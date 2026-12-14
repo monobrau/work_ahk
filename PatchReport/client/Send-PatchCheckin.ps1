@@ -8,7 +8,9 @@
 
 Set-StrictMode -Off
 
-function Write-PatchReportLog {
+# script: scope so importers can dot-source from inside a function and still
+# leave Send-PatchCheckin visible to the caller after the importer returns.
+function script:Write-PatchReportLog {
     param([string]$Message, [string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
     try {
@@ -22,7 +24,7 @@ function Write-PatchReportLog {
     catch { }
 }
 
-function Get-PatchReportTokenFingerprint {
+function script:Get-PatchReportTokenFingerprint {
     param([string]$Token)
     if ([string]::IsNullOrWhiteSpace($Token)) { return '(none)' }
     try {
@@ -40,7 +42,7 @@ function Get-PatchReportTokenFingerprint {
     }
 }
 
-function Resolve-PatchReportConfig {
+function script:Resolve-PatchReportConfig {
     param([string]$Url, [string]$Token, [string]$ClientName)
     $cfgUrl = $Url
     $cfgToken = $Token
@@ -82,7 +84,7 @@ function Resolve-PatchReportConfig {
     }
 }
 
-function Get-PatchReportHostFacts {
+function script:Get-PatchReportHostFacts {
     $facts = [ordered]@{
         Hostname  = $env:COMPUTERNAME
         Domain    = $env:USERDOMAIN
@@ -123,7 +125,7 @@ function Get-PatchReportHostFacts {
     return [pscustomobject]$facts
 }
 
-function Send-PatchCheckin {
+function script:Send-PatchCheckin {
     [CmdletBinding()]
     param(
         [string]$ReportUrl,

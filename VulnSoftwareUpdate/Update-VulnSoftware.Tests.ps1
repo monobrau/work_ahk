@@ -40,7 +40,7 @@ Describe 'Update-VulnSoftware PatchReport wiring' {
     It 'Invoke-VulnPatchReport mocks HTTP via Send-PatchCheckin' {
         . $script:ReporterPath
         $script:PatchCalls = New-Object System.Collections.Generic.List[object]
-        function Send-PatchCheckin {
+        function script:Send-PatchCheckin {
             param(
                 [string]$ReportUrl, [string]$ReportToken, [string]$Client,
                 [string]$ScriptName, [string]$ScriptVersion, [string]$ProductId,
@@ -48,9 +48,11 @@ Describe 'Update-VulnSoftware PatchReport wiring' {
                 [string]$Status, [string]$Summary, [string]$LogPath
             )
             $script:PatchCalls.Add([pscustomobject]@{
-                    ProductId = $ProductId
-                    Status    = $Status
-                    ReportUrl = $ReportUrl
+                    ProductId     = $ProductId
+                    Status        = $Status
+                    ReportUrl     = $ReportUrl
+                    VersionBefore = $VersionBefore
+                    VersionAfter  = $VersionAfter
                 }) | Out-Null
         }
         $block = [regex]::Match($script:Content, '(?ms)(function ConvertTo-VulnPatchStatus\s*\{.*?^})').Groups[1].Value
@@ -65,13 +67,14 @@ Describe 'Update-VulnSoftware PatchReport wiring' {
         $Client = 'Acme'
         $ScriptVersion = '1.4.14'
         $script:VulnReportLog = Join-Path $TestDrive 'pr.log'
-        function Import-VulnPatchReport { $true }
         Invoke-VulnPatchReport -ProductId 'SevenZip' -Status 'UPDATED' -Detail 'ok' `
             -InstalledVersion '24.08' -TargetVersion '24.08'
         $script:PatchCalls.Count | Should -Be 1
         $script:PatchCalls[0].ProductId | Should -Be 'SevenZip'
         $script:PatchCalls[0].Status | Should -Be 'patched'
         $script:PatchCalls[0].ReportUrl | Should -Be 'https://patchreport.lab.river-run.com'
+        $script:PatchCalls[0].VersionBefore | Should -Be ''
+        $script:PatchCalls[0].VersionAfter | Should -Be '24.08'
     }
 }
 

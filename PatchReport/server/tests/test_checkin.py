@@ -87,8 +87,12 @@ def test_checkin_token_cannot_read_dashboard(client):
 
 def test_checkin_body_size_limit(client):
     c, _main, db = client
-    huge = {"hostname": "PC1", "status": "clean", "summary": "x" * (db.MAX_BODY_BYTES + 10)}
-    res = c.post("/api/checkin", json=huge, headers=_auth())
+    # Content-Length alone should reject before reading.
+    res = c.post(
+        "/api/checkin",
+        content=b"{}",
+        headers={**_auth(), "Content-Type": "application/json", "Content-Length": str(db.MAX_BODY_BYTES + 1)},
+    )
     assert res.status_code == 413
 
 

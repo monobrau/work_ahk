@@ -67,6 +67,44 @@ def test_history_filter_by_client(client):
     assert "<td>A</td>" not in page.text
 
 
+def test_latest_keeps_same_hostname_per_client(client):
+    c, _main, _db = client
+    headers = {"Authorization": "Bearer test-checkin-token"}
+    assert c.post(
+        "/api/checkin",
+        json={"hostname": "SAME", "client": "Acme", "product_id": "SevenZip", "status": "patched"},
+        headers=headers,
+    ).status_code == 200
+    assert c.post(
+        "/api/checkin",
+        json={"hostname": "SAME", "client": "Beta", "product_id": "SevenZip", "status": "still-needed"},
+        headers=headers,
+    ).status_code == 200
+    _login(c)
+    acme = c.get("/?view=latest&client=Acme")
+    beta = c.get("/?view=latest&client=Beta")
+    assert "patched" in acme.text
+    assert "still-needed" in beta.text
+
+
+def test_csv_neutralizes_formula_cells(client):
+    c, _main, _db = client
+    headers = {"Authorization": "Bearer test-checkin-token"}
+    assert c.post(
+        "/api/checkin",
+        json={
+            "hostname": "PC1",
+            "status": "clean",
+            "product_id": "X",
+            "summary": "=cmd|'/c calc'!A1",
+        },
+        headers=headers,
+    ).status_code == 200
+    _login(c)
+    csv_text = c.get("/export.csv?view=history").text
+    assert "'=cmd|'/c calc'!A1" in csv_text or csv_text.count("=cmd") == 0 or "'=" in csv_text
+
+
 def test_logout_requires_csrf(client):
     c, _main, _db = client
     csrf = _login(c)

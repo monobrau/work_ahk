@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import secrets
 import time
@@ -160,6 +161,13 @@ def validate_checkin_body(payload: dict[str, Any]) -> dict[str, Any]:
 
 def query_filters(request: Request) -> dict[str, Any]:
     q = request.query_params
+    view = (q.get("view") or "latest").strip() or "latest"
+    raw_limit = (q.get("limit") or "").strip()
+    try:
+        limit = int(raw_limit) if raw_limit else (2000 if view == "history" else 500)
+    except ValueError:
+        limit = 2000 if view == "history" else 500
+    limit = max(1, min(limit, 5000))
     return {
         "client": (q.get("client") or "").strip(),
         "product": (q.get("product") or "").strip(),
@@ -167,7 +175,8 @@ def query_filters(request: Request) -> dict[str, Any]:
         "date_from": (q.get("date_from") or "").strip(),
         "date_to": (q.get("date_to") or "").strip(),
         "outstanding": (q.get("view") or "") == "outstanding" or (q.get("outstanding") or "") == "1",
-        "view": (q.get("view") or "latest").strip() or "latest",
+        "view": view,
+        "limit": limit,
     }
 
 
@@ -179,11 +188,20 @@ def rows_for_filters(conn: Any, filters: dict[str, Any]) -> list[dict[str, Any]]
         "date_from": filters["date_from"],
         "date_to": filters["date_to"],
         "outstanding": filters["outstanding"] or filters["view"] == "outstanding",
+        "limit": filters.get("limit", 500),
     }
     if filters["view"] == "history":
         return db.list_history(conn, **common)
     # latest + outstanding both use latest-per-device-product
     return db.list_latest(conn, **common)
+
+
+def _csv_cell(value: Any) -> str:
+    """Neutralize formula-leading values so spreadsheet apps do not evaluate them."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
 
 
 def csv_response(rows: list[dict[str, Any]], filename: str) -> StreamingResponse:
@@ -214,7 +232,7 @@ def csv_response(rows: list[dict[str, Any]], filename: str) -> StreamingResponse
     writer = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow({k: row.get(k, "") for k in fields})
+        writer.writerow({k: _csv_cell(row.get(k, "")) for k in fields})
     data = buf.getvalue().encode("utf-8")
 
     def gen():
@@ -238,11 +256,24 @@ async def checkin(request: Request) -> dict[str, Any]:
     require_checkin_token(request)
     ip = client_ip(request)
     check_rate_limit(ip)
-    raw = await request.body()
-    if len(raw) > db.MAX_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="Body too large")
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > db.MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Body too large")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+    # Stream with a hard cap so missing/lying Content-Length cannot allocate unboundedly.
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > db.MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Body too large")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     try:
-        payload = await request.json()
+        payload = json.loads(raw.decode("utf-8") if raw else "null")
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON") from exc
     fields = validate_checkin_body(payload)
@@ -312,6 +343,12 @@ def dashboard(request: Request) -> Response:
         clients = db.distinct_values(conn, "client_name")
         products = db.distinct_values(conn, "product_id")
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    truncated = ""
+    if len(rows) >= filters["limit"]:
+        truncated = (
+            f" (showing newest {filters['limit']}; "
+            f"raise limit= up to 5000 or narrow the date filter)"
+        )
     html = (
         html.replace("{{CSRF}}", csrf)
         .replace("{{USER}}", _escape(user["display_name"] or user["username"]))
@@ -325,6 +362,7 @@ def dashboard(request: Request) -> Response:
         .replace("{{VIEW_OUTSTANDING}}", "selected" if filters["view"] == "outstanding" else "")
         .replace("{{ROWS}}", _rows_html(rows))
         .replace("{{COUNT}}", str(len(rows)))
+        .replace("{{TRUNCATED}}", truncated)
         .replace("{{EXPORT_QS}}", urlencode({k: v for k, v in {
             "view": filters["view"],
             "client": filters["client"],
@@ -333,6 +371,7 @@ def dashboard(request: Request) -> Response:
             "date_from": filters["date_from"],
             "date_to": filters["date_to"],
             "outstanding": "1" if filters["outstanding"] else "",
+            "limit": str(filters["limit"]),
         }.items() if v}))
     )
     return HTMLResponse(html)

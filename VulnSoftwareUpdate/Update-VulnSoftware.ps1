@@ -174,6 +174,9 @@ function Invoke-VulnPatchReport {
         if (-not (Import-VulnPatchReport)) { return }
         $mode = if ($CheckOnly) { 'check-only' } else { 'update' }
         $reportStatus = ConvertTo-VulnPatchStatus -Status $Status
+        # Add-Result's InstalledVersion is post-update for UPDATED; do not invent a before.
+        $versionBefore = if ($Status -eq 'UPDATED') { '' } else { $InstalledVersion }
+        $versionAfter = if ($Status -in @('UPDATED', 'UP_TO_DATE')) { $InstalledVersion } else { $TargetVersion }
         Send-PatchCheckin `
             -ReportUrl $ReportUrl `
             -ReportToken $ReportToken `
@@ -182,8 +185,8 @@ function Invoke-VulnPatchReport {
             -ScriptVersion $ScriptVersion `
             -ProductId $ProductId `
             -Mode $mode `
-            -VersionBefore $InstalledVersion `
-            -VersionAfter $(if ($Status -eq 'UPDATED') { $InstalledVersion } else { $TargetVersion }) `
+            -VersionBefore $versionBefore `
+            -VersionAfter $versionAfter `
             -Status $reportStatus `
             -Summary $Detail `
             -LogPath $script:VulnReportLog
