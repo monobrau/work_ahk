@@ -58,7 +58,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.17'
+$ScriptVersion = '1.4.18'
 # Bump whenever the catalog changes (new Id, floor, URL, or Method). Launchers read this.
 $CatalogUpdated = '2026-12-14'
 $MyToolsRepo = 'monobrau/work_ahk'
@@ -1881,19 +1881,91 @@ function Install-TeamViewerSilent {
     return $code
 }
 
-function Restart-TeamViewerService {
+function Get-TeamViewerServiceStartType {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return 'Unknown' }
+    $filter = ("Name='{0}'" -f ($Name -replace "'", "''"))
+    try {
+        $cim = Get-CimInstance -ClassName Win32_Service -Filter $filter -ErrorAction SilentlyContinue
+        if ($cim -and $cim.StartMode) { return [string]$cim.StartMode }
+    }
+    catch { }
+    try {
+        $wmi = Get-WmiObject -Class Win32_Service -Filter $filter -ErrorAction SilentlyContinue
+        if ($wmi -and $wmi.StartMode) { return [string]$wmi.StartMode }
+    }
+    catch { }
+    try {
+        $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if ($svc -and ($null -ne $svc.StartType)) { return [string]$svc.StartType }
+    }
+    catch { }
+    return 'Unknown'
+}
+
+function Get-TeamViewerServiceSnapshot {
+    # Capture Status/StartType before the installer. Do not wrap List[object] in @().
+    $list = New-Object System.Collections.Generic.List[object]
     foreach ($name in @('TeamViewer', 'TeamViewer_Service')) {
         $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
         if (-not $svc) { continue }
+        $status = [string]$svc.Status
+        $startType = Get-TeamViewerServiceStartType -Name $svc.Name
+        [void]$list.Add([pscustomobject]@{
+                Name       = [string]$svc.Name
+                Status     = $status
+                StartType  = $startType
+                WasRunning = ($status -eq 'Running')
+            })
+    }
+    return $list.ToArray()
+}
+
+function Test-TeamViewerServiceShouldRestart {
+    param($PriorSnapshot)
+    foreach ($p in @($PriorSnapshot)) {
+        if ($null -eq $p) { continue }
+        if ($p -is [string] -or $p -is [ValueType]) { continue }
+        if ($p.WasRunning) { return $true }
+    }
+    return $false
+}
+
+function Sync-TeamViewerServiceAfterUpdate {
+    param($PriorSnapshot)
+    # Only restart/start if the service was Running before the update.
+    # Never change StartType (Disabled/Manual stay as the host configured them).
+    $priors = @($PriorSnapshot)
+    if (-not (Test-TeamViewerServiceShouldRestart -PriorSnapshot $priors)) {
+        if ($priors.Count -eq 0) {
+            Write-VulnLog 'TeamViewer service not found before update; leaving service state as is.' 'INFO'
+        }
+        else {
+            foreach ($p in $priors) {
+                if ($null -eq $p -or ($p -is [string]) -or ($p -is [ValueType])) { continue }
+                Write-VulnLog ("TeamViewer service was {0}/{1} before update; leaving it as is" -f $p.Status, $p.StartType) 'INFO'
+            }
+        }
+        return $false
+    }
+
+    foreach ($p in $priors) {
+        if ($null -eq $p -or -not $p.WasRunning) { continue }
+        $svc = Get-Service -Name $p.Name -ErrorAction SilentlyContinue
+        if (-not $svc) { continue }
         try {
-            Write-VulnLog ("Restarting service {0}" -f $svc.Name)
-            Restart-Service -Name $svc.Name -Force -ErrorAction Stop
+            Write-VulnLog ("Restarting service {0} (was Running/{1} before update)" -f $svc.Name, $p.StartType)
+            if ($svc.Status -eq 'Running') {
+                Restart-Service -Name $svc.Name -Force -ErrorAction Stop
+            }
+            else {
+                Start-Service -Name $svc.Name -ErrorAction Stop
+            }
             return $true
         }
         catch {
             Write-VulnLog ("Service restart failed for {0}: {1}" -f $svc.Name, $_.Exception.Message) 'WARN'
             try {
-                Stop-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue
                 Start-Service -Name $svc.Name -ErrorAction SilentlyContinue
                 return $true
             }
@@ -2005,12 +2077,13 @@ function Invoke-TeamViewerCatalogItem {
     $workDir = Join-Path $env:ProgramData 'VulnSoftwareUpdate\TeamViewer'
     $updatedOk = $false
     $detailExtra = ''
+    $svcSnap = Get-TeamViewerServiceSnapshot
     try {
         $fileName = [IO.Path]::GetFileName(([Uri]$target.Url).AbsolutePath)
         if ([string]::IsNullOrWhiteSpace($fileName)) { $fileName = 'TeamViewer_Setup.exe' }
         $installer = Save-TeamViewerInstaller -Url $target.Url -WorkDir $workDir -FileName $fileName
         $code = Install-TeamViewerSilent -Path $installer
-        Restart-TeamViewerService | Out-Null
+        Sync-TeamViewerServiceAfterUpdate -PriorSnapshot $svcSnap | Out-Null
         Start-Sleep -Seconds 3
         $after = Get-TeamViewerInstall
         if ($after -and $after.Version -and -not (Test-VulnVersionOlder -Left $after.Version -Right $target.FixedVersion)) {
@@ -2033,7 +2106,7 @@ function Invoke-TeamViewerCatalogItem {
             $updatedOk = $true
             $detailExtra = ($detailExtra + ' ' + $wg.Detail).Trim()
             if ($wg.Install) { $install = $wg.Install }
-            Restart-TeamViewerService | Out-Null
+            Sync-TeamViewerServiceAfterUpdate -PriorSnapshot $svcSnap | Out-Null
         }
         else {
             $detailExtra = ($detailExtra + ' ' + $wg.Detail).Trim()
