@@ -1451,8 +1451,7 @@ function Get-TeamViewerInstall {
 
     if ($rows.Count -eq 0) { return $null }
 
-    # Prefer Host when both Full and Host appear (corporate Host is the managed endpoint).
-    $pick = @($rows | Sort-Object @{ Expression = { if ($_.Edition -eq 'Host') { 0 } else { 1 } } }, DisplayVersion -Descending | Select-Object -First 1)[0]
+    $pick = Select-TeamViewerPreferredInstall -Rows @($rows)
     $exePath = [string]$pick.ExePath
     if (-not $exePath -and $pick.InstallLocation) {
         $candidate = Join-Path $pick.InstallLocation 'TeamViewer.exe'
@@ -1487,6 +1486,20 @@ function Get-TeamViewerInstall {
         ClientId        = [string]$hints.ClientId
         Corporate       = $corporate
     }
+}
+
+function Select-TeamViewerPreferredInstall {
+    param([object[]]$Rows)
+    if (-not $Rows -or $Rows.Count -eq 0) { return $null }
+    # Prefer Host when both Full and Host appear (corporate Host is the managed endpoint).
+    # Do not use a single -Descending Sort-Object: that reverses a numeric edition key too.
+    $hostRows = @($Rows | Where-Object { $_.Edition -eq 'Host' })
+    $pool = if ($hostRows.Count -gt 0) { $hostRows } else { @($Rows) }
+    return @(
+        $pool |
+            Sort-Object @{ Expression = { ConvertTo-VulnVersion ([string]$_.DisplayVersion) }; Descending = $true } |
+            Select-Object -First 1
+    )[0]
 }
 
 function Find-TeamViewerPortableOrQs {
@@ -1526,7 +1539,42 @@ function Get-TeamViewerFixedTarget {
     $edition = if ($Edition -eq 'Host') { 'Host' } else { 'Full' }
     $arch = if ($Arch -eq 'arm64') { 'arm64' } elseif ($Arch -eq 'x86') { 'x86' } else { 'x64' }
 
-    if ($LegacyOs) {
+    if (-not $InstalledVersion) {
+        if ($LegacyOs) {
+            # Unparsed install on Win7/8: target the legacy 15.64 fixed build.
+            $file = if ($edition -eq 'Host') {
+                if ($arch -eq 'x64') { 'TeamViewer_Host_Setup_x64.exe' } else { 'TeamViewer_Host_Setup.exe' }
+            }
+            else {
+                if ($arch -eq 'x64') { 'TeamViewer_Setup_x64.exe' } else { 'TeamViewer_Setup.exe' }
+            }
+            return [pscustomobject]@{
+                Branch         = '15.64'
+                FixedVersion   = [version]'15.64.12'
+                FixedText      = '15.64.12'
+                CanDownload    = $true
+                ManualReason   = ''
+                Url            = ("https://download.teamviewer.com/download/version_15x/15.64.12/{0}" -f $file)
+                WingetId       = if ($edition -eq 'Host') { 'TeamViewer.TeamViewer.Host' } else { 'TeamViewer.TeamViewer' }
+                SessionWarning = $true
+            }
+        }
+        return [pscustomobject]@{
+            Branch         = 'unknown'
+            FixedVersion   = $null
+            FixedText      = ''
+            CanDownload    = $false
+            ManualReason   = 'Installed TeamViewer version could not be parsed.'
+            Url            = ''
+            WingetId       = ''
+            SessionWarning = $true
+        }
+    }
+
+    $major = [int]$InstalledVersion.Major
+    # Win7/8 only pins the 15.64 line. 13.x/14.x Full stay MANUAL (in-product); Host keeps
+    # its own downloadable floors below. Never silently jump those Full clients to 15.64.12.
+    if ($LegacyOs -and $major -eq 15) {
         $fixed = [version]'15.64.12'
         $file = if ($edition -eq 'Host') {
             if ($arch -eq 'x64') { 'TeamViewer_Host_Setup_x64.exe' } else { 'TeamViewer_Host_Setup.exe' }
@@ -1546,20 +1594,6 @@ function Get-TeamViewerFixedTarget {
         }
     }
 
-    if (-not $InstalledVersion) {
-        return [pscustomobject]@{
-            Branch         = 'unknown'
-            FixedVersion   = $null
-            FixedText      = ''
-            CanDownload    = $false
-            ManualReason   = 'Installed TeamViewer version could not be parsed.'
-            Url            = ''
-            WingetId       = ''
-            SessionWarning = $true
-        }
-    }
-
-    $major = [int]$InstalledVersion.Major
     if ($major -eq 15) {
         $fixed = [version]'15.84.7'
         if ($arch -eq 'arm64') {
@@ -1920,6 +1954,7 @@ Write-VulnLog ("User: {0} | CheckOnly={1} Force={2} IncludeBrowsers={3}" -f `
 if ($script:VulnLogFile) { Write-VulnLog ("Full log: {0}" -f $script:VulnLogFile) }
 
 $catalog = @(Get-VulnCatalog)
+$runCatalog = $true
 
 if ($List) {
     Write-Host ''
@@ -1931,39 +1966,43 @@ if ($List) {
     }
     $finalCode = 0
     Write-Host (Format-VulnResultLine -ExitCode 0 -TeamViewer 'n/a')
-    return
+    $runCatalog = $false
 }
 
-$selected = $catalog
-if ($Product -and $Product.Count -gt 0) {
-    # Support -Product A,B,C (single string) and -Product A -Product B
-    # Explicit -Product Chrome/Edge/Firefox does not require -IncludeBrowsers.
-    $wanted = @(
-        $Product |
-            ForEach-Object { $_ -split ',' } |
-            ForEach-Object { $_.Trim() } |
-            Where-Object { $_ }
-    )
-    $selected = @($catalog | Where-Object { $wanted -contains $_.Id })
-    $missing = @($wanted | Where-Object { $id = $_; -not ($catalog | Where-Object { $_.Id -eq $id }) })
-    foreach ($m in $missing) {
-        Write-VulnLog ("Unknown catalog Id: {0} (use -List)" -f $m) 'WARN'
+$selected = @()
+if ($runCatalog) {
+    $selected = $catalog
+    if ($Product -and $Product.Count -gt 0) {
+        # Support -Product A,B,C (single string) and -Product A -Product B
+        # Explicit -Product Chrome/Edge/Firefox does not require -IncludeBrowsers.
+        $wanted = @(
+            $Product |
+                ForEach-Object { $_ -split ',' } |
+                ForEach-Object { $_.Trim() } |
+                Where-Object { $_ }
+        )
+        $selected = @($catalog | Where-Object { $wanted -contains $_.Id })
+        $missing = @($wanted | Where-Object { $id = $_; -not ($catalog | Where-Object { $_.Id -eq $id }) })
+        foreach ($m in $missing) {
+            Write-VulnLog ("Unknown catalog Id: {0} (use -List)" -f $m) 'WARN'
+        }
+        if ($selected.Count -eq 0) {
+            Write-VulnLog 'No matching catalog products.' 'ERROR'
+            $finalCode = 1
+            Write-Host (Format-VulnResultLine -ExitCode 1 -Errors 1 -TeamViewer 'n/a')
+            $runCatalog = $false
+        }
     }
-    if ($selected.Count -eq 0) {
-        Write-VulnLog 'No matching catalog products.' 'ERROR'
-        $finalCode = 1
-        Write-Host (Format-VulnResultLine -ExitCode 1 -Errors 1 -TeamViewer 'n/a')
-        return
+    elseif (-not $IncludeBrowsers) {
+        $selected = @($catalog | Where-Object { $_.OptionalGroup -ne 'Browsers' })
+        Write-VulnLog 'Browsers (Chrome/Edge/Firefox) skipped by default. Pass -IncludeBrowsers or -Product Chrome,Edge,Firefox to opt in.'
     }
-}
-elseif (-not $IncludeBrowsers) {
-    $selected = @($catalog | Where-Object { $_.OptionalGroup -ne 'Browsers' })
-    Write-VulnLog 'Browsers (Chrome/Edge/Firefox) skipped by default. Pass -IncludeBrowsers or -Product Chrome,Edge,Firefox to opt in.'
-}
-else {
-    Write-VulnLog 'IncludeBrowsers enabled - Chrome/Edge/Firefox will be assessed (updates may close open browser sessions).' 'WARN'
+    else {
+        Write-VulnLog 'IncludeBrowsers enabled - Chrome/Edge/Firefox will be assessed (updates may close open browser sessions).' 'WARN'
+    }
 }
 
+if ($runCatalog) {
 $installedApps = @(Get-InstalledApps)
 $winget = Get-WingetPath
 if ($winget) {
@@ -2240,6 +2279,7 @@ Write-Host ''
 Write-Host $summary
 Write-Host ''
 Write-VulnLog $resultLine
+} # if ($runCatalog)
 }
 finally {
     Close-VulnLog

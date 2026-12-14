@@ -38,6 +38,29 @@ Describe 'TeamViewer fixed-version branch selection' {
         $t.Url | Should -Match 'version_15x/15\.64\.12/TeamViewer_Host_Setup_x64\.exe'
     }
 
+    It 'keeps 14.7 Full MANUAL even on Win7/8 (does not jump to 15.64.12)' {
+        $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'14.7.10000') -Edition Full -Arch x64 -LegacyOs:$true
+        $t.Branch | Should -Be '14.7'
+        $t.FixedText | Should -Be '14.7.48883'
+        $t.CanDownload | Should -BeFalse
+        $t.ManualReason | Should -Match 'in-product update only'
+        $t.Url | Should -BeNullOrEmpty
+    }
+
+    It 'keeps 13.2 Full MANUAL on Win7/8' {
+        $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'13.2.10000') -Edition Full -Arch x86 -LegacyOs:$true
+        $t.CanDownload | Should -BeFalse
+        $t.FixedText | Should -Be '13.2.36233'
+        $t.ManualReason | Should -Match 'in-product update only'
+    }
+
+    It 'still downloads 14.7 Host on Win7/8 to the 14.7 floor' {
+        $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'14.7.10000') -Edition Host -Arch x86 -LegacyOs:$true
+        $t.CanDownload | Should -BeTrue
+        $t.FixedText | Should -Be '14.7.48883'
+        $t.Url | Should -Match 'version_14x/TeamViewer_Host_Setup\.exe'
+    }
+
     It 'marks 14.7 Full Client as MANUAL in-product only' {
         $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'14.7.10000') -Edition Full -Arch x64 -LegacyOs:$false
         $t.Branch | Should -Be '14.7'
@@ -68,6 +91,27 @@ Describe 'TeamViewer fixed-version branch selection' {
         $t = Get-TeamViewerFixedTarget -InstalledVersion ([version]'12.0.5') -Edition Full -Arch x64 -LegacyOs:$false
         $t.CanDownload | Should -BeFalse
         $t.ManualReason | Should -Match 'Unsupported TeamViewer major 12'
+    }
+}
+
+Describe 'TeamViewer preferred install selection' {
+    It 'prefers Host over Full even when Full has a higher DisplayVersion' {
+        $rows = @(
+            [pscustomobject]@{ Edition = 'Full'; DisplayVersion = '15.84.7'; DisplayName = 'TeamViewer' }
+            [pscustomobject]@{ Edition = 'Host'; DisplayVersion = '15.70.0'; DisplayName = 'TeamViewer Host' }
+        )
+        $pick = Select-TeamViewerPreferredInstall -Rows $rows
+        $pick.Edition | Should -Be 'Host'
+        $pick.DisplayVersion | Should -Be '15.70.0'
+    }
+
+    It 'picks the newest Host when multiple Host rows exist' {
+        $rows = @(
+            [pscustomobject]@{ Edition = 'Host'; DisplayVersion = '15.60.0'; DisplayName = 'TeamViewer Host' }
+            [pscustomobject]@{ Edition = 'Host'; DisplayVersion = '15.70.0'; DisplayName = 'TeamViewer Host' }
+        )
+        $pick = Select-TeamViewerPreferredInstall -Rows $rows
+        $pick.DisplayVersion | Should -Be '15.70.0'
     }
 }
 
