@@ -53,20 +53,26 @@
     -CheckOnly when IIS is installed.
 
 .PARAMETER RotateAspKeys
-    After both NemesIIS patches are confirmed installed, rotate AutoGenKeys (delete after
-    backup) and static machineKey values (regenerate). Off by default. Skipped on
-    Exchange / SharePoint / RDS / Cluster hosts unless the matching -Ignore* switch is set.
+    After both NemesIIS patches are confirmed installed, rotate AutoGenKeys (backup then
+    clear AutoGen value names while keeping the ACL-protected subkey) and static machineKey
+    values (regenerate). Off by default. Skipped on Exchange / SharePoint / RDS / Cluster
+    hosts unless the matching -Ignore* switch is set.
 
 .PARAMETER AspKeysOnly
     Skip Windows Update / .NET patching and reboot scheduling. Run only the ASP.NET key
     audit and/or rotation (combine with -AuditAspKeys and/or -RotateAspKeys). After
-    rotation, IIS application pools are recycled so new keys take effect.
+    rotation, IIS application pools are recycled so new keys take effect. Rotation still
+    refuses when NemesIIS patches are Missing/PendingRestart, a reboot is pending
+    (CBS/WU), or a stale w3wp holds the old System.Web.dll; audit-only remains read-only
+    on unpatched hosts and reports patch/reboot status.
 
 .PARAMETER AuditAspKeysOnly
-    Convenience for -AspKeysOnly -AuditAspKeys.
+    Convenience for -AspKeysOnly -AuditAspKeys. Works on unpatched servers (read-only).
 
 .PARAMETER RotateAspKeysOnly
     Convenience for -AspKeysOnly -RotateAspKeys (implies a post-rotation app-pool recycle).
+    Refuses to rotate until patches are Active and no reboot is pending; never installs
+    patches or reboots.
 
 .PARAMETER InterimMitigate
     Opt-in interim mitigation for CVE-2026-145705 (iis2bleed): sets EnableHttp2Tls,
@@ -136,7 +142,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.8'
+$ScriptVersion = '1.3.10'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -1762,29 +1768,52 @@ function Get-NrUnloadedAutoGenCandidates {
     return $cands
 }
 
-function Get-NrAutoGenFindingFromItem {
-    param($Item)
+function Get-NrAutoGenMaterialFingerprint {
+    # Fingerprint actual AutoGen value bytes/strings (short SHA-256). Never logs raw material.
+    param([string]$PsPath)
     $materialParts = New-Object System.Collections.Generic.List[string]
     try {
-        $props = Get-ItemProperty -LiteralPath $Item.Path -ErrorAction SilentlyContinue
+        $props = Get-ItemProperty -LiteralPath $PsPath -ErrorAction SilentlyContinue
         if ($props) {
-            foreach ($p in $props.PSObject.Properties) {
+            foreach ($p in @($props.PSObject.Properties | Sort-Object Name)) {
                 if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
                 $val = $p.Value
-                # Fingerprint only -- never log or return raw key bytes/secrets.
-                if ($val -is [byte[]]) { $materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
-                elseif ($null -ne $val) { $materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
+                if ($val -is [byte[]]) { [void]$materialParts.Add((Get-NrSha256Fingerprint -Material $val -HexChars 64)) }
+                elseif ($null -ne $val) { [void]$materialParts.Add((Get-NrSha256Fingerprint -Material ([string]$val) -HexChars 64)) }
             }
         }
     } catch { }
-    $fpSeed = if ($materialParts.Count) { ($materialParts -join '|') } else { $Item.RegPath }
+    if ($materialParts.Count -eq 0) { return '-' }
+    return (Get-NrSha256Fingerprint -Material ($materialParts -join '|'))
+}
+
+function Clear-NrAutoGenKeyValues {
+    # Delete AutoGen value names only (AutoGenKeyV4 / AutoGenKey / CreationTime / Format / ...).
+    # Keep the subkey and its ACL so ASP.NET / WAS can persist regenerated keys after recycle.
+    # Removing the whole key leaves keys only in memory until iisreset/reboot recreates the ACL'd key.
+    param([string]$PsPath)
+    $removed = New-Object System.Collections.Generic.List[string]
+    $props = Get-ItemProperty -LiteralPath $PsPath -ErrorAction Stop
+    foreach ($p in @($props.PSObject.Properties)) {
+        if ($p.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
+        Remove-ItemProperty -LiteralPath $PsPath -Name $p.Name -Force -ErrorAction Stop
+        [void]$removed.Add([string]$p.Name)
+    }
+    return @($removed.ToArray())
+}
+
+function Get-NrAutoGenFindingFromItem {
+    param($Item)
+    # Fingerprint AutoGen value material when present; empty keys use a labeled path id (not raw secrets).
+    $fp = Get-NrAutoGenMaterialFingerprint -PsPath $Item.Path
+    if ($fp -eq '-') { $fp = ('pathid:{0}' -f (Get-NrSha256Fingerprint -Material $Item.RegPath)) }
     return [pscustomobject]@{
         Type = 'AutoGenKeys'
         Path = $Item.RegPath
         RegistryPath = $Item.Path
         Validation = 'AutoGen'
         Decryption = 'AutoGen'
-        Fingerprint = (Get-NrSha256Fingerprint -Material $fpSeed)
+        Fingerprint = $fp
         Action = 'audited'
         Framework = $Item.Framework
         Sid = $Item.Sid
@@ -1993,6 +2022,8 @@ function Test-NrPatchesReadyForAspKeyRotation {
     )
     # Refuse when either patch is PendingRestart -- rotating while vulnerable code is still
     # loaded in memory leaves the server exploitable. Reboot first, then -RotateAspKeysOnly.
+    # AspKeysOnlyMode no longer skips KB/UBR confirm: -RotateAspKeysOnly must refuse Missing
+    # the same way combined mode does (parameter kept for existing call sites).
     if ($OobStatus -eq 'PendingRestart') {
         return [pscustomobject]@{
             Ready = $false
@@ -2007,10 +2038,7 @@ function Test-NrPatchesReadyForAspKeyRotation {
             Reason = ("stale w3wp.exe still running (PID {0}) started before System.Web.dll LastWriteTime -- recycle/reboot first so patched ASP.NET is loaded, then run -RotateAspKeysOnly. Rotating keys while vulnerable code is still loaded leaves the server exploitable." -f $ids)
         }
     }
-    if ($AspKeysOnlyMode) {
-        # AspKeysOnly still honors PendingRestart / stale-w3wp gates above; skip only the KB confirm.
-        return [pscustomobject]@{ Ready = $true; Reason = 'AspKeysOnly mode (KB patch confirm skipped; PendingRestart/stale-w3wp gates applied)' }
-    }
+    $null = $AspKeysOnlyMode  # retained for callers; KB confirm is always applied
     $oobOk = ($OobStatus -eq 'Active')
     $dotnetOk = ([string]$DotnetCode -eq '0')
     if ($oobOk -and $dotnetOk) {
@@ -2020,6 +2048,130 @@ function Test-NrPatchesReadyForAspKeyRotation {
     if (-not $oobOk) { $parts += "OOB status=$OobStatus" }
     if (-not $dotnetOk) { $parts += "dotnetCode=$DotnetCode" }
     return [pscustomobject]@{ Ready = $false; Reason = ('patches not confirmed ({0})' -f ($parts -join '; ')) }
+}
+
+function Resolve-NrAspKeysOnlyDotnetCode {
+    # Map System.Web inventory + KB/WU to DotNetUpdate-style codes for AspKeysOnly.
+    # When the v4 floor is unpinned (.NET 4.6.x), file versions are not authoritative --
+    # require KB/WU confirmation (or OOB Active, which carries the Framework fix on Server 2016).
+    param(
+        $Sw,
+        [string]$OobStatus,
+        [bool]$RebootPending,
+        $Record
+    )
+    if ($Sw.NeedsReview) {
+        if ($RebootPending -or $OobStatus -eq 'PendingRestart') { return 3 }
+        return 2
+    }
+    if ($Sw.V4FloorUnpinned) {
+        $dotnetConfirmed = ($OobStatus -eq 'Active')
+        if (-not $dotnetConfirmed -and $Record) {
+            foreach ($kb in @('5134786', '5143581', '5137286', '5137287', '5137284', '5137282', '5143580', '5143582', '5143583', '5143584', '5143578', '5143579')) {
+                if ($Record.Kbs.Contains($kb)) { $dotnetConfirmed = $true; break }
+            }
+            if ($Record.LatestCuMonth -and $Record.LatestCuMonth -ge '2026-12') { $dotnetConfirmed = $true }
+        }
+        if (-not $dotnetConfirmed) { return 2 }
+        if ($RebootPending -or $OobStatus -eq 'PendingRestart') { return 3 }
+        return 0
+    }
+    return 0
+}
+
+function Get-NrAspKeysOnlyPatchStatus {
+    # Read-only OOB (KB/UBR) + .NET/System.Web posture for AspKeysOnly. Never installs or reboots.
+    param($Os)
+    $record = Get-NrUpdateRecord
+    $oobRow = $OobFixTable | Where-Object { $_.Builds -contains $Os.Build -and ($null -eq $_.Server -or $_.Server -eq $Os.IsServer) } | Select-Object -First 1
+    $oobStatus = 'NoFix'
+    if ($oobRow) {
+        $oobStatus = Test-NrOobInstalled -Row $oobRow -Os $Os -Record $record
+    }
+    $rebootPending = [bool](Test-NrRestartPending)
+    $sw = Test-NrSystemWebDllFloors -Os $Os
+    $dotnetCode = Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus $oobStatus -RebootPending $rebootPending -Record $record
+    $swSummary = if ($sw.NeedsReview) {
+        if ($dotnetCode -eq 3) { ('PendingRestart ({0} copy(ies) below floor until reboot)' -f @($sw.BelowFloor).Count) }
+        else { ('below floor ({0} copy(ies))' -f @($sw.BelowFloor).Count) }
+    }
+    elseif ($sw.V4FloorUnpinned) {
+        if ($dotnetCode -eq 2) { 'floor unpinned; .NET KB/WU not confirmed' }
+        elseif ($dotnetCode -eq 3) { 'floor unpinned; .NET KB staged (PendingRestart)' }
+        else { ('{0} copy(ies) found (floor unpinned; KB/UBR confirmed)' -f $sw.Found) }
+    }
+    elseif ($sw.Checked -gt 0) { ('OK ({0} copy(ies) checked)' -f $sw.Checked) }
+    elseif ($sw.Found -gt 0) { ('{0} copy(ies) found' -f $sw.Found) }
+    else { 'no System.Web.dll copies found' }
+    return [pscustomobject]@{
+        OobStatus            = $oobStatus
+        DotnetCode           = [int]$dotnetCode
+        RebootPending        = $rebootPending
+        SystemWebNeedsReview = [bool]$sw.NeedsReview
+        SystemWebSummary     = $swSummary
+    }
+}
+
+function Resolve-NrAspKeysOnlyRotationGate {
+    # Keys-only rotate gate: real OOB/.NET status + Test-NrRestartPending + stale-w3wp (via patch gate).
+    # Never installs patches or reboots. Exit 2 = missing/no fix; 3 = pending restart / reboot pending.
+    param(
+        [string]$OobStatus,
+        [object]$DotnetCode,
+        [bool]$RebootPending,
+        [string]$CompromiseSummary = 'not run'
+    )
+    $dn = 0
+    try { $dn = [int]$DotnetCode } catch { $dn = 1 }
+    $restartNeeded = $RebootPending -or ($OobStatus -eq 'PendingRestart') -or ($dn -eq 3)
+    $restartToken = if ($restartNeeded) { 'NEEDED' } else { 'NO' }
+    $patchGate = Test-NrPatchesReadyForAspKeyRotation -OobStatus $OobStatus -DotnetCode $dn -AspKeysOnlyMode:$false
+    if (-not $patchGate.Ready) {
+        $exitCode = Get-NrRepairExitCode `
+            -Failed $false `
+            -AspKeysFailed $false `
+            -StrongCompromise $false `
+            -DotnetNeedsReview $false `
+            -OobStatus $OobStatus `
+            -DotnetCode $dn `
+            -RestartNeeded $restartNeeded `
+            -DoReboot $false
+        $keysSummary = ('rotation deferred ({0})' -f $patchGate.Reason)
+        return [pscustomobject]@{
+            Ready          = $false
+            Reason         = $patchGate.Reason
+            ExitCode       = [int]$exitCode
+            RestartNeeded  = $restartNeeded
+            RestartToken   = $restartToken
+            KeysSummary    = $keysSummary
+            ResultLine     = ('RESULT: AspKeysOnly exit={0} oob={1} dotnet={2} restart={3} keys={4} compromise={5}' -f `
+                $exitCode, $OobStatus, $dn, $restartToken, $keysSummary, $CompromiseSummary)
+        }
+    }
+    if ($RebootPending) {
+        $reason = 'reboot pending (CBS RebootPending or WU RebootRequired) -- reboot first so staged updates are active, then run -RotateAspKeysOnly. Rotating keys while a reboot is pending leaves the server exploitable.'
+        $keysSummary = ('rotation deferred ({0})' -f $reason)
+        return [pscustomobject]@{
+            Ready          = $false
+            Reason         = $reason
+            ExitCode       = 3
+            RestartNeeded  = $true
+            RestartToken   = 'NEEDED'
+            KeysSummary    = $keysSummary
+            ResultLine     = ('RESULT: AspKeysOnly exit=3 oob={0} dotnet={1} restart=NEEDED keys={2} compromise={3}' -f `
+                $OobStatus, $dn, $keysSummary, $CompromiseSummary)
+        }
+    }
+    return [pscustomobject]@{
+        Ready          = $true
+        Reason         = $patchGate.Reason
+        ExitCode       = 0
+        RestartNeeded  = $false
+        RestartToken   = 'NO'
+        KeysSummary    = 'ready'
+        ResultLine     = ('RESULT: AspKeysOnly exit=0 oob={0} dotnet={1} restart=NO keys=ready compromise={2}' -f `
+            $OobStatus, $dn, $CompromiseSummary)
+    }
 }
 
 function Save-NrRegistryKeyBackup {
@@ -2038,6 +2190,8 @@ function Invoke-NrRotateOneAutoGenItem {
     # Prefer the live PS path's registry location for reg export
     $regExport = $Item.RegPath
     if ($Item.Path -match 'Registry::(HKEY_USERS\\.+)$') { $regExport = $Matches[1] }
+    elseif ($Item.Path -match 'Registry::(HKEY_LOCAL_MACHINE\\.+)$') { $regExport = $Matches[1] }
+    elseif ($Item.Path -match '^HKLM:(.+)$') { $regExport = 'HKEY_LOCAL_MACHINE' + $Matches[1] }
     $backed = Save-NrRegistryKeyBackup -RegPath $regExport -BackupFolder $BackupFolder -FileName $safeName
     if (-not $backed) {
         Write-NrLog ("ASP.NET key skip: could not backup {0}" -f $Item.RegPath) 'WARN'
@@ -2047,17 +2201,32 @@ function Invoke-NrRotateOneAutoGenItem {
         }
     }
     try {
-        Remove-Item -LiteralPath $Item.Path -Recurse -Force -ErrorAction Stop
+        $fpBefore = Get-NrAutoGenMaterialFingerprint -PsPath $Item.Path
+        $aclBefore = $null
+        try { $aclBefore = (Get-Acl -LiteralPath $Item.Path).Sddl } catch { }
+        $removed = @(Clear-NrAutoGenKeyValues -PsPath $Item.Path)
+        if (-not (Test-Path -LiteralPath $Item.Path)) {
+            throw 'AutoGenKeys subkey missing after value clear -- ASP.NET needs the ACL-protected key to persist new AutoGen values'
+        }
+        $aclAfter = $null
+        try { $aclAfter = (Get-Acl -LiteralPath $Item.Path).Sddl } catch { }
+        if ($aclBefore -and $aclAfter -and ($aclBefore -ne $aclAfter)) {
+            Write-NrLog ("ASP.NET AutoGenKeys ACL changed after value clear at {0}" -f $Item.RegPath) 'WARN'
+        }
         $finding = [pscustomobject]@{
             Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'rotated'
             Validation = 'AutoGen'; Decryption = 'AutoGen'
-            Fingerprint = (Get-NrSha256Fingerprint -Material ($Item.RegPath + '|removed'))
+            Fingerprint = $fpBefore
+            RemovedValues = ($removed -join ',')
         }
         Write-NrLog (Format-NrAspKeyFinding $finding)
+        if ($removed.Count -gt 0) {
+            Write-NrLog ("ASP.NET AutoGenKeys values cleared (subkey kept): {0}" -f ($removed -join ', '))
+        }
         return $finding
     }
     catch {
-        Write-NrLog ("ASP.NET key error removing {0}: {1}" -f $Item.RegPath, $_.Exception.Message) 'ERROR'
+        Write-NrLog ("ASP.NET key error clearing AutoGen values at {0}: {1}" -f $Item.RegPath, $_.Exception.Message) 'ERROR'
         return [pscustomobject]@{
             Type = 'AutoGenKeys'; Path = $Item.RegPath; Action = 'error'
             Validation = 'AutoGen'; Decryption = 'AutoGen'; Fingerprint = '-'
@@ -3315,21 +3484,40 @@ if ($AspKeysOnly) {
     elseif ($SaveEvidence) {
         Save-NrEvidence
     }
+
+    # Read-only OOB/KB/UBR + .NET/System.Web + reboot-pending posture (never install/reboot here).
+    $keysPatch = Get-NrAspKeysOnlyPatchStatus -Os $os
+    Write-NrLog ("AspKeysOnly patch status: oob={0} dotnet={1} rebootPending={2} systemweb={3}" -f `
+        $keysPatch.OobStatus, $keysPatch.DotnetCode, $keysPatch.RebootPending, $keysPatch.SystemWebSummary)
+    $iis2bleedSummary = Get-NrIis2BleedSummary -Os $os -OobStatus $keysPatch.OobStatus
+
     if ($AuditAspKeys) {
         Write-Host ''
         Write-NrLog 'ASP.NET keys: read-only audit'
         $audit = Invoke-NrAspKeyAudit
         $aspKeysSummary = $audit.Summary
     }
+
+    $rotationRefused = $false
+    $keysOnlyExitHint = 0
+    $keysRestartToken = if ($keysPatch.RebootPending -or $keysPatch.OobStatus -eq 'PendingRestart' -or $keysPatch.DotnetCode -eq 3) { 'NEEDED' } else { 'NO' }
     if ($RotateAspKeys) {
         Write-Host ''
         Write-NrLog 'ASP.NET keys: rotation'
-        $patchGate = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:$true
-        if (-not $patchGate.Ready) {
-            Write-NrLog ("ASP.NET key rotation deferred: {0}" -f $patchGate.Reason) 'WARN'
-            $aspKeysSummary = "rotation deferred ({0})" -f $patchGate.Reason
+        $gate = Resolve-NrAspKeysOnlyRotationGate `
+            -OobStatus $keysPatch.OobStatus `
+            -DotnetCode $keysPatch.DotnetCode `
+            -RebootPending ([bool]$keysPatch.RebootPending) `
+            -CompromiseSummary $script:NrCompromiseSummary
+        $keysRestartToken = $gate.RestartToken
+        if (-not $gate.Ready) {
+            Write-NrLog ("ASP.NET key rotation deferred: {0}" -f $gate.Reason) 'WARN'
+            $aspKeysSummary = $gate.KeysSummary
+            $rotationRefused = $true
+            $keysOnlyExitHint = [int]$gate.ExitCode
         }
         else {
+            Write-NrLog ("ASP.NET key rotation: {0}" -f $gate.Reason)
             $rot = Invoke-NrAspKeyRotation -IgnoreExchange:$IgnoreExchange -IgnoreRds:$IgnoreRds `
                 -IgnoreCluster:$IgnoreCluster -IgnoreSharePoint:$IgnoreSharePoint -RecycleAppPools `
                 -ConvertToAutoGen:$ConvertExplicitKeysToAutoGen
@@ -3345,21 +3533,34 @@ if ($AspKeysOnly) {
             }
         }
     }
-    $finalCode = if ($aspKeysFailed -or $script:NrStrongCompromise) { 1 } else { 0 }
+
+    if ($aspKeysFailed -or $script:NrStrongCompromise) { $finalCode = 1 }
+    elseif ($RotateAspKeys -and $rotationRefused) { $finalCode = $keysOnlyExitHint }
+    else { $finalCode = 0 }
+
+    $statusText = switch ($finalCode) {
+        0 { 'ok' }
+        1 { 'error' }
+        2 { 'not fully patched / needs review' }
+        3 { 'patched, restart needed' }
+        default { 'error' }
+    }
     Write-Host ''
     Write-Host '================================================================================'
     Write-Host 'SUMMARY'
     Write-Host '================================================================================'
     Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr)
-    Write-Host 'Windows Update: skipped (AspKeysOnly)'
-    Write-Host 'CVE-2026-142748: skipped (AspKeysOnly)'
+    Write-Host ("Windows Update: skipped install (AspKeysOnly); status={0}" -f $keysPatch.OobStatus)
+    Write-Host ("CVE-2026-142748: skipped install (AspKeysOnly); status={0}" -f $keysPatch.DotnetCode)
+    Write-Host ("System.Web.dll: {0}" -f $keysPatch.SystemWebSummary)
     Write-Host ("{0}" -f $iis2bleedSummary)
-    Write-Host 'Restart: skipped (AspKeysOnly)'
+    Write-Host ("Restart: skipped install/reboot (AspKeysOnly); rebootPending={0}" -f $keysPatch.RebootPending)
     Write-Host ("Compromise: {0}" -f $script:NrCompromiseSummary)
     Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
     Write-Host ("InterimMitigate: {0}" -f $interimSummary)
-    Write-Host ("Exit code: {0} ({1})" -f $finalCode, $(if ($finalCode -eq 0) { 'ok' } else { 'error' }))
-    $resultLine = ("RESULT: AspKeysOnly exit={0} keys={1} compromise={2}" -f $finalCode, $aspKeysSummary, $script:NrCompromiseSummary)
+    Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
+    $resultLine = ("RESULT: AspKeysOnly exit={0} oob={1} dotnet={2} restart={3} keys={4} compromise={5}" -f `
+        $finalCode, $keysPatch.OobStatus, $keysPatch.DotnetCode, $keysRestartToken, $aspKeysSummary, $script:NrCompromiseSummary)
     Write-Host '================================================================================'
     Write-NrAutomateFooter -ResultLine $resultLine -LogPath $logPath -Summary ([ordered]@{
             Timestamp    = (Get-Date).ToString('o')
@@ -3369,6 +3570,9 @@ if ($AspKeysOnly) {
             Mode         = 'AspKeysOnly'
             Result       = $resultLine
             ExitCode     = $finalCode
+            Oob          = $keysPatch.OobStatus
+            Dotnet       = [string]$keysPatch.DotnetCode
+            Restart      = $keysRestartToken
             Keys         = $aspKeysSummary
             Compromise   = $script:NrCompromiseSummary
             LogPath      = $logPath

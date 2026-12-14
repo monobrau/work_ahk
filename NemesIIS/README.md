@@ -50,7 +50,7 @@ Written by JV.
 
 # NemesIIS repair
 
-`Repair-NemesIIS.ps1` **v1.3.8** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136). Suite **v1.3.8** adds ConnectWise Automate bootstrap/docs (`AUTOMATE.md`), keeps the ScreenConnect DownloadFile + 64-bit `-File` pattern, writes `%ProgramData%\NemesIIS-Repair\last-result.json`, and ends runs with a final `RESULT:` line for truncated RMM output capture.
+`Repair-NemesIIS.ps1` **v1.3.10** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136). Suite **v1.3.10** keeps ConnectWise Automate bootstrap/docs (`AUTOMATE.md`), the ScreenConnect DownloadFile + 64-bit `-File` pattern, `%ProgramData%\NemesIIS-Repair\last-result.json`, and a final `RESULT:` line for truncated RMM output capture. **v1.3.9** fixed `-RotateAspKeysOnly` so it uses real OOB/.NET patch status and `Test-NrRestartPending`. **v1.3.10** keeps the AutoGenKeys registry subkey (and ACL) during rotation -- clears value names only -- so regenerated keys persist across app-pool recycles.
 
 1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first, then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
 2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW` unless a reboot is already pending (then `ResultCode=3` / `PendingRestart`, because the on-disk DLL stays pre-reboot until restart). Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.
@@ -95,13 +95,13 @@ Each run ends with a single machine-readable **`RESULT: ...`** summary line for 
 
 ### ASP.NET machineKey / AutoGenKeys
 
-If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft advises rotating ASP.NET machine keys. `Repair-NemesIIS.ps1` can audit and optionally rotate them without ever printing raw key material (path, type, algorithms, and a short SHA-256 fingerprint only). Rotation is refused while either patch is `PendingRestart` or while a stale `w3wp.exe` still holds the old `System.Web.dll` in memory — reboot first, then use `-RotateAspKeysOnly`.
+If a server may have been compromised, patching does not remove what an attacker left behind. Microsoft advises rotating ASP.NET machine keys. `Repair-NemesIIS.ps1` can audit and optionally rotate them without ever printing raw key material (path, type, algorithms, and a short SHA-256 fingerprint only). Rotation is refused while either patch is missing or `PendingRestart`, while a reboot is pending (CBS `RebootPending` / WU `RebootRequired`), or while a stale `w3wp.exe` still holds the old `System.Web.dll` in memory — reboot first, then use `-RotateAspKeysOnly`.
 
 | Mode | Switches | Behavior |
 | --- | --- | --- |
 | Read-only audit | `-AuditAspKeys` (also automatic with `-CheckOnly` when IIS is present) | Scans `HKU\<SID>\Software\Microsoft\ASP.NET\*\AutoGenKeys` and static `<machineKey>` entries in 32/64-bit .NET `machine.config` / root `web.config`, IIS `applicationHost.config`, and site/app `web.config` files |
-| Rotate with repair | `-RotateAspKeys` | After **both** NemesIIS patches are confirmed installed, backs up then removes AutoGenKeys (so ASP.NET regenerates) and regenerates static hex keys. App pools are recycled afterward |
-| Keys only | `-AspKeysOnly` with `-AuditAspKeys` and/or `-RotateAspKeys` (or `-AuditAspKeysOnly` / `-RotateAspKeysOnly`) | Skips Windows Update / .NET patching and reboot scheduling; after rotation, recycles IIS app pools |
+| Rotate with repair | `-RotateAspKeys` | After **both** NemesIIS patches are confirmed installed, backs up then clears AutoGenKeys **values** (keeps the ACL-protected subkey so ASP.NET can persist new keys) and regenerates static hex keys. App pools are recycled afterward |
+| Keys only | `-AspKeysOnly` with `-AuditAspKeys` and/or `-RotateAspKeys` (or `-AuditAspKeysOnly` / `-RotateAspKeysOnly`) | Skips Windows Update / .NET **install** and reboot scheduling; still detects OOB/KB/UBR + System.Web status. `-AuditAspKeysOnly` works on unpatched hosts and reports patch/reboot status. `-RotateAspKeysOnly` refuses (exit `2` missing, `3` PendingRestart/reboot pending) until patches are Active and no reboot is pending; after a successful rotation, recycles IIS app pools |
 | Explicit → AutoGen | `-ConvertExplicitKeysToAutoGen` | Opt-in, **single-server IIS only** (refused on farms / Exchange / SharePoint). Converts explicit `web.config` `<machineKey>` entries to `AutoGenerate,IsolateApps` (takes the secret off disk against `iis2bleed`). Signs users out; encrypted data may become unreadable |
 
 **Role-specific rotation (not silent skips):**
@@ -189,6 +189,6 @@ Live-verified with suite **v1.3.6** on a patched Windows Server 2019 IIS test VM
 
 | Suite | Result |
 | --- | --- |
-| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **140/140 passed** |
+| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **173/173 passed** |
 | Strict 7-bit ASCII check (`linux/tests/test_nemesiis_ascii.py`) | **20/20 passed** |
 | Smoke test (`NemesIIS/smoke-test.ps1`) | **PASSED** |

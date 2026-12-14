@@ -937,7 +937,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.8'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.10'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -950,8 +950,8 @@ Describe 'ASP.NET key modes and guardrails' {
     It 'AspKeysOnly skips patching and reboot scheduling' {
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'ASP\.NET keys-only mode: skipping Windows Update'
-        $c | Should -Match 'Windows Update: skipped \(AspKeysOnly\)'
-        $c | Should -Match 'Restart: skipped \(AspKeysOnly\)'
+        $c | Should -Match 'Windows Update: skipped install \(AspKeysOnly\); status='
+        $c | Should -Match 'Restart: skipped install/reboot \(AspKeysOnly\); rebootPending='
         $c | Should -Match 'Invoke-NrIisAppPoolRecycle'
     }
 
@@ -965,11 +965,14 @@ Describe 'ASP.NET key modes and guardrails' {
         $pending = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'PendingRestart' -DotnetCode 0 -AspKeysOnlyMode:$false
         $pending.Ready | Should -Be $false
         $pending.Reason | Should -Match 'PendingRestart'
-        $keysOnly = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Missing' -DotnetCode 1 -AspKeysOnlyMode:$true
-        $keysOnly.Ready | Should -Be $true
+        # Keys-only rotate must use the same KB/UBR gates (no AspKeysOnlyMode skip of Missing).
+        $keysOnly = Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Missing' -DotnetCode 2 -AspKeysOnlyMode:$true
+        $keysOnly.Ready | Should -Be $false
+        $keysOnly.Reason | Should -Match 'patches not confirmed'
         $c = Get-Content -LiteralPath $script:ScriptPath -Raw
         $c | Should -Match 'Test-NrPatchesReadyForAspKeyRotation'
         $c | Should -Match 'rotation deferred'
+        ($c.Contains("Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:`$true")) | Should -Be $false
     }
 
     It 'Refuses rotation when stale w3wp started before System.Web.dll' {
@@ -1012,6 +1015,16 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Get-NrAspKeyRoleGuidance'
         $c | Should -Match 'Set-SPMachineKey'
         $c | Should -Match 'KB5086984'
+    }
+
+    It 'Keys-only rotate computes real patch status and never hardcodes Active/0' {
+        $c = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $c | Should -Match 'Get-NrAspKeysOnlyPatchStatus'
+        $c | Should -Match 'Resolve-NrAspKeysOnlyRotationGate'
+        $c | Should -Match 'Test-NrRestartPending'
+        $c | Should -Match 'RESULT: AspKeysOnly exit='
+        $c | Should -Match 'oob=\{1\} dotnet=\{2\} restart=\{3\}'
+        ($c.Contains("Test-NrPatchesReadyForAspKeyRotation -OobStatus 'Active' -DotnetCode 0 -AspKeysOnlyMode:`$true")) | Should -Be $false
     }
 
     It 'SharePoint detection looks at services, registry, and products' {
@@ -1063,6 +1076,182 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match 'Save-NrForensicArtifacts'
         $c | Should -Match 'Get-NrExposureTriage'
         $c | Should -Match 'Test-NrStrongCompromiseIndicators'
+    }
+}
+
+Describe 'AutoGenKeys rotation keeps subkey and ACLs' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        foreach ($fnName in @(
+                'Get-NrSha256Fingerprint',
+                'Format-NrAspKeyFinding',
+                'Get-NrAutoGenMaterialFingerprint',
+                'Clear-NrAutoGenKeyValues',
+                'Invoke-NrRotateOneAutoGenItem'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        function Write-NrLog { param($Message, $Level) }
+        function Save-NrRegistryKeyBackup { param($RegPath, $BackupFolder, $FileName) $true }
+        # Linux hosts lack Get-Acl; stub so Pester can Mock it.
+        if (-not (Get-Command Get-Acl -ErrorAction SilentlyContinue)) {
+            function Get-Acl { param($LiteralPath) [pscustomobject]@{ Sddl = '' } }
+        }
+    }
+
+    It 'Clear-NrAutoGenKeyValues removes values but not the subkey (HKU and HKLM shapes)' {
+        foreach ($path in @(
+                'Registry::HKEY_USERS\S-1-5-82-1\Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys',
+                'HKLM:\SOFTWARE\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys\S-1-5-82-1'
+            )) {
+            $script:props = [ordered]@{
+                PSPath = $path
+                PSParentPath = 'parent'
+                PSChildName = 'AutoGenKeys'
+                PSDrive = 'HKLM'
+                PSProvider = 'Registry'
+                AutoGenKeyV4 = [byte[]](1, 2, 3, 4)
+                AutoGenKey = [byte[]](5, 6)
+                AutoGenKeyCreationTime = 123456789
+                AutoGenKeyFormat = 1
+            }
+            $script:removed = @()
+            $script:keyDeleted = $false
+            Mock Get-ItemProperty {
+                $o = [pscustomobject]$script:props
+                return $o
+            }
+            Mock Remove-ItemProperty {
+                $n = [string]$PesterBoundParameters['Name']
+                $script:removed += $n
+                if ($script:props.Contains($n)) { [void]$script:props.Remove($n) }
+            }
+            Mock Remove-Item { $script:keyDeleted = $true; throw 'subkey must not be deleted' }
+
+            $cleared = @(Clear-NrAutoGenKeyValues -PsPath $path)
+            $cleared | Should -Contain 'AutoGenKeyV4'
+            $cleared | Should -Contain 'AutoGenKey'
+            $cleared | Should -Contain 'AutoGenKeyCreationTime'
+            $cleared | Should -Contain 'AutoGenKeyFormat'
+            $script:removed.Count | Should -Be 4
+            $script:keyDeleted | Should -Be $false
+            $script:RepairContent | Should -Not -Match 'Remove-Item -LiteralPath \$Item\.Path -Recurse'
+        }
+    }
+
+    It 'Invoke-NrRotateOneAutoGenItem fingerprints value material and preserves ACL SDDL' {
+        $path = 'Registry::HKEY_USERS\S-1-5-82-9\Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys'
+        $keyBytes = [byte[]](10, 20, 30, 40)
+        $script:props = [ordered]@{
+            PSPath = $path
+            AutoGenKeyV4 = $keyBytes
+            AutoGenKeyCreationTime = 99
+        }
+        $script:aclSddl = 'O:BAG:BAD:(A;;KA;;;BA)(A;;KA;;;S-1-5-82-9)'
+        $script:removedProps = @()
+        Mock Save-NrRegistryKeyBackup { $true }
+        Mock Get-ItemProperty { [pscustomobject]$script:props }
+        Mock Remove-ItemProperty {
+            $n = [string]$PesterBoundParameters['Name']
+            $script:removedProps += $n
+            if ($script:props.Contains($n)) { [void]$script:props.Remove($n) }
+        }
+        Mock Remove-Item { throw 'must not Remove-Item AutoGenKeys subkey' }
+        Mock Test-Path { $true }
+        Mock Get-Acl {
+            [pscustomobject]@{ Sddl = $script:aclSddl }
+        }
+
+        $expectedFp = Get-NrAutoGenMaterialFingerprint -PsPath $path
+        $item = [pscustomobject]@{
+            Path = $path
+            RegPath = 'HKEY_USERS\S-1-5-82-9\Software\Microsoft\ASP.NET\4.0.30319.0\AutoGenKeys'
+            Sid = 'S-1-5-82-9'
+            Framework = '4.0.30319.0'
+        }
+        $r = Invoke-NrRotateOneAutoGenItem -Item $item -BackupFolder 'C:\ProgramData\NemesIIS-Repair\KeyBackups-test'
+        $r.Action | Should -Be 'rotated'
+        $r.Fingerprint | Should -Be $expectedFp
+        $r.Fingerprint | Should -Not -Match 'pathid:'
+        $r.Fingerprint | Should -Not -Be (Get-NrSha256Fingerprint -Material ($item.RegPath + '|removed'))
+        $script:removedProps | Should -Contain 'AutoGenKeyV4'
+        $script:removedProps | Should -Contain 'AutoGenKeyCreationTime'
+        $r.RemovedValues | Should -Match 'AutoGenKeyV4'
+    }
+}
+
+Describe 'AspKeysOnly rotation gate (patch + reboot pending)' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        foreach ($fnName in @(
+                'Test-NrPatchesReadyForAspKeyRotation',
+                'Get-NrRepairExitCode',
+                'Resolve-NrAspKeysOnlyRotationGate',
+                'Resolve-NrAspKeysOnlyDotnetCode'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        function Get-NrStaleW3wpBeforeSystemWeb { @() }
+        function Write-NrLog { param($Message, $Level) }
+    }
+
+    BeforeEach {
+        Mock Get-NrStaleW3wpBeforeSystemWeb { @() }
+    }
+
+    It 'Unpinned System.Web floor without .NET KB fails closed (dotnetCode=2)' {
+        $sw = [pscustomobject]@{ NeedsReview = $false; V4FloorUnpinned = $true; Found = 1; Checked = 0; BelowFloor = @() }
+        $empty = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $rec = [pscustomobject]@{ Kbs = $empty; LatestCuMonth = '' }
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'Missing' -RebootPending:$false -Record $rec) | Should -Be 2
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'Active' -RebootPending:$false -Record $rec) | Should -Be 0
+        [void]$empty.Add('5143581')
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'Missing' -RebootPending:$false -Record $rec) | Should -Be 0
+        (Resolve-NrAspKeysOnlyDotnetCode -Sw $sw -OobStatus 'PendingRestart' -RebootPending:$false -Record $rec) | Should -Be 3
+    }
+
+    It 'Unpatched (Missing) refuses rotation with exit 2' {
+        $g = Resolve-NrAspKeysOnlyRotationGate -OobStatus 'Missing' -DotnetCode 2 -RebootPending:$false
+        $g.Ready | Should -Be $false
+        $g.ExitCode | Should -Be 2
+        $g.Reason | Should -Match 'patches not confirmed'
+        $g.ResultLine | Should -Be 'RESULT: AspKeysOnly exit=2 oob=Missing dotnet=2 restart=NO keys=rotation deferred (patches not confirmed (OOB status=Missing; dotnetCode=2)) compromise=not run'
+    }
+
+    It 'PendingRestart refuses rotation with exit 3' {
+        $g = Resolve-NrAspKeysOnlyRotationGate -OobStatus 'PendingRestart' -DotnetCode 0 -RebootPending:$false
+        $g.Ready | Should -Be $false
+        $g.ExitCode | Should -Be 3
+        $g.Reason | Should -Match 'PendingRestart'
+        $g.ResultLine | Should -Match '^RESULT: AspKeysOnly exit=3 oob=PendingRestart dotnet=0 restart=NEEDED keys=rotation deferred \(OOB patch is PendingRestart'
+    }
+
+    It 'Reboot pending refuses rotation with exit 3 even when patches Active' {
+        $g = Resolve-NrAspKeysOnlyRotationGate -OobStatus 'Active' -DotnetCode 0 -RebootPending:$true
+        $g.Ready | Should -Be $false
+        $g.ExitCode | Should -Be 3
+        $g.Reason | Should -Match 'reboot pending'
+        $g.ResultLine | Should -Be 'RESULT: AspKeysOnly exit=3 oob=Active dotnet=0 restart=NEEDED keys=rotation deferred (reboot pending (CBS RebootPending or WU RebootRequired) -- reboot first so staged updates are active, then run -RotateAspKeysOnly. Rotating keys while a reboot is pending leaves the server exploitable.) compromise=not run'
+    }
+
+    It 'Patched and clean allows rotation (exit 0)' {
+        $g = Resolve-NrAspKeysOnlyRotationGate -OobStatus 'Active' -DotnetCode 0 -RebootPending:$false
+        $g.Ready | Should -Be $true
+        $g.ExitCode | Should -Be 0
+        $g.Reason | Should -Match 'both NemesIIS patches confirmed'
+    }
+
+    It 'Audit-only on unpatched does not refuse (source: audit runs; rotate gate only when RotateAspKeys)' {
+        $c = $script:RepairContent
+        $c | Should -Match '(?s)if \(\$AuditAspKeys\).*Invoke-NrAspKeyAudit'
+        $c | Should -Match '(?s)if \(\$RotateAspKeys\).*Resolve-NrAspKeysOnlyRotationGate'
+        # Audit-only final exit stays 0 when not rotating, even if patches are Missing.
+        $c | Should -Match '(?s)elseif \(\$RotateAspKeys -and \$rotationRefused\) \{\s*\$finalCode = \$keysOnlyExitHint'
+        $c | Should -Match 'Get-NrAspKeysOnlyPatchStatus'
     }
 }
 
@@ -1277,7 +1466,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.8'
+        $c | Should -Match 'suite v1\.3\.10'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1704,7 +1893,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.8'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.10'''
     }
 }
 
@@ -1723,7 +1912,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.8'
+        $script:ScriptVersion = '1.3.10'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -1881,14 +2070,14 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
 
 }
 
-Describe 'Suite v1.3.8 Server 2019 live-test fixes' {
+Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.8'
+        $script:ScriptVersion = '1.3.10'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -2044,17 +2233,17 @@ Describe 'Suite v1.3.8 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.8 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate is 1.3.8' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
+    It 'Suite version is 1.3.10 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.3.8' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.10'"
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.8'
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.10'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.8'
+        $sc | Should -Match '1\.3\.10'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
 
-Describe 'ConnectWise Automate support (suite v1.3.8)' {
+Describe 'ConnectWise Automate support (suite v1.3.10)' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
