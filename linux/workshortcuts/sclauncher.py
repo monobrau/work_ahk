@@ -1119,27 +1119,33 @@ def _photo_put(img: tk.PhotoImage, x: int, y: int, color: str) -> None:
         return
 
 
+# Gap between the custom radio circle and the label text (compound image + text).
+_RADIO_LABEL_GAP_PX = 8
+
+
 def radio_indicator_images(
-    master: tk.Misc, scheme: ColorScheme, *, size: int = 14
+    master: tk.Misc, scheme: ColorScheme, *, size: int = 14, gap: int = _RADIO_LABEL_GAP_PX
 ) -> tuple[tk.PhotoImage, tk.PhotoImage]:
     """Empty-circle (off) and accent-filled-dot (on) indicators for classic Radiobuttons.
 
     Tk's ``selectcolor`` paints the indicator *well* for both states under X11, so an
     accent selectcolor makes unselected radios look solid blue. Custom images avoid that.
+    Trailing ``gap`` pixels of window bg separate the circle from the label text.
     """
     top = master.winfo_toplevel()
     cache = getattr(top, "_ws_radio_img_cache", None)
     if not isinstance(cache, dict):
         cache = {}
         setattr(top, "_ws_radio_img_cache", cache)
-    key = (size, scheme.dark, scheme.bg, scheme.field, scheme.fg, scheme.select)
+    width = size + max(int(gap), 0)
+    key = (size, gap, scheme.dark, scheme.bg, scheme.field, scheme.fg, scheme.select)
     hit = cache.get(key)
     if isinstance(hit, tuple) and len(hit) == 2:
         return hit  # type: ignore[return-value]
 
     def blank() -> tk.PhotoImage:
-        img = tk.PhotoImage(master=top, width=size, height=size)
-        img.put(scheme.bg, to=(0, 0, size, size))
+        img = tk.PhotoImage(master=top, width=width, height=size)
+        img.put(scheme.bg, to=(0, 0, width, size))
         return img
 
     off = blank()
@@ -1197,10 +1203,37 @@ def _paint_radiobutton(widget: tk.Misc, scheme: ColorScheme, options: dict[str, 
         "selectimage": on,
         "compound": "left",
         "indicatoron": False,
+        # No relief / border box around image radios (indicatoron=False defaults look like buttons).
+        "relief": "flat",
+        "offrelief": "flat",
+        "overrelief": "flat",
+        "borderwidth": 0,
+        "highlightthickness": 0,
+        "highlightbackground": scheme.bg,
+        "highlightcolor": scheme.bg,
+        "anchor": "w",
+        "justify": "left",
+        "padx": 0,
+        "pady": 1,
+        # Avoid a wide wrap box; long Mode labels stay on one line at intrinsic width.
+        "wraplength": 0,
     }
     widget.configure(**payload)
     # Prevent PhotoImage GC while the radiobutton lives.
     setattr(widget, "_ws_radio_imgs", (off, on))
+    # Prefer intrinsic width (no full-row stretch) so flat chrome does not draw a wide box.
+    try:
+        info = widget.pack_info()
+        if str(info.get("fill") or "") in ("x", "both"):
+            widget.pack_configure(fill="none", expand=0, anchor="w")
+    except tk.TclError:
+        pass
+    try:
+        # Drop any fixed width= from choice-field radios so they hug the label.
+        if int(widget.cget("width") or 0) > 0:
+            widget.configure(width=0)
+    except (tk.TclError, ValueError, TypeError):
+        pass
 
 
 def _paint(widget: tk.Misc, scheme: ColorScheme, *, top: bool = False) -> None:
@@ -1278,8 +1311,13 @@ def _classic_colors(kind: str, scheme: ColorScheme, *, top: bool) -> dict[str, o
             "activebackground": scheme.bg,
             "activeforeground": scheme.fg,
             "highlightbackground": scheme.bg,
+            "highlightcolor": scheme.bg,
             "highlightthickness": 0,
             "disabledforeground": scheme.fg,
+            "relief": "flat",
+            "offrelief": "flat",
+            "overrelief": "flat",
+            "borderwidth": 0,
         }
     if kind == "Scrollbar":
         return {"bg": scheme.button, "troughcolor": scheme.trough, "activebackground": scheme.select}
@@ -1433,6 +1471,8 @@ def sync_option_host_packing(column: RightColumn) -> None:
             child.pack(anchor="w", pady=(4, 0))
         elif child is column.options_label:
             child.pack(anchor="w", pady=(6, 0))
+        elif child in (column.mode_scan, column.mode_apply):
+            child.pack(anchor="w")
         else:
             child.pack(anchor="w", fill="x")
     if column.fields_box.winfo_children():
@@ -1481,9 +1521,9 @@ def pack_scroll_chrome(
     if scan_label or apply_label:
         column.mode_label.pack(anchor="w", pady=(4, 0))
         if scan_label:
-            column.mode_scan.pack(anchor="w", fill="x")
+            column.mode_scan.pack(anchor="w")
         if apply_label:
-            column.mode_apply.pack(anchor="w", fill="x")
+            column.mode_apply.pack(anchor="w")
     column.options_label.pack(anchor="w", pady=(6, 0))
     if column.fields_box.winfo_children():
         column.fields_box.pack(fill="x", anchor="nw")
@@ -1506,11 +1546,19 @@ def sync_right_text_wrap(column: RightColumn, width: int | None = None) -> None:
         _set_wraplength(label, wrap)
     for host in (column.fields_box, column.checks, column.paste_frame):
         for child in host.winfo_children():
+            # Image radios must not get a wide wraplength — it stretches the row
+            # into a full-width box even when pack fill is none.
+            if child.winfo_class() == "Radiobutton":
+                _set_wraplength(child, 0)
+                continue
             _set_wraplength(child, wrap)
             for grand in child.winfo_children():
-                _set_wraplength(grand, wrap)
+                if grand.winfo_class() == "Radiobutton":
+                    _set_wraplength(grand, 0)
+                else:
+                    _set_wraplength(grand, wrap)
     for radio in (column.mode_scan, column.mode_apply):
-        _set_wraplength(radio, wrap)
+        _set_wraplength(radio, 0)
 
 
 def _set_wraplength(widget: tk.Misc, wrap: int) -> None:
@@ -1697,8 +1745,8 @@ def build_right_column(parent: tk.Misc) -> RightColumn:
     note._ws_role = "note"  # type: ignore[attr-defined]
     # Default tool chrome order inside the canvas (Help hides these).
     mode_label.pack(anchor="w", pady=(4, 0))
-    mode_scan.pack(anchor="w", fill="x")
-    mode_apply.pack(anchor="w", fill="x")
+    mode_scan.pack(anchor="w")
+    mode_apply.pack(anchor="w")
     options_label.pack(anchor="w", pady=(6, 0))
     fields_box.pack(fill="x", anchor="nw")
     checks.pack(fill="x", anchor="nw")
