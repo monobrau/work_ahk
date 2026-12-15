@@ -561,6 +561,42 @@ def test_output_formats_for_catalog_tools_match_windows_semantics():
     assert "scriptblock]::Create" not in auto_dn
 
 
+def test_runtime_inventory_catalog_uses_downloadfile_and_depmap():
+    from workshortcuts.sclauncher import sc_tool_launcher_script
+    from workshortcuts.scfields import input_specs
+
+    path = sc_tool_launcher_script("")
+    if path is None:
+        return
+    tools = {item.name: item for item in parse_catalog(path.read_text(encoding="utf-8"))}
+    tool = tools["Runtime inventory (.NET / VC++)"]
+    assert "ScanOnly" in tool.flags
+    assert "DepMap" in tool.flags
+    assert tool.path == "RuntimeInventory"
+    specs = input_specs(tool.flags)
+    assert any(spec.key == "depmap_url" for spec in specs)
+    assert any(spec.key == "depmap_token" for spec in specs)
+    assert any(spec.key == "depmap_client" for spec in specs)
+    sc = build_snippet(
+        tool,
+        scan=True,
+        fields={
+            "depmap_url": "https://depmap.lab.river-run.com",
+            "depmap_token": "tok-example",
+            "depmap_client": "Acme",
+        },
+    )
+    assert "DownloadFile(" in sc
+    assert "DownloadString(" not in sc
+    assert "RuntimeInventory" in sc
+    assert "-DepMapUrl 'https://depmap.lab.river-run.com'" in sc
+    assert "-DepMapToken 'tok-example'" in sc
+    assert "-Client 'Acme'" in sc
+    auto = build_snippet(tool, scan=True, output_format="automate")
+    assert "DownloadFile(" in auto
+    assert "exit $LASTEXITCODE" in auto
+
+
 def test_output_format_persists_across_launches(tmp_path, monkeypatch):
     from workshortcuts.sclauncher import load_output_format, output_format_path, save_output_format
 
