@@ -263,12 +263,13 @@ function Get-NativeArch {
 }
 
 function Get-DotNetSupportPhaseLocal {
+    # Phases as of 2026-12 (dotnet.microsoft.com/platform/support/policy/dotnet-core):
+    # 8/9 EOS 2026-11-10; 10 LTS and 11 STS active through 2028-11-14.
     param([int]$Major)
     switch ($Major) {
-        { $_ -le 7 } { return 'eol' }
-        8 { return 'active' }
-        9 { return 'active' }
+        { $_ -le 9 } { return 'eol' }
         10 { return 'active' }
+        11 { return 'active' }
         default { return 'unknown' }
     }
 }
@@ -538,8 +539,10 @@ function Read-PeImportDllNames {
         $magic = $br.ReadUInt16()
         $isPe32Plus = ($magic -eq 0x20B)
         if (-not $isPe32Plus -and $magic -ne 0x10B) { return $names.ToArray() }
-        if ($isPe32Plus) { $fs.Seek($optStart + 112, [IO.SeekOrigin]::Begin) | Out-Null }
-        else { $fs.Seek($optStart + 96, [IO.SeekOrigin]::Begin) | Out-Null }
+        # Data directories: index 0=Export, 1=Import. Each entry is 8 bytes.
+        # PE32 directories start at +96; PE32+ at +112. Import = base + 8.
+        if ($isPe32Plus) { $fs.Seek($optStart + 120, [IO.SeekOrigin]::Begin) | Out-Null }
+        else { $fs.Seek($optStart + 104, [IO.SeekOrigin]::Begin) | Out-Null }
         $importRva = $br.ReadUInt32()
         $null = $br.ReadUInt32()
         if ($importRva -eq 0) { return $names.ToArray() }
@@ -744,18 +747,31 @@ function Invoke-AppDependencyScan {
                             try {
                                 $obj = $text | ConvertFrom-Json
                                 $rt = $obj.runtimeTarget
-                                $name = ''
+                                $fxName = ''
                                 $ver = ''
+                                $arch = ''
                                 if ($rt -and $rt.name) {
-                                    $name = [string]$rt.name
-                                    if ($name -match '([^/]+)/([^/]+)$') {
-                                        $name = $Matches[1]
+                                    $raw = [string]$rt.name
+                                    $tfm = $raw
+                                    $rid = ''
+                                    if ($raw -match '^([^/]+)/([^/]+)$') {
+                                        $tfm = $Matches[1]
+                                        $rid = $Matches[2]
+                                    }
+                                    if ($tfm -match '^([^,]+),\s*Version=v?([0-9\.]+)') {
+                                        $fxName = $Matches[1]
                                         $ver = $Matches[2]
                                     }
+                                    else {
+                                        $fxName = $tfm
+                                    }
+                                    if ($rid -match '-(x64|x86|arm64)$') { $arch = $Matches[1] }
+                                    elseif ($rid -eq 'win-arm') { $arch = 'arm' }
                                 }
-                                if ($name) {
+                                if ($fxName) {
                                     Add-Dependency -List $deps -AppPath $file -Owner $owner -Evidence 'deps-json' `
-                                        -ReqKind (Map-FrameworkNameToKind -Name $name) -ReqVersion $ver
+                                        -ReqKind (Map-FrameworkNameToKind -Name $fxName) `
+                                        -ReqVersion $ver -ReqArch $arch
                                 }
                             }
                             catch { $script:FilesSkipped++ }

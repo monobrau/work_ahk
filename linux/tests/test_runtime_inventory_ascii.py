@@ -46,12 +46,22 @@ def test_invoke_runtime_inventory_guards_and_contract():
     assert "deps-json" in text
     assert "pe-import" in text
     assert "app-local-dll" in text
+    # Import data directory (index 1), not Export (index 0)
+    assert "+ 120" in text or "optStart + 120" in text
+    assert "+ 104" in text or "optStart + 104" in text
+    assert "Version=v" in text
     assert "Get-TokenFingerprint" in text or "tokenFingerprint" in text
     assert "New-Object System.Collections.Generic.List[object]" in text
     assert "return @(New-Object System.Collections.Generic.List[object])" not in text
     # Payloads / logs land under ProgramData\\DepMap
     assert "DepMap" in text
     assert "ProgramData" in text
+    # Support phases current as of late 2026 (8/9 eol; 10/11 active)
+    phase_fn = text[text.index("function Get-DotNetSupportPhaseLocal") : text.index("function ConvertTo-RiVersion")]
+    assert "$_ -le 9" in phase_fn or "-le 9" in phase_fn
+    assert "11 { return 'active' }" in phase_fn
+    assert "8 { return 'active' }" not in phase_fn
+    assert "9 { return 'active' }" not in phase_fn
 
 
 def test_screenconnect_bootstrap_is_downloadfile_plus_file():
