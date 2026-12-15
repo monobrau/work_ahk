@@ -1,16 +1,19 @@
 # RuntimeInventory
 
-Read-only workstation scan for .NET Framework, modern .NET, and Visual C++ redistributables, plus app dependency hints. Posts one JSON snapshot to **DepMap** (`POST /api/v1/inventory`) so Chris can see usage across clients and decide what is safe to remove.
+Read-only workstation / server scan for .NET Framework, modern .NET, Visual C++ redistributables, Java JREs/JDKs, legacy EOL runtimes, data-access drivers, app runtimes (Crystal/VSTO/VB6/DirectX9/WebView2), Python/Node, and bundled OpenSSL/log4j finds. Posts one JSON snapshot to **DepMap** (`POST /api/v1/inventory`) so usage can be reviewed across clients before any removal decisions.
 
 **No uninstalls, installs, or service changes.**
 
 DepMap itself lives in a separate private repo; this folder is only the endpoint scanner and ScreenConnect bootstrap.
+
+Current scanner version: **1.1.0**. Payload field additions are documented in [PAYLOAD.md](PAYLOAD.md).
 
 ## Pieces
 
 | Piece | Path | Role |
 |-------|------|------|
 | Scan script | [Invoke-RuntimeInventory.ps1](Invoke-RuntimeInventory.ps1) | SYSTEM-friendly PS 5.1 inventory |
+| Payload contract | [PAYLOAD.md](PAYLOAD.md) | schema_version 1 fields for DepMap |
 | SC snippets | [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) | DownloadFile + 64-bit `-File` bootstrap |
 
 ## Config
@@ -21,7 +24,7 @@ DepMap itself lives in a separate private repo; this folder is only the endpoint
 
 `DepMapUrl` may be the site root (`https://depmap.lab.river-run.com`) or a full `/api/v1/inventory` URL.
 
-Auth header: `Authorization: Bearer <token>`.
+Auth header: `Authorization: Bearer <token>` (logs fingerprint only).
 
 ## Sample ScreenConnect command
 
@@ -36,7 +39,31 @@ Prefer pinning the raw URL to a commit SHA instead of `main` for production push
 
 ## Payload (schema_version 1)
 
-Posts JSON with `scanner_version`, `collected_utc`, `client`, `hostname`, `device_id` (MachineGuid), `os`, `runtimes[]`, `dependencies[]`, optional `dnim`, and `errors[]`. Runtime `kind` values: `dotnet-framework`, `dotnet-runtime`, `aspnetcore`, `desktop`, `sdk`, `hosting`, `vcredist`. Dependency `evidence`: `runtimeconfig`, `deps-json`, `exe-config`, `pe-import`, `app-local-dll`.
+Posts JSON with `scanner_version`, `collected_utc`, `client`, `hostname`, `device_id` (MachineGuid), `os`, `runtimes[]`, `dependencies[]`, optional `dnim`, and `errors[]`.
+
+**1.1 additions** (backward compatible): `scan{}`, `bundled_libraries[]`, plus optional runtime fields (`family`, `product`, `vendor`, `install_path`, `install_date`, `is_eol`, `version_raw`) and dependency `requires.version_raw` / better `requires.arch` / `vc_year`. See [PAYLOAD.md](PAYLOAD.md).
+
+Runtime `kind` values include 1.0 kinds (`dotnet-framework`, `dotnet-runtime`, `aspnetcore`, `desktop`, `sdk`, `hosting`, `vcredist`) plus 1.1 kinds (`java`, `msxml4`, `silverlight`, `adobe-flash`, `adobe-air`, `powershell2`, `sqlncli`, `msodbcsql`, `msoledbsql`, `ace`, `sql-express`, `crystal-reports`, `vb6-runtime`, `vsto`, `directx9-legacy`, `webview2`, `python`, `nodejs`).
+
+Dependency `evidence`: `runtimeconfig`, `deps-json`, `exe-config`, `pe-import`, `app-local-dll`.
+
+## Scan budget (1.1 defaults)
+
+| Parameter | Default |
+|-----------|---------|
+| `MaxScanSeconds` | 600 |
+| `MaxFiles` | 100000 |
+| `MaxPeFiles` | 2000 |
+
+Roots (in order): Program Files, Program Files (x86), ProgramData, then per-user `AppData\Local\Programs`. Truncation reason (`time` / `files` / `pe` / `deps`) is reported in `scan.truncate_reason`, `errors[]`, and the `RESULT:` line.
+
+## Self-test
+
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File Invoke-RuntimeInventory.ps1 -SelfTest -Exit
+```
+
+Runs parser/normalization checks on synthetic inputs (no DepMap post, no uninstall changes).
 
 ## Optional DNIM
 

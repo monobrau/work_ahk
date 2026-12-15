@@ -57,11 +57,38 @@ def test_invoke_runtime_inventory_guards_and_contract():
     assert "DepMap" in text
     assert "ProgramData" in text
     # Support phases current as of late 2026 (8/9 eol; 10/11 active)
-    phase_fn = text[text.index("function Get-DotNetSupportPhaseLocal") : text.index("function ConvertTo-RiVersion")]
+    phase_fn = text[text.index("function Get-DotNetSupportPhaseLocal") : text.index("function Test-FrameworkIsEol")]
     assert "$_ -le 9" in phase_fn or "-le 9" in phase_fn
     assert "11 { return 'active' }" in phase_fn
     assert "8 { return 'active' }" not in phase_fn
     assert "9 { return 'active' }" not in phase_fn
+    # 1.1 contract surface
+    assert "$ScriptVersion = '1.1.0'" in text
+    assert "MaxScanSeconds = 600" in text
+    assert "MaxFiles = 100000" in text
+    assert "MaxPeFiles = 2000" in text
+    assert "bundled_libraries" in text
+    assert "SelfTest" in text
+    assert "truncate_reason" in text
+    assert "version_raw" in text
+    assert "is_eol" in text
+    assert "webview2" in text
+    assert "log4j-core" in text
+    assert "powershell2" in text
+    assert "Get-AppRootHint" in text
+    assert "Test-IsRuntimeOwnedPath" in text
+
+
+def test_payload_md_documents_1_1_additions():
+    path = RI / "PAYLOAD.md"
+    assert path.is_file()
+    text = path.read_text(encoding="utf-8")
+    assert "bundled_libraries" in text
+    assert "truncate_reason" in text
+    assert "version_raw" in text
+    assert "is_eol" in text
+    assert "webview2" in text
+    assert "log4j" in text.lower()
 
 
 def test_screenconnect_bootstrap_is_downloadfile_plus_file():
