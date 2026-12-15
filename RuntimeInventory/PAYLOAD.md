@@ -1,17 +1,17 @@
 # RuntimeInventory payload contract (schema_version 1)
 
-Scanner: `Invoke-RuntimeInventory.ps1` **1.1.0**  
+Scanner: `Invoke-RuntimeInventory.ps1` **1.2.0**  
 Endpoint: `POST /api/v1/inventory`  
 Auth: `Authorization: Bearer <write-token>` (scanner logs a 12-hex fingerprint only)
 
-This document describes fields the DepMap server should accept. **Existing v1.0 fields remain.** v1.1 only **adds** fields and runtime `kind` values. Unknown fields should be ignored by older server builds; new servers should persist the additions below.
+This document describes fields the DepMap server should accept. **Existing v1.0 / v1.1 fields remain.** v1.2 adds scan-phase fields and clarifies truncation semantics so PE-budget hits do not mark the whole snapshot low-confidence. Unknown fields should be ignored by older server builds; new servers should persist the additions below.
 
 ## Top-level object
 
 | Field | Type | Since | Notes |
 |-------|------|-------|-------|
 | `schema_version` | int | 1.0 | Always `1` |
-| `scanner_version` | string | 1.0 | e.g. `1.1.0` |
+| `scanner_version` | string | 1.0 | e.g. `1.2.0` |
 | `collected_utc` | string | 1.0 | ISO-8601 UTC |
 | `client` | string | 1.0 | Org/client label |
 | `hostname` | string | 1.0 | |
@@ -20,25 +20,48 @@ This document describes fields the DepMap server should accept. **Existing v1.0 
 | `runtimes` | array | 1.0 | Installed / discovered runtimes |
 | `dependencies` | array | 1.0 | App evidence of runtime use |
 | `dnim` | object/null | 1.0 | Optional DNIM read-only JSON |
-| `errors` | string[] | 1.0 | Includes truncation messages |
-| `scan` | object | **1.1** | Scan budget / truncation metadata |
+| `errors` | string[] | 1.0 | Includes truncation / partial messages |
+| `scan` | object | **1.1** | Scan budget / truncation metadata (extended in **1.2**) |
 | `bundled_libraries` | array | **1.1** | OpenSSL / log4j finds under app folders |
 
-## `scan` (new in 1.1)
+## Scan phases (1.2)
 
-| Field | Type | Notes |
-|-------|------|-------|
-| `truncated` | bool | True if time/files/PE/deps budget hit |
-| `truncate_reason` | string | Comma-joined: `time`, `files`, `pe`, `deps` (empty if complete) |
-| `files_scanned` | int | |
-| `files_skipped` | int | |
-| `pe_parsed` | int | |
-| `max_scan_seconds` | int | Effective budget |
-| `max_files` | int | |
-| `max_pe_files` | int | |
-| `latest_vc2015_2022` | string | Highest normalized 14.x / 2015-2022 VC++ version seen |
+1. **Core inventory** (always first): uninstall/registry runtimes, kinds, optional DNIM. Not subject to the PE/file wall-clock budget.
+2. **PE / app evidence** (second): Program Files / ProgramData / user Local\\Programs walk for configs, PE imports, app-local VC++ DLLs, bundled libraries. Uses `MaxScanSeconds` / `MaxFiles` / `MaxPeFiles`. Skips non-app trees (WinSxS, Windows\\Installer, `$Recycle.Bin`, DriverStore, caches, etc.).
 
-Defaults (1.1): `MaxScanSeconds=600`, `MaxFiles=100000`, `MaxPeFiles=2000`.
+## `scan` (1.1, extended in 1.2)
+
+| Field | Type | Since | Notes |
+|-------|------|-------|-------|
+| `truncated` | bool | 1.1 | **1.2:** `true` only if **core** inventory was cut short. PE-only budget hits leave this `false`. |
+| `partial` | bool | **1.2** | `true` when PE/app evidence was incomplete (time/files/pe/deps) but core finished. |
+| `truncate_reason` | string | 1.1 | Comma-joined: `time`, `files`, `pe`, `deps` (empty if complete). Still set for PE-only partial scans (e.g. `pe` or `pe,time`). |
+| `core_complete` | bool | **1.2** | `true` after registry/kinds/DNIM finished successfully. |
+| `pe_truncated` | bool | **1.2** | `true` if `MaxPeFiles` was hit. |
+| `time_truncated` | bool | **1.2** | `true` if PE/app wall-clock budget was hit. |
+| `files_scanned` | int | 1.1 | |
+| `files_skipped` | int | 1.1 | |
+| `pe_parsed` | int | 1.1 | Same count as `pe_files_scanned` (kept for back-compat). |
+| `pe_files_scanned` | int | **1.2** | PE files successfully parsed for imports. |
+| `pe_files_cap` | int | **1.2** | Effective `MaxPeFiles`. |
+| `max_scan_seconds` | int | 1.1 | Effective PE/app budget (armed after core). |
+| `max_files` | int | 1.1 | |
+| `max_pe_files` | int | 1.1 | Same as `pe_files_cap`. |
+| `latest_vc2015_2022` | string | 1.1 | Highest normalized 14.x / 2015-2022 VC++ version seen |
+
+### Truncation semantics (1.2)
+
+| Situation | `truncated` | `partial` | `core_complete` | Typical `truncate_reason` |
+|-----------|-------------|-------------|-----------------|---------------------------|
+| Full success | false | false | true | (empty) |
+| PE cap only | **false** | **true** | true | `pe` |
+| PE time only | **false** | **true** | true | `time` |
+| PE cap + time | **false** | **true** | true | `pe,time` |
+| Core cut short | **true** | may be true | **false** | reason token(s) |
+
+DepMap should treat `truncated=false` + `core_complete=true` as a usable core inventory even when `partial=true` (lower confidence only on bundled / pe-import / app-local evidence).
+
+Defaults (1.2): `MaxScanSeconds=1500`, `MaxFiles=100000`, `MaxPeFiles=20000` (all overridable).
 
 ## `runtimes[]`
 
@@ -151,10 +174,12 @@ log4j matched as `log4j-core-*.jar` (filename, else jar manifest sniff).
 
 ## RESULT line (console)
 
-Console stays under ~5000 characters and ends with one `RESULT:` line. 1.1 extends counters:
+Console stays under ~5000 characters and ends with one `RESULT:` line. 1.2 status values:
 
 ```
 RESULT: exit=... status=... fw=... dotnet=... vcredist=... java=... eol=... data=... pynode=... apprt=... deps=... bundled=... trunc=... posted=... dnim=... errors=... log=...
 ```
 
-`trunc` is `none` or the truncate reason token(s). `status=truncated` when the scan budget was hit.
+`trunc` is `none` or the truncate reason token(s).  
+`status=truncated` only when core inventory was cut short.  
+`status=partial` when core completed but PE/app evidence hit a budget (`truncated=false`, `partial=true`).

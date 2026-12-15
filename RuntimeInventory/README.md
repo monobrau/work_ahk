@@ -6,7 +6,7 @@ Read-only workstation / server scan for .NET Framework, modern .NET, Visual C++ 
 
 DepMap itself lives in a separate private repo; this folder is only the endpoint scanner and ScreenConnect bootstrap.
 
-Current scanner version: **1.1.0**. Payload field additions are documented in [PAYLOAD.md](PAYLOAD.md).
+Current scanner version: **1.2.0**. Payload field additions are documented in [PAYLOAD.md](PAYLOAD.md).
 
 ## Pieces
 
@@ -30,10 +30,12 @@ Auth header: `Authorization: Bearer <token>` (logs fingerprint only).
 
 ```
 #!ps
-#timeout=900000
+#timeout=1800000
 #maxlength=200000
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'RuntimeInventory'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Invoke-RuntimeInventory.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/main/RuntimeInventory/Invoke-RuntimeInventory.ps1',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -DepMapUrl 'https://depmap.lab.river-run.com' -DepMapToken '<write-token>' -Client 'Acme' -Exit
 ```
+
+Use `#timeout=1800000` (30 minutes) with the 1.2 default `MaxScanSeconds=1500` so ScreenConnect does not kill the host before the PE/app budget ends.
 
 Prefer pinning the raw URL to a commit SHA instead of `main` for production pushes.
 
@@ -41,21 +43,23 @@ Prefer pinning the raw URL to a commit SHA instead of `main` for production push
 
 Posts JSON with `scanner_version`, `collected_utc`, `client`, `hostname`, `device_id` (MachineGuid), `os`, `runtimes[]`, `dependencies[]`, optional `dnim`, and `errors[]`.
 
-**1.1 additions** (backward compatible): `scan{}`, `bundled_libraries[]`, plus optional runtime fields (`family`, `product`, `vendor`, `install_path`, `install_date`, `is_eol`, `version_raw`) and dependency `requires.version_raw` / better `requires.arch` / `vc_year`. See [PAYLOAD.md](PAYLOAD.md).
+**1.1 additions** (backward compatible): `scan{}`, `bundled_libraries[]`, plus optional runtime fields (`family`, `product`, `vendor`, `install_path`, `install_date`, `is_eol`, `version_raw`) and dependency `requires.version_raw` / better `requires.arch` / `vc_year`.
+
+**1.2 additions:** `scan.partial`, `scan.core_complete`, `scan.pe_truncated`, `scan.time_truncated`, `scan.pe_files_scanned`, `scan.pe_files_cap`. `scan.truncated` is true only when core inventory was cut short; PE-only budget hits set `partial=true` and leave `truncated=false`. See [PAYLOAD.md](PAYLOAD.md).
 
 Runtime `kind` values include 1.0 kinds (`dotnet-framework`, `dotnet-runtime`, `aspnetcore`, `desktop`, `sdk`, `hosting`, `vcredist`) plus 1.1 kinds (`java`, `msxml4`, `silverlight`, `adobe-flash`, `adobe-air`, `powershell2`, `sqlncli`, `msodbcsql`, `msoledbsql`, `ace`, `sql-express`, `crystal-reports`, `vb6-runtime`, `vsto`, `directx9-legacy`, `webview2`, `python`, `nodejs`).
 
 Dependency `evidence`: `runtimeconfig`, `deps-json`, `exe-config`, `pe-import`, `app-local-dll`.
 
-## Scan budget (1.1 defaults)
+## Scan budget (1.2 defaults)
 
 | Parameter | Default |
 |-----------|---------|
-| `MaxScanSeconds` | 600 |
+| `MaxScanSeconds` | 1500 |
 | `MaxFiles` | 100000 |
-| `MaxPeFiles` | 2000 |
+| `MaxPeFiles` | 20000 |
 
-Roots (in order): Program Files, Program Files (x86), ProgramData, then per-user `AppData\Local\Programs`. Truncation reason (`time` / `files` / `pe` / `deps`) is reported in `scan.truncate_reason`, `errors[]`, and the `RESULT:` line.
+Roots (in order): Program Files, Program Files (x86), ProgramData, then per-user `AppData\Local\Programs`. Core inventory runs first; the PE/app wall-clock budget starts afterward. Truncation reason (`time` / `files` / `pe` / `deps`) is reported in `scan.truncate_reason`, `errors[]`, and the `RESULT:` line.
 
 ## Self-test
 

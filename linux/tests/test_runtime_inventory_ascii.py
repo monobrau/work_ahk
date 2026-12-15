@@ -62,14 +62,20 @@ def test_invoke_runtime_inventory_guards_and_contract():
     assert "11 { return 'active' }" in phase_fn
     assert "8 { return 'active' }" not in phase_fn
     assert "9 { return 'active' }" not in phase_fn
-    # 1.1 contract surface
-    assert "$ScriptVersion = '1.1.0'" in text
-    assert "MaxScanSeconds = 600" in text
+    # 1.2 contract surface
+    assert "$ScriptVersion = '1.2.0'" in text
+    assert "MaxScanSeconds = 1500" in text
     assert "MaxFiles = 100000" in text
-    assert "MaxPeFiles = 2000" in text
+    assert "MaxPeFiles = 20000" in text
     assert "bundled_libraries" in text
     assert "SelfTest" in text
     assert "truncate_reason" in text
+    assert "core_complete" in text
+    assert "pe_truncated" in text
+    assert "time_truncated" in text
+    assert "pe_files_scanned" in text
+    assert "pe_files_cap" in text
+    assert "partial" in text
     assert "version_raw" in text
     assert "is_eol" in text
     assert "webview2" in text
@@ -77,9 +83,12 @@ def test_invoke_runtime_inventory_guards_and_contract():
     assert "powershell2" in text
     assert "Get-AppRootHint" in text
     assert "Test-IsRuntimeOwnedPath" in text
+    assert "Test-IsNonAppScanPath" in text
+    assert "$Recycle.Bin" in text
+    assert "DriverStore" in text
 
 
-def test_payload_md_documents_1_1_additions():
+def test_payload_md_documents_1_2_scan_phase_fields():
     path = RI / "PAYLOAD.md"
     assert path.is_file()
     text = path.read_text(encoding="utf-8")
@@ -89,6 +98,15 @@ def test_payload_md_documents_1_1_additions():
     assert "is_eol" in text
     assert "webview2" in text
     assert "log4j" in text.lower()
+    assert "1.2.0" in text
+    assert "core_complete" in text
+    assert "pe_truncated" in text
+    assert "time_truncated" in text
+    assert "pe_files_scanned" in text
+    assert "pe_files_cap" in text
+    assert "partial" in text
+    assert "MaxPeFiles=20000" in text or "MaxPeFiles` = 20000" in text or "20000" in text
+    assert "1500" in text
 
 
 def test_screenconnect_bootstrap_is_downloadfile_plus_file():

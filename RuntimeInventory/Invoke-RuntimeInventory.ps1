@@ -1,16 +1,17 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Read-only inventory of runtimes and app dependencies for DepMap (v1.1).
+    Read-only inventory of runtimes and app dependencies for DepMap (v1.2).
 
 .DESCRIPTION
     Collects installed .NET Framework / modern .NET / VC++ redistributables plus
     Java, legacy EOL runtimes, data-access drivers, app runtimes, Python/Node,
-    WebView2, and bundled OpenSSL/log4j finds. Scans common app folders for
-    runtimeconfig, deps.json, exe.config, PE imports, and app-local VC++ DLLs.
-    Posts one JSON payload to DepMap POST /api/v1/inventory.
-    Never uninstalls or changes services. Works without DNIM; optional -DnimPath
-    or -DownloadDnim. Contract: schema_version 1 inventory body (see PAYLOAD.md).
+    WebView2, and bundled OpenSSL/log4j finds. Core inventory (registry/kinds/DNIM)
+    always runs first; then scans common app folders for runtimeconfig, deps.json,
+    exe.config, PE imports, and app-local VC++ DLLs. Posts one JSON payload to
+    DepMap POST /api/v1/inventory. Never uninstalls or changes services. Works
+    without DNIM; optional -DnimPath or -DownloadDnim. Contract: schema_version 1
+    inventory body (see PAYLOAD.md).
 
 .PARAMETER DepMapUrl
     DepMap base URL or full /api/v1/inventory URL.
@@ -34,13 +35,13 @@
     Direct URL for dnim-win-x64.exe (required with -DownloadDnim).
 
 .PARAMETER MaxScanSeconds
-    Wall-clock budget for file/PE scanning. Default 600.
+    Wall-clock budget for file/PE scanning (starts after core inventory). Default 1500.
 
 .PARAMETER MaxFiles
     Max files considered while walking trees. Default 100000.
 
 .PARAMETER MaxPeFiles
-    Max PE files to parse for imports. Default 2000.
+    Max PE files to parse for imports. Default 20000.
 
 .PARAMETER MaxFileBytes
     Skip files larger than this when reading configs/PE. Default 40MB.
@@ -67,9 +68,9 @@ param(
     [switch]$DownloadDnim,
     [string]$DnimSha256,
     [string]$DnimDownloadUrl,
-    [int]$MaxScanSeconds = 600,
+    [int]$MaxScanSeconds = 1500,
     [int]$MaxFiles = 100000,
-    [int]$MaxPeFiles = 2000,
+    [int]$MaxPeFiles = 20000,
     [int]$MaxFileBytes = 41943040,
     [switch]$SkipAppScan,
     [switch]$SelfTest,
@@ -80,7 +81,7 @@ param(
 Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '1.1.0'
+$ScriptVersion = '1.2.0'
 $script:ExitCode = 0
 $script:ConsoleBudget = 5000
 $script:ConsoleUsed = 0
@@ -98,10 +99,15 @@ $script:FilesScanned = 0
 $script:FilesSkipped = 0
 $script:PeParsed = 0
 $script:Truncated = $false
+$script:Partial = $false
+$script:CoreComplete = $false
+$script:PeTruncated = $false
+$script:TimeTruncated = $false
 $script:TruncateReason = ''
 $script:Errors = New-Object System.Collections.Generic.List[string]
 $script:BundledLibraries = New-Object System.Collections.Generic.List[object]
-$script:ScanDeadline = [datetime]::UtcNow.AddSeconds([Math]::Max(30, $MaxScanSeconds))
+# PE/app scan deadline is armed after core inventory (registry + DNIM) finishes.
+$script:ScanDeadline = [datetime]::MaxValue
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = (
@@ -151,14 +157,32 @@ function Add-RiError {
 }
 
 function Set-TruncateReason {
-    param([string]$Reason)
-    $script:Truncated = $true
+    param(
+        [string]$Reason,
+        [switch]$Core
+    )
+    if ($Core) {
+        # Core inventory cut short: whole scan is low-confidence.
+        $script:Truncated = $true
+        $script:CoreComplete = $false
+    }
+    else {
+        # PE/app evidence only: keep truncated=false when core finished.
+        $script:Partial = $true
+    }
+    if ($Reason -eq 'pe') { $script:PeTruncated = $true }
+    if ($Reason -eq 'time') { $script:TimeTruncated = $true }
     if ([string]::IsNullOrWhiteSpace($script:TruncateReason)) {
         $script:TruncateReason = $Reason
     }
     elseif ($script:TruncateReason -notmatch [regex]::Escape($Reason)) {
         $script:TruncateReason = $script:TruncateReason + ',' + $Reason
     }
+}
+
+function Start-RiPeScanBudget {
+    $script:ScanDeadline = [datetime]::UtcNow.AddSeconds([Math]::Max(30, $MaxScanSeconds))
+    Write-RiLog ("PE/app scan budget armed seconds={0} deadline_utc={1:o}" -f $MaxScanSeconds, $script:ScanDeadline)
 }
 
 function Get-TokenFingerprint {
@@ -448,6 +472,35 @@ function Test-IsRuntimeOwnedPath {
     if ($p -match '(?i)\\(Eclipse Adoptium|AdoptOpenJDK|Amazon Corretto|Zulu|Microsoft\\jdk|IBM\\Semeru|Semeru)(\\|$)') { return $true }
     if ($p -match '(?i)\\Windows\\(Microsoft\.NET|assembly)(\\|$)') { return $true }
     if ($p -match '(?i)\\WinSxS(\\|$)') { return $true }
+    return $false
+}
+
+function Test-IsNonAppScanPath {
+    # Skip OS / cache / driver stores that burn PE budget without app evidence.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $p = $Path -replace '/', '\'
+    if ($p -match '(?i)\\\$Recycle\.Bin(\\|$)') { return $true }
+    if ($p -match '(?i)\\Recycler(\\|$)') { return $true }
+    if ($p -match '(?i)\\System Volume Information(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\Installer(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\WinSxS(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\servicing(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\SoftwareDistribution(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\assembly(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\(System32|SysWOW64)\\DriverStore(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\System32\\Drivers(\\|$)') { return $true }
+    if ($p -match '(?i)\\Windows\\Prefetch(\\|$)') { return $true }
+    if ($p -match '(?i)\\Package Cache(\\|$)') { return $true }
+    if ($p -match '(?i)\\WindowsApps(\\|$)') { return $true }
+    if ($p -match '(?i)\\AppData\\Local\\Temp(\\|$)') { return $true }
+    if ($p -match '(?i)\\AppData\\Local\\Microsoft\\Windows\\INetCache(\\|$)') { return $true }
+    if ($p -match '(?i)\\AppData\\Local\\Microsoft\\Windows\\WebCache(\\|$)') { return $true }
+    if ($p -match '(?i)\\AppData\\Local\\NuGet(\\|$)') { return $true }
+    if ($p -match '(?i)\\AppData\\Local\\pip(\\|$)') { return $true }
+    if ($p -match '(?i)\\AppData\\Local\\npm-cache(\\|$)') { return $true }
+    if ($p -match '(?i)\\ProgramData\\Microsoft\\Windows\\WER(\\|$)') { return $true }
+    if ($p -match '(?i)\\DeliveryOptimization(\\|$)') { return $true }
     return $false
 }
 
@@ -1556,7 +1609,12 @@ function Invoke-AppDependencyScan {
     $skipDirNames = @(
         'Windows', 'WinSxS', 'System32', 'SysWOW64', 'WindowsApps',
         'Package Cache', 'Installer', 'Temp', 'tmp', '.git', 'node_modules',
-        'Microsoft.NET', 'WinSxS'
+        'Microsoft.NET', 'WinSxS', '$Recycle.Bin', 'Recycler',
+        'System Volume Information', 'DriverStore', 'DriverState', 'Drivers',
+        'SoftwareDistribution', 'servicing', 'assembly', 'Prefetch',
+        'INetCache', 'WebCache', 'Temporary Internet Files', 'NuGet',
+        'npm-cache', '__pycache__', '.nuget', 'DeliveryOptimization',
+        'CatRoot', 'CatRoot2', 'PerfLogs', 'Recovery', 'Packages'
     )
     # Skip walking deep into runtime ownership trees (still allow sibling app folders)
     $skipDirExact = @(
@@ -1577,6 +1635,7 @@ function Invoke-AppDependencyScan {
             if (-not (Test-ScanBudget)) { break }
             $dir = $stack.Pop()
             if (Test-IsRuntimeOwnedPath -Path $dir) { continue }
+            if (Test-IsNonAppScanPath -Path $dir) { continue }
             try {
                 foreach ($child in [IO.Directory]::EnumerateDirectories($dir)) {
                     $name = [IO.Path]::GetFileName($child)
@@ -1584,6 +1643,7 @@ function Invoke-AppDependencyScan {
                     if ($skipDirExact -contains $name -and $dir -eq $root) { continue }
                     if ($name -like '.*') { continue }
                     if (Test-IsRuntimeOwnedPath -Path $child) { continue }
+                    if (Test-IsNonAppScanPath -Path $child) { continue }
                     $stack.Push($child)
                 }
             }
@@ -1596,6 +1656,7 @@ function Invoke-AppDependencyScan {
                         $script:FilesScanned++
                         $leaf = [IO.Path]::GetFileName($file)
                         if (Test-IsRuntimeOwnedPath -Path $file) { continue }
+                        if (Test-IsNonAppScanPath -Path $file) { continue }
                         $owner = Resolve-OwningApp -Path $file -Apps $Apps
 
                         if ($leaf -like '*.runtimeconfig.json') {
@@ -1993,6 +2054,11 @@ function Invoke-RiSelfTest {
 
     Assert-Ri (Test-IsRuntimeOwnedPath -Path 'C:\Program Files\dotnet\shared\Microsoft.NETCore.App\8.0.1\x.dll') 'runtime owned dotnet'
     Assert-Ri (-not (Test-IsRuntimeOwnedPath -Path 'C:\Program Files\FANUC\ROBOGUIDE\bin\app.exe')) 'app not runtime owned'
+    Assert-Ri (Test-IsNonAppScanPath -Path 'C:\Windows\WinSxS\manifests') 'non-app WinSxS'
+    Assert-Ri (Test-IsNonAppScanPath -Path 'C:\Windows\Installer\foo.msi') 'non-app Installer'
+    Assert-Ri (Test-IsNonAppScanPath -Path 'C:\$Recycle.Bin\S-1-5') 'non-app Recycle.Bin'
+    Assert-Ri (Test-IsNonAppScanPath -Path 'C:\Windows\System32\DriverStore\FileRepository\x') 'non-app DriverStore'
+    Assert-Ri (-not (Test-IsNonAppScanPath -Path 'C:\Program Files\FANUC\ROBOGUIDE\bin\app.exe')) 'app not non-app path'
 
     Assert-Ri (Test-Log4jVersionVulnerable -Version '2.14.1') 'log4j 2.14 vuln'
     Assert-Ri (Test-Log4jVersionVulnerable -Version '2.16.0') 'log4j 2.16 vuln'
@@ -2003,7 +2069,10 @@ function Invoke-RiSelfTest {
     Assert-Ri ((Get-PeMachineArchFromUInt16 -Machine 0x8664) -eq 'x64') 'pe machine amd64'
     Assert-Ri ((Get-PeMachineArchFromUInt16 -Machine 0x014c) -eq 'x86') 'pe machine x86'
 
-    Assert-Ri ($ScriptVersion -eq '1.1.0') 'script version'
+    Assert-Ri ($ScriptVersion -eq '1.2.0') 'script version'
+    Assert-Ri ($MaxScanSeconds -eq 1500) 'default MaxScanSeconds'
+    Assert-Ri ($MaxPeFiles -eq 20000) 'default MaxPeFiles'
+    Assert-Ri ($MaxFiles -eq 100000) 'default MaxFiles'
 
     # Synthetic runtimeconfig / deps.json parsing via ConvertFrom-Json
     $rc = '{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.1"},"rollForward":"LatestMinor"}}' | ConvertFrom-Json
@@ -2051,10 +2120,7 @@ foreach ($r in @(Get-AppRuntimePackages -Apps $apps)) { Add-RuntimeUnique -List 
 foreach ($r in @(Get-PythonNodeRuntimes -Apps $apps)) { Add-RuntimeUnique -List $runtimes -Row $r }
 Write-RiHost ("Installed runtimes (pre-scan): {0}" -f $runtimes.Count)
 
-$dependencies = @(Invoke-AppDependencyScan -Apps $apps -RuntimeList $runtimes)
-Write-RiHost ("App dependency hits: {0}" -f $dependencies.Count)
-Write-RiHost ("Bundled libraries: {0}" -f $script:BundledLibraries.Count)
-
+# Core inventory (registry/kinds + optional DNIM) completes before PE/app walk.
 $dnimPayload = $null
 $dnimExe = Resolve-DnimExe
 if ($dnimExe) {
@@ -2071,9 +2137,23 @@ else {
     Write-RiHost 'DNIM not used (optional)'
 }
 
+if (-not $script:Truncated) {
+    $script:CoreComplete = $true
+}
+Write-RiLog ("Core inventory complete={0}" -f $script:CoreComplete)
+
+Start-RiPeScanBudget
+$dependencies = @(Invoke-AppDependencyScan -Apps $apps -RuntimeList $runtimes)
+Write-RiHost ("App dependency hits: {0}" -f $dependencies.Count)
+Write-RiHost ("Bundled libraries: {0}" -f $script:BundledLibraries.Count)
+
 if ($script:Truncated) {
     $reason = if ($script:TruncateReason) { $script:TruncateReason } else { 'budget' }
     [void]$script:Errors.Add(('scan truncated by {0}' -f $reason))
+}
+elseif ($script:Partial) {
+    $reason = if ($script:TruncateReason) { $script:TruncateReason } else { 'budget' }
+    [void]$script:Errors.Add(('scan partial (pe/app evidence): {0}' -f $reason))
 }
 
 $cfg = Resolve-DepMapConfig -Url $DepMapUrl -Token $DepMapToken -ClientName $Client
@@ -2112,10 +2192,16 @@ $payload = [ordered]@{
     }
     scan            = [ordered]@{
         truncated           = [bool]$script:Truncated
+        partial             = [bool]$script:Partial
         truncate_reason     = [string]$script:TruncateReason
+        core_complete       = [bool]$script:CoreComplete
+        pe_truncated        = [bool]$script:PeTruncated
+        time_truncated      = [bool]$script:TimeTruncated
         files_scanned       = [int]$script:FilesScanned
         files_skipped       = [int]$script:FilesSkipped
         pe_parsed           = [int]$script:PeParsed
+        pe_files_scanned    = [int]$script:PeParsed
+        pe_files_cap        = [int]$MaxPeFiles
         max_scan_seconds    = [int]$MaxScanSeconds
         max_files           = [int]$MaxFiles
         max_pe_files        = [int]$MaxPeFiles
@@ -2150,8 +2236,8 @@ $dataCount = @($runtimes | Where-Object { $_.family -eq 'data-access' }).Count
 $pyNodeCount = @($runtimes | Where-Object { $_.kind -in @('python', 'nodejs') }).Count
 $appRtCount = @($runtimes | Where-Object { $_.kind -in @('crystal-reports', 'vsto', 'vb6-runtime', 'directx9-legacy', 'webview2') }).Count
 $bundledCount = $script:BundledLibraries.Count
-$status = if ($script:Truncated) { 'truncated' } elseif ($posted) { 'ok' } elseif ($cfg.DepMapUrl) { 'post-failed' } else { 'local-only' }
-$truncBit = if ($script:Truncated) { $script:TruncateReason } else { 'none' }
+$status = if ($script:Truncated) { 'truncated' } elseif ($script:Partial) { 'partial' } elseif ($posted) { 'ok' } elseif ($cfg.DepMapUrl) { 'post-failed' } else { 'local-only' }
+$truncBit = if ($script:TruncateReason) { $script:TruncateReason } else { 'none' }
 $result = ("RESULT: exit={0} status={1} fw={2} dotnet={3} vcredist={4} java={5} eol={6} data={7} pynode={8} apprt={9} deps={10} bundled={11} trunc={12} posted={13} dnim={14} errors={15} log={16}" -f `
         $script:ExitCode, $status, $fwCount, $dnCount, $vcCount, $javaCount, $eolCount, $dataCount, $pyNodeCount, $appRtCount, `
         $dependencies.Count, $bundledCount, $truncBit, $posted, ($null -ne $dnimPayload), $script:Errors.Count, $script:LogPath)
