@@ -180,12 +180,14 @@ function Resolve-DepMapConfig {
 }
 
 function Get-MachineGuid {
+    param([string]$Fallback = '')
     try {
         $g = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -ErrorAction Stop).MachineGuid
-        if ($g) { return $g.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($g)) { return $g.Trim() }
     }
     catch { }
-    return ''
+    if (-not [string]::IsNullOrWhiteSpace($Fallback)) { return $Fallback.Trim() }
+    return 'unknown-device'
 }
 
 function Get-OsFacts {
@@ -1011,7 +1013,10 @@ if ($script:Truncated) { [void]$script:Errors.Add('scan truncated by time/size b
 
 $cfg = Resolve-DepMapConfig -Url $DepMapUrl -Token $DepMapToken -ClientName $Client
 $osFacts = Get-OsFacts
-$deviceId = Get-MachineGuid
+$deviceId = Get-MachineGuid -Fallback $hostname
+if ([string]::IsNullOrWhiteSpace($cfg.Client)) {
+    Write-RiHost 'WARNING: Client is not set (-Client / DEPMAP_CLIENT / DepMap config.json). Posting anyway; DepMap will store client as unknown.'
+}
 $payload = [ordered]@{
     schema_version  = 1
     scanner_version = $ScriptVersion

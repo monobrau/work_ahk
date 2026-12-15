@@ -38,6 +38,10 @@ def test_invoke_runtime_inventory_guards_and_contract():
     assert "DEPMAP_URL" in text
     assert "device_id" in text
     assert "MachineGuid" in text
+    assert "Get-MachineGuid" in text
+    assert "Fallback" in text
+    assert "unknown-device" in text
+    assert "Client is not set" in text
     assert "dotnet-framework" in text
     assert "deps-json" in text
     assert "pe-import" in text
