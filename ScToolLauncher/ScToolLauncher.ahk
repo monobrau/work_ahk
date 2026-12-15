@@ -345,6 +345,22 @@ Tools := [
     ),
     Map(
         "Category", "Updates",
+        "Name", "Runtime inventory (.NET / VC++)",
+        "Summary", "Read-only scan of installed .NET Framework, modern .NET, and Visual C++ redistributables plus app dependency hints. Posts one JSON snapshot to DepMap POST /api/v1/inventory. No uninstalls.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/RuntimeInventory",
+        "Fetch", "Contents",
+        "Path", "RuntimeInventory",
+        "Script", "Invoke-RuntimeInventory.ps1",
+        "UaPrefix", "RuntimeInventory-bootstrap",
+        "UaVer", "1.0.0",
+        "TimeoutScan", 900000,
+        "TimeoutUpdate", 900000,
+        "Flags", "ScanOnly DepMap NoExit AlwaysNote",
+        "Note", "Read-only. DownloadFile into %ProgramData%\\RuntimeInventory then 64-bit powershell -File. Set DepMap URL/token/client (or %ProgramData%\\DepMap\\config.json). Optional DNIM via -DnimPath or -DownloadDnim is not exposed here; append manually if needed.",
+        "ClipboardNote", "NOTE: Read-only runtime inventory for DepMap. Posts to /api/v1/inventory when URL/token set. No uninstalls. RESULT: line at end."
+    ),
+    Map(
+        "Category", "Updates",
         "Name", "Visual C++ 2005-2013 redistributables",
         "Summary", "Patches installed VC++ 2005/2008/2010/2012/2013 to the last security build. Does not add missing years. 2015+ stays on the vuln catalog winget IDs.",
         "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/VisualCppUpdate",
@@ -1940,6 +1956,13 @@ ShowGui(*) {
     gCtrls["LblRoToken"] := gGui.Add("Text", , "One-time token from the portal — not saved; paste each time")
     gCtrls["RoToken"] := gGui.Add("Edit", "w" UiContentW " Password vRoToken", "")
 
+    gCtrls["LblDepMapUrl"] := gGui.Add("Text", "Section", "DepMap URL (prefill: local-defaults.ini [DepMap] DepMapUrl=)")
+    gCtrls["DepMapUrl"] := gGui.Add("Edit", "w" UiContentW " vDepMapUrl", LoadDepMapUrl())
+    gCtrls["LblDepMapToken"] := gGui.Add("Text", , "DepMap write token (prefill: [DepMap] DepMapToken= or DEPMAP_TOKEN)")
+    gCtrls["DepMapToken"] := gGui.Add("Edit", "w" UiContentW " Password vDepMapToken", LoadDepMapToken())
+    gCtrls["LblDepMapClient"] := gGui.Add("Text", , "Client / org label (-Client)")
+    gCtrls["DepMapClient"] := gGui.Add("Edit", "w" UiContentW " vDepMapClient", LoadDepMapClient())
+
     gCtrls["LblAdTarget"] := gGui.Add("Text", "Section", "Target tunnel address (Peer IP on the RemoteOps portal)")
     gCtrls["AdTarget"] := gGui.Add("Edit", "w" UiContentW " vAdTarget", "")
     gCtrls["LblAdInactiveDays"] := gGui.Add("Text", , "Stale after this many days without a logon")
@@ -1995,6 +2018,7 @@ ShowGui(*) {
         "LblAutomateDomain", "AutomateDomain", "LblAutomateOu", "AutomateTargetOu", "AutomateLinkToDomain",
         "LblWebrootKeyCode", "WebrootKeyCode",
         "LblRoPortal", "RoPortal", "LblRoToken", "RoToken",
+        "LblDepMapUrl", "DepMapUrl", "LblDepMapToken", "DepMapToken", "LblDepMapClient", "DepMapClient",
         "LblAdTarget", "AdTarget", "LblAdInactiveDays", "AdInactiveDays",
         "LblStaleAge", "StaleAgeAmount", "StaleAgeUnit",
         "LblPaste", "FmtCommands", "FmtAutomate", "FmtBackstage",
@@ -2078,7 +2102,9 @@ ReflowGui() {
             || key = "AutomateServer" || key = "AutomateLocationId" || key = "AutomateToken"
             || key = "AutomateClientName" || key = "AutomateLocationName" || key = "AutomateDomain"
             || key = "AutomateTargetOu" || key = "WebrootKeyCode"
-            || key = "RoPortal" || key = "RoToken" || key = "AdTarget" || key = "AdInactiveDays"
+            || key = "RoPortal" || key = "RoToken"
+            || key = "DepMapUrl" || key = "DepMapToken" || key = "DepMapClient"
+            || key = "AdTarget" || key = "AdInactiveDays"
             || key = "StaleAgeAmount" || key = "StaleAgeUnit" || key = "AspKeysMode")
             ch := 22
         else if (InStr(key, "Lbl") = 1)
@@ -2266,6 +2292,45 @@ LoadRemoteOpsPortal() {
     return ""
 }
 
+LoadDepMapUrl() {
+    global LocalDefaultsPath
+    env := Trim(EnvGet("DEPMAP_URL"))
+    if (env != "")
+        return env
+    if FileExist(LocalDefaultsPath) {
+        ini := Trim(IniRead(LocalDefaultsPath, "DepMap", "DepMapUrl", ""))
+        if (ini != "")
+            return ini
+    }
+    return ""
+}
+
+LoadDepMapToken() {
+    global LocalDefaultsPath
+    env := Trim(EnvGet("DEPMAP_TOKEN"))
+    if (env != "")
+        return env
+    if FileExist(LocalDefaultsPath) {
+        ini := Trim(IniRead(LocalDefaultsPath, "DepMap", "DepMapToken", ""))
+        if (ini != "")
+            return ini
+    }
+    return ""
+}
+
+LoadDepMapClient() {
+    global LocalDefaultsPath
+    env := Trim(EnvGet("DEPMAP_CLIENT"))
+    if (env != "")
+        return env
+    if FileExist(LocalDefaultsPath) {
+        ini := Trim(IniRead(LocalDefaultsPath, "DepMap", "Client", ""))
+        if (ini != "")
+            return ini
+    }
+    return ""
+}
+
 ToolHasFlag(tool, flag) {
     return InStr(" " tool["Flags"] " ", " " flag " ")
 }
@@ -2427,6 +2492,7 @@ RefreshOptionEnable(*) {
             "LblAutomateLocation", "AutomateLocationName", "LblAutomateDomain", "AutomateDomain",
             "LblAutomateOu", "AutomateTargetOu", "AutomateLinkToDomain", "LblWebrootKeyCode", "WebrootKeyCode",
             "LblRoPortal", "RoPortal", "LblRoToken", "RoToken",
+            "LblDepMapUrl", "DepMapUrl", "LblDepMapToken", "DepMapToken", "LblDepMapClient", "DepMapClient",
             "LblAdTarget", "AdTarget", "LblAdInactiveDays", "AdInactiveDays",
             "LblStaleAge", "StaleAgeAmount", "StaleAgeUnit",
             "LblPaste", "FmtCommands", "FmtAutomate", "FmtBackstage", "Note", "BtnAffects"
@@ -2631,11 +2697,18 @@ RefreshOptionEnable(*) {
     SetCtrlShown(gCtrls["WebrootKeyCode"], showWebrootGpo)
     showRoPortal := ToolHasFlag(t, "RemoteOpsEnroll") || ToolHasFlag(t, "RemoteOpsRemove")
     showRoToken := ToolHasFlag(t, "RemoteOpsEnroll")
+    showDepMap := ToolHasFlag(t, "DepMap")
     showAdReview := ToolHasFlag(t, "AdReview")
     SetCtrlShown(gCtrls["LblRoPortal"], showRoPortal)
     SetCtrlShown(gCtrls["RoPortal"], showRoPortal)
     SetCtrlShown(gCtrls["LblRoToken"], showRoToken)
     SetCtrlShown(gCtrls["RoToken"], showRoToken)
+    SetCtrlShown(gCtrls["LblDepMapUrl"], showDepMap)
+    SetCtrlShown(gCtrls["DepMapUrl"], showDepMap)
+    SetCtrlShown(gCtrls["LblDepMapToken"], showDepMap)
+    SetCtrlShown(gCtrls["DepMapToken"], showDepMap)
+    SetCtrlShown(gCtrls["LblDepMapClient"], showDepMap)
+    SetCtrlShown(gCtrls["DepMapClient"], showDepMap)
     SetCtrlShown(gCtrls["LblAdTarget"], showAdReview)
     SetCtrlShown(gCtrls["AdTarget"], showAdReview)
     SetCtrlShown(gCtrls["LblAdInactiveDays"], showAdReview)
@@ -3069,6 +3142,18 @@ BuildSwitches(tool, isScan, isCommands) {
             sw.Push("-Name " fam)
     }
 
+    if ToolHasFlag(tool, "DepMap") {
+        depUrl := Trim(gCtrls["DepMapUrl"].Value)
+        depToken := Trim(gCtrls["DepMapToken"].Value)
+        depClient := Trim(gCtrls["DepMapClient"].Value)
+        if (depUrl != "")
+            sw.Push("-DepMapUrl '" StrReplace(depUrl, "'", "''") "'")
+        if (depToken != "")
+            sw.Push("-DepMapToken '" StrReplace(depToken, "'", "''") "'")
+        if (depClient != "")
+            sw.Push("-Client '" StrReplace(depClient, "'", "''") "'")
+    }
+
     if ToolHasFlag(tool, "Domain") && CtrlActive(gCtrls["DomainController"]) {
         dc := Trim(gCtrls["DomainController"].Value)
         dom := Trim(gCtrls["Domain"].Value)
@@ -3494,7 +3579,7 @@ BuildSnippet(tool, isScan, format := "screenconnect") {
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" script
             ; DownloadFile + 64-bit -File for tools that must avoid Defender Commando.B!ml on
             ; scriptblock::Create(DownloadString) under SysWOW64\powershell.exe.
-            if (path = "NemesIIS" || path = "VulnSoftwareUpdate") {
+            if (path = "NemesIIS" || path = "VulnSoftwareUpdate" || path = "RuntimeInventory") {
                 stage := ToolStageDirName(tool)
                 body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData '" stage "'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d '" script "'; (New-Object Net.WebClient).DownloadFile('" url "',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f" switches
             } else {

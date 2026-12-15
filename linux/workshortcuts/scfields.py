@@ -211,6 +211,18 @@ def input_specs(flags: frozenset[str], product_list: str = "") -> list[InputSpec
         rows.append(InputSpec("ro_portal", "RemoteOps portal URL", "entry"))
     if "RemoteOpsEnroll" in flags:
         rows.append(InputSpec("ro_token", "One-time token (not saved)", "secret"))
+    if "DepMap" in flags:
+        rows.extend(
+            (
+                InputSpec(
+                    "depmap_url",
+                    "DepMap URL (local-defaults.ini [DepMap] DepMapUrl=)",
+                    "entry",
+                ),
+                InputSpec("depmap_token", "DepMap write token (not shown in logs)", "secret"),
+                InputSpec("depmap_client", "Client / org label (-Client)", "entry"),
+            )
+        )
     if "AdReview" in flags:
         rows.extend(
             (
@@ -277,6 +289,22 @@ def default_values(flags: frozenset[str], defaults_path: Path | None = None) -> 
         portal = _ini_get(defaults_path, "RemoteOps", "Portal")
         if portal:
             values["ro_portal"] = portal
+    if "DepMap" in flags:
+        url = (os.environ.get("DEPMAP_URL") or "").strip()
+        if not url:
+            url = _ini_get(defaults_path, "DepMap", "DepMapUrl")
+        if url:
+            values["depmap_url"] = url
+        token = (os.environ.get("DEPMAP_TOKEN") or "").strip()
+        if not token:
+            token = _ini_get(defaults_path, "DepMap", "DepMapToken")
+        if token:
+            values["depmap_token"] = token
+        client = (os.environ.get("DEPMAP_CLIENT") or "").strip()
+        if not client:
+            client = _ini_get(defaults_path, "DepMap", "Client")
+        if client:
+            values["depmap_client"] = client
     if "AdReview" in flags:
         values["ad_days"] = "90"
     if "StaleAge" in flags:
@@ -479,6 +507,10 @@ def append_field_switches(
                 parts.remove("-CheckOnly")
             while "-Reboot" in parts:
                 parts.remove("-Reboot")
+    if "DepMap" in flags:
+        _push_quoted(parts, "-DepMapUrl", fields.get("depmap_url", ""))
+        _push_quoted(parts, "-DepMapToken", fields.get("depmap_token", ""))
+        _push_quoted(parts, "-Client", fields.get("depmap_client", ""))
 
 
 def special_body(
