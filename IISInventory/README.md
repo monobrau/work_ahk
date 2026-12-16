@@ -70,7 +70,14 @@ not-present record (so DepMap shows the server as polled) and print `RESULT: IIS
 
 See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1) for the ScreenConnect and Automate one-liners
 (DownloadFile into `%ProgramData%\IISInventory\`, then 64-bit `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`).
-Pin the raw URL to a commit SHA for production pushes.
+
+Pinned commit `a31fc4e8d1aa231faf7d31483e54aa81ffa2628f` (`Get-IISExposure.ps1` sha256 `2c85186d77c6e7a2a3eb454a96bde1bbb1b6ad425e6fef20abe19aeb8b710f69`):
+
+```
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'IISInventory'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Get-IISExposure.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/a31fc4e8d1aa231faf7d31483e54aa81ffa2628f/IISInventory/Get-IISExposure.ps1',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -NoPost -Exit
+```
+
+Local collect-only:
 
 ```
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File Get-IISExposure.ps1 -NoPost -Exit
