@@ -58,10 +58,10 @@ characters and ends with a `RESULT:` line.
 #!ps
 #timeout=900000
 #maxlength=200000
-[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'AutomateGPO'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Get-AutomateDeployGPO.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/__SHA__/AutomateGpoAudit/Get-AutomateDeployGPO.ps1',$f); if((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '__SHA256__'){ 'RESULT: script hash mismatch; not run' } else { $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -Exit }
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData 'AutomateGPO'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d 'Get-AutomateDeployGPO.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/monobrau/work_ahk/65ba0238e766634da8856d5f90e36c3c48945198/AutomateGpoAudit/Get-AutomateDeployGPO.ps1',$f); if((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '2be2c12aaef39cf0c179ff0d16ae8e7b91278e8c85d3c9d5070a72ee35099a0d'){ 'RESULT: script hash mismatch; not run' } else { $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f -Exit }
 ~~~
 
-Replace `__SHA__` with the merged commit SHA and `__SHA256__` with the SHA-256 of the
+Replace `65ba0238e766634da8856d5f90e36c3c48945198` with the merged commit SHA and `2be2c12aaef39cf0c179ff0d16ae8e7b91278e8c85d3c9d5070a72ee35099a0d` with the SHA-256 of the
 script at that commit. The DepMap URL, token and client come from
 %ProgramData%\DepMap\config.json when deployed by the DepMap scanner rollout.
 
