@@ -1329,7 +1329,7 @@ function Add-Finding {
     $f = New-Map
     $f['severity'] = $Severity
     $f['code'] = $Code
-    $f['message'] = Limit-Text $Message 400
+    $f['message'] = Limit-Text $Message 700
     foreach ($x in $List) { if ($x['code'] -eq $Code -and $x['message'] -eq $f['message']) { return } }
     $List.Add($f)
 }
@@ -2151,13 +2151,13 @@ function Test-GpoFindings {
     # locations findings bubble up
     foreach ($l in $Locations) {
         if (-not $l['used_by_gpos'].Contains($G['name'])) { continue }
-        foreach ($f in $l['findings']) { Add-Finding $F $f['severity'] $f['code'] $f['message'] }
+        foreach ($fd in $l['findings']) { Add-Finding $F $fd['severity'] $fd['code'] $fd['message'] }
     }
 
     $sev = 'green'
-    foreach ($f in $F) {
-        if ($f['severity'] -eq 'red') { $sev = 'red'; break }
-        if ($f['severity'] -eq 'amber') { $sev = 'amber' }
+    foreach ($fd in $F) {
+        if ($fd['severity'] -eq 'red') { $sev = 'red'; break }
+        if ($fd['severity'] -eq 'amber') { $sev = 'amber' }
     }
     $G['health'] = $sev
 }
