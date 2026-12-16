@@ -41,13 +41,28 @@ Exits at once with `RESULT: not a domain controller` unless the machine is a DC
   unlinked / disabled GPO, security filtering, WMI filter excluding all or servers only,
   duplicate GPOs on the same link, loopback, broken or missing only-if-missing logic,
   missing script files, orphan scripts, UNC by IP, broad write permissions.
+- Version 1.1.0 also audits **ScreenConnect client deployment** GPOs (software installation
+  MSIs, startup scripts, scheduled tasks for "ScreenConnect Client (<thumbprint>)"). For each it
+  reports the instance thumbprint and host/relay (from the package name or MSI/MST properties),
+  compares them with River Run's instance (thumbprint 8e1512c8736de3b9, rrchelp.screenconnect.com,
+  relay instance-py06tp-relay.screenconnect.com; foreign thumbprints are a red security finding),
+  compares the MSI version with the current client (26.8.2.9832), flags duplicate SC GPOs and
+  cross-product upgrade relationships (for example an Automate package set to upgrade the
+  ScreenConnect package, which makes installing Automate remove the ScreenConnect client),
+  and checks share permissions the same way as for Automate. Each GPO gets a `products` list.
+- Fixes from the first real DC run: software installation packages are `<MsiApplication>` in
+  real GPO reports (were not parsed); paths with spaces are taken exactly from the report;
+  `.aas` advertisement files are not treated as installers; access denied is reported as
+  "access denied" (amber) instead of missing (red); SYSVOL/NETLOGON share ACLs that grant
+  Authenticated Users Full are normal and no longer flagged (NTFS decides); Test-Path errors
+  no longer leak to the console.
 - Records the domain computer count. Computers lacking LTService are not queried remotely;
   DepMap cross-checks its own device data instead.
 
 Parameters: `-DepMapUrl`, `-DepMapToken`, `-Client` (else DEPMAP_URL / DEPMAP_TOKEN /
 DEPMAP_CLIENT, else %ProgramData%\DepMap\config.json), `-ExpectedServer`
 (default river-run.hostedrmm.com), `-ExpectedLocationIds` (comma list), `-StaleDays`
-(default 90), `-NoPost`, `-SaveJson`, `-SelfTest`, `-Exit`.
+(default 90), `-ExpectedScThumbprint`, `-ExpectedScHost`, `-ExpectedScRelay`, `-ExpectedScVersion`, `-NoPost`, `-SaveJson`, `-SelfTest`, `-Exit`.
 
 Logs: %ProgramData%\AutomateGPO\Logs\ (last 30). Console output stays under 5000
 characters and ends with a `RESULT:` line.

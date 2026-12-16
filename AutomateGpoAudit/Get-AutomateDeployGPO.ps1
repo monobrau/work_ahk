@@ -43,6 +43,10 @@ param(
     [int]$StaleDays = 90,
     [int]$MaxShareFiles = 300,
     [int]$MaxFileReadKB = 512,
+    [string]$ExpectedScThumbprint = '8e1512c8736de3b9',
+    [string]$ExpectedScHost = 'rrchelp.screenconnect.com',
+    [string]$ExpectedScRelay = 'instance-py06tp-relay.screenconnect.com',
+    [string]$ExpectedScVersion = '26.8.2.9832',
     [switch]$NoPost,
     [switch]$SaveJson,
     [switch]$SelfTest,
@@ -53,7 +57,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.1.0'
 $script:ConsoleBudget = 4800
 $script:ConsoleUsed = 0
 $script:Errors = New-Object 'System.Collections.Generic.List[string]'
@@ -335,6 +339,41 @@ function Test-AutomateText {
     return [bool]($Text -match '(?i)LTSvc|LTService|LabTech|LabTechRemoteAgent|Automate|Agent_Install|hostedrmm|Deployment\.aspx')
 }
 
+function Test-ScreenConnectText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $false }
+    return [bool]($Text -match '(?i)ScreenConnect|ConnectWise Control|ScreenConnect\.ClientSetup')
+}
+
+function Get-ScThumbprint {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $m = [regex]::Match($Text, '(?i)ScreenConnect Client \(([0-9a-f]{8,32})\)')
+    if ($m.Success) { return $m.Groups[1].Value.ToLowerInvariant() }
+    return ''
+}
+
+function Get-PackageProduct {
+    <# Classifies a software installation package / path as screenconnect, automate or other. #>
+    param([string]$Text)
+    if ($Text -match '(?i)ScreenConnect Client') { return 'screenconnect' }
+    if ($Text -match '(?i)ConnectWise Automate|LabTech|Agent_Install|LTSvc') { return 'automate' }
+    if (Test-ScreenConnectText $Text) { return 'screenconnect' }
+    if (Test-AutomateText $Text) { return 'automate' }
+    return 'other'
+}
+
+function Compare-VersionText {
+    <# -1 if a<b, 0 equal, 1 if a>b, $null if not comparable. #>
+    param([string]$A, [string]$B)
+    try {
+        $va = [version]([regex]::Match([string]$A, '\d+(\.\d+){1,3}').Value)
+        $vb = [version]([regex]::Match([string]$B, '\d+(\.\d+){1,3}').Value)
+        return $va.CompareTo($vb)
+    }
+    catch { return $null }
+}
+
 function Get-AutomateKeywords {
     param([string]$Text)
     $hits = New-List
@@ -508,9 +547,12 @@ function ConvertFrom-GpoReportXml {
     $wf = $root.SelectSingleNode('*[local-name()="FilterName"]')
     if ($wf) { $g['wmi_filter'] = Get-XmlText $wf }
 
-    # Software installation packages (computer and user)
+    # Software installation packages (computer and user).
+    # Real reports use <q1:MsiApplication>; older exports used <q1:Application>. XPath local-name() is case-sensitive.
     $swApps = New-List
-    foreach ($app in (Select-XmlNodes $root 'msiApplication')) { $swApps.Add($app) }
+    foreach ($ln in 'MsiApplication', 'msiApplication') {
+        foreach ($app in (Select-XmlNodes $root $ln)) { if (-not $swApps.Contains($app)) { $swApps.Add($app) } }
+    }
     foreach ($app in (Select-XmlNodes $root 'Application')) {
         $isSw = $false
         $par = $app.ParentNode
@@ -529,10 +571,53 @@ function ConvertFrom-GpoReportXml {
         $p['name'] = ''
         $p['path'] = ''
         $p['deployment_type'] = ''
+        $p['major_version'] = ''
+        $p['minor_version'] = ''
+        $p['product_id'] = ''
+        $p['identifier'] = ''
+        $p['ui_level'] = ''
+        $p['transforms'] = New-List
+        $p['upgrades'] = New-List
+        $p['upgrades_mandatory'] = $false
+        $p['upgraded_by'] = New-List
+        $p['scope'] = 'Computer'
+        $par = $app.ParentNode
+        while ($par) {
+            if ($par.LocalName -eq 'User') { $p['scope'] = 'User'; break }
+            if ($par.LocalName -eq 'Computer') { break }
+            $par = $par.ParentNode
+        }
         foreach ($c in $app.ChildNodes) {
-            if ($c.LocalName -eq 'Name' -and -not $p['name']) { $p['name'] = Get-XmlText $c }
-            if ($c.LocalName -eq 'Path') { $p['path'] = Get-XmlText $c }
-            if ($c.LocalName -eq 'DeploymentType') { $p['deployment_type'] = Get-XmlText $c }
+            switch ($c.LocalName) {
+                'Name' { if (-not $p['name']) { $p['name'] = Get-XmlText $c } }
+                'Path' { if (-not $p['path']) { $p['path'] = Get-XmlText $c } }
+                'DeploymentType' { $p['deployment_type'] = Get-XmlText $c }
+                'MajorVersion' { $p['major_version'] = Get-XmlText $c }
+                'MinorVersion' { $p['minor_version'] = Get-XmlText $c }
+                'ProductId' { $p['product_id'] = Get-XmlText $c }
+                'Identifier' { if (-not $p['identifier']) { $p['identifier'] = Get-XmlText $c } }
+                'InstallationUILevel' { $p['ui_level'] = Get-XmlText $c }
+                'Transforms' {
+                    foreach ($t in $c.ChildNodes) { if ($t.LocalName -eq 'Path') { $tv = Get-XmlText $t; if ($tv) { $p['transforms'].Add($tv) } } }
+                }
+                'Upgrades' {
+                    foreach ($t in $c.ChildNodes) {
+                        if ($t.LocalName -eq 'Mandatory' -and (Get-XmlText $t) -match '(?i)^true$') { $p['upgrades_mandatory'] = $true }
+                        if ($t.LocalName -eq 'PackageInfo') {
+                            $un = Get-XmlText ($t.SelectSingleNode('*[local-name()="Name"]'))
+                            if ($un) { $p['upgrades'].Add($un) }
+                        }
+                    }
+                }
+                'IsUpgradedBy' {
+                    foreach ($t in $c.ChildNodes) {
+                        if ($t.LocalName -eq 'PackageInfo') {
+                            $un = Get-XmlText ($t.SelectSingleNode('*[local-name()="Name"]'))
+                            if ($un) { $p['upgraded_by'].Add($un) }
+                        }
+                    }
+                }
+            }
         }
         if (-not $p['path'] -and $app.Attributes -and $app.Attributes['Path']) { $p['path'] = $app.Attributes['Path'].Value }
         $g['software_packages'].Add($p)
@@ -685,6 +770,9 @@ function Read-MsiProperties {
     $res['location_id'] = ''
     $res['secret_properties'] = New-List
     $res['property_names'] = New-List
+    $res['sc_thumbprint'] = ''
+    $res['sc_hosts'] = New-List
+    $allValues = New-List
     $inst = $null
     $db = $null
     try {
@@ -697,6 +785,7 @@ function Read-MsiProperties {
             $k = Get-RecString $rec 1
             $v = Get-RecString $rec 2
             if ($k) { $props[$k] = $v; $res['property_names'].Add($k) }
+            if ($v) { $allValues.Add([string]$v) }
         }
         # MST files can also carry rows in an embedded _Property table; try it when nothing was read
         if ($props.Count -eq 0 -and $IsTransform) {
@@ -727,12 +816,27 @@ function Read-MsiProperties {
                 $res['secret_properties'].Add($sp)
             }
         }
-        if (-not $res['server_host']) {
-            # some packages keep the server in a registry row instead of a property
-            foreach ($rec in (Invoke-MsiQuery $db 'SELECT `Key`, `Name`, `Value` FROM `Registry`')) {
-                $nm = Get-RecString $rec 2
-                $v = Get-RecString $rec 3
-                if ($nm -match '(?i)^ServerAddress$' -and $v -and $v -notmatch '^\[') { $res['server_host'] = ConvertTo-ServerHost $v }
+        # registry rows: Automate server, and ScreenConnect client settings / service command line
+        foreach ($rec in (Invoke-MsiQuery $db 'SELECT `Key`, `Name`, `Value` FROM `Registry`')) {
+            $nm = Get-RecString $rec 2
+            $v = Get-RecString $rec 3
+            if (-not $res['server_host'] -and $nm -match '(?i)^ServerAddress$' -and $v -and $v -notmatch '^\[') { $res['server_host'] = ConvertTo-ServerHost $v }
+            if ($v) { $allValues.Add([string]$nm + ' ' + [string]$v) }
+        }
+        foreach ($rec in (Invoke-MsiQuery $db 'SELECT `Name`, `Data` FROM `CustomAction`')) {
+            $v = Get-RecString $rec 2
+            if ($v -and $v -match '(?i)screenconnect|h=') { $allValues.Add([string]$v) }
+        }
+        foreach ($v in $allValues) {
+            $tp = Get-ScThumbprint $v
+            if ($tp -and -not $res['sc_thumbprint']) { $res['sc_thumbprint'] = $tp }
+            foreach ($hm in [regex]::Matches([string]$v, '(?i)[?&]h=([a-z0-9.\-]+)')) {
+                $h = $hm.Groups[1].Value.ToLowerInvariant()
+                if (-not $res['sc_hosts'].Contains($h)) { $res['sc_hosts'].Add($h) }
+            }
+            foreach ($hm in [regex]::Matches([string]$v, '(?i)\b([a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.screenconnect\.com)\b')) {
+                $h = $hm.Groups[1].Value.ToLowerInvariant()
+                if (-not $res['sc_hosts'].Contains($h)) { $res['sc_hosts'].Add($h) }
             }
         }
     }
@@ -775,6 +879,7 @@ function Get-PayloadInfo {
     $p['msi'] = $null
     $p['zip_entries'] = New-List
     $p['error'] = ''
+    $p['access'] = 'unknown'
     try { $p['name'] = [IO.Path]::GetFileName($Path) } catch { }
     $ext = ''
     try { $ext = [IO.Path]::GetExtension($Path).ToLowerInvariant() } catch { }
@@ -789,8 +894,16 @@ function Get-PayloadInfo {
         '.vbs' { $p['kind'] = 'script' }
     }
     try {
-        if (Test-Path -LiteralPath $Path) {
-            $fi = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        $fi = $null
+        try { $fi = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+        catch {
+            $em = [string]$_.Exception.Message
+            if ($_.Exception -is [UnauthorizedAccessException] -or $_.CategoryInfo.Category -eq 'PermissionDenied' -or $em -match '(?i)access is denied|access denied|unauthorized') { $p['access'] = 'denied'; $p['error'] = 'access denied' }
+            elseif ($_.Exception -is [System.Management.Automation.ItemNotFoundException] -or $em -match '(?i)does not exist|cannot find') { $p['access'] = 'missing' }
+            else { $p['access'] = 'error'; $p['error'] = Limit-Text $em 200 }
+        }
+        if ($fi) {
+            $p['access'] = 'ok'
             $p['exists'] = $true
             if ($fi.PSIsContainer) { $p['is_dir'] = $true }
             else {
@@ -1275,22 +1388,33 @@ function Invoke-GpoScan {
 
     foreach ($k in (Get-AutomateKeywords ($rep['name'] + ' ' + [string]$Gpo.Description))) { if (-not $keywords.Contains($k)) { $keywords.Add($k) } ; $matched = $true }
 
-    # software installation
+    # software installation (Automate agent or ScreenConnect client packages)
+    $swMatched = $false
     foreach ($pkg in $rep['software_packages']) {
         $txt = [string]$pkg['name'] + ' ' + [string]$pkg['path']
-        if (Test-AutomateText $txt) {
+        $prod = Get-PackageProduct ([string]$pkg['name']); if ($prod -eq 'other') { $prod = Get-PackageProduct $txt }
+        $pkg['product'] = $prod
+        if ($prod -ne 'other') {
             $matched = $true
+            $swMatched = $true
             if (-not $methods.Contains('software-installation')) { $methods.Add('software-installation') }
             foreach ($k in (Get-AutomateKeywords $txt)) { if (-not $keywords.Contains($k)) { $keywords.Add($k) } }
-            if ($pkg['path']) { $refs.Add([string]$pkg['path']) }
+            if ($prod -eq 'screenconnect' -and -not $keywords.Contains('ScreenConnect')) { $keywords.Add('ScreenConnect') }
             $evidence.Add('software installation: ' + (Limit-Text $txt 200))
+        }
+    }
+    if ($swMatched) {
+        # exact paths from the report (keeps spaces, e.g. "ClientSetup (5).msi"); include sibling packages of the same GPO
+        foreach ($pkg in $rep['software_packages']) {
+            if ($pkg['path'] -and -not $refs.Contains([string]$pkg['path'])) { $refs.Add([string]$pkg['path']) }
+            foreach ($t in $pkg['transforms']) { if ($t -and -not $refs.Contains([string]$t)) { $refs.Add([string]$t) } }
         }
     }
 
     # report scripts (startup etc.)
     foreach ($s in $rep['report_scripts']) {
         $line = [string]$s['command'] + ' ' + [string]$s['parameters']
-        if (Test-AutomateText $line) {
+        if ((Test-AutomateText $line) -or (Test-ScreenConnectText $line)) {
             $matched = $true
             if (-not $methods.Contains('startup-script')) { $methods.Add('startup-script') }
         }
@@ -1316,7 +1440,7 @@ function Invoke-GpoScan {
                 $resolved = Resolve-GpoFilePath -Ref ([string]$e['cmdline']) -StartupDir $startupDir -ScriptsDir $scriptsDir
                 $body = ''
                 if ($resolved -and (Test-Path -LiteralPath $resolved -PathType Leaf)) { $body = [string](Read-TextFileSafe -Path $resolved -MaxKB $MaxFileReadKB) }
-                if ((Test-AutomateText $line) -or (Test-AutomateText $body) -or (Test-AutomateText ([string]$e['cmdline']))) {
+                if ((Test-AutomateText $line) -or (Test-AutomateText $body) -or (Test-AutomateText ([string]$e['cmdline'])) -or (Test-ScreenConnectText ($line + ' ' + $body))) {
                     $matched = $true
                     $meth = $scope.ToLowerInvariant() + '-' + ([string]$e['section']).ToLowerInvariant() + '-script'
                     if ($isPs) { $meth = $meth + ' (PowerShell)' }
@@ -1355,7 +1479,7 @@ function Invoke-GpoScan {
                 foreach ($u in (Get-UncPaths $t)) {
                     if ($u -match '(?i)\.(bat|cmd|ps1|vbs)$' -and (Test-Path -LiteralPath $u -PathType Leaf)) { $body += "`n" + [string](Read-TextFileSafe -Path $u -MaxKB $MaxFileReadKB) }
                 }
-                if ((Test-AutomateText $t) -or (Test-AutomateText $body)) {
+                if ((Test-AutomateText $t) -or (Test-AutomateText $body) -or (Test-ScreenConnectText ($t + ' ' + $body))) {
                     $matched = $true
                     if (-not $methods.Contains($kind)) { $methods.Add($kind) }
                     foreach ($k in (Get-AutomateKeywords ($t + $body))) { if (-not $keywords.Contains($k)) { $keywords.Add($k) } }
@@ -1386,7 +1510,7 @@ function Invoke-GpoScan {
         }
         if ($leaf -match '(?i)\.(bat|cmd|ps1|vbs)$') {
             $body = [string](Read-TextFileSafe -Path $f.FullName -MaxKB $MaxFileReadKB)
-            if (Test-AutomateText $body) {
+            if ((Test-AutomateText $body) -or (Test-ScreenConnectText $body)) {
                 $matched = $true
                 foreach ($k in (Get-AutomateKeywords $body)) { if (-not $keywords.Contains($k)) { $keywords.Add($k) } }
                 $already = $false
@@ -1411,7 +1535,7 @@ function Invoke-GpoScan {
             }
             continue
         }
-        if ($leaf -match '(?i)\.(msi|mst|exe|zip)$' -and (Test-AutomateText $leaf)) {
+        if ($leaf -match '(?i)\.(msi|mst|exe|zip)$' -and ((Test-AutomateText $leaf) -or (Test-ScreenConnectText $leaf) -or (Test-ScreenConnectText $rel))) {
             $matched = $true
             if (-not $refs.Contains($f.FullName)) { $refs.Add($f.FullName) }
         }
@@ -1427,8 +1551,15 @@ function Invoke-GpoScan {
             $matched = $true
             if (-not $methods.Contains('other-reference')) { $methods.Add('other-reference') }
             foreach ($k in $kw) { if (-not $keywords.Contains($k)) { $keywords.Add($k) } }
-            foreach ($u in (Get-UncPaths $rep['all_text'])) { if (-not $refs.Contains($u)) { $refs.Add($u) } }
+            foreach ($u in (Get-UncPaths $rep['all_text'])) { if ($u -notmatch '(?i)\.aas$' -and -not $refs.Contains($u)) { $refs.Add($u) } }
         }
+    }
+    # ScreenConnect: scripts / scheduled tasks / any report reference
+    if (-not $matched -and (Test-ScreenConnectText $rep['all_text'])) {
+        $matched = $true
+        if (-not $methods.Contains('other-reference')) { $methods.Add('other-reference') }
+        if (-not $keywords.Contains('ScreenConnect')) { $keywords.Add('ScreenConnect') }
+        foreach ($u in (Get-UncPaths $rep['all_text'])) { if ($u -notmatch '(?i)\.aas$' -and -not $refs.Contains($u)) { $refs.Add($u) } }
     }
     if (-not $matched) { return $null }
 
@@ -1482,23 +1613,53 @@ function Invoke-GpoScan {
     $g['scripts'] = $scripts
     $g['gpp_items'] = $gppItems
     $g['software_packages'] = New-List
+    $products = New-List
     foreach ($pkg in $rep['software_packages']) {
         $txt = [string]$pkg['name'] + ' ' + [string]$pkg['path']
-        if (Test-AutomateText $txt) {
-            $sp = New-Map
-            $sp['name'] = ConvertTo-Ascii ([string]$pkg['name'])
-            $sp['path'] = ConvertTo-Ascii ([string]$pkg['path'])
-            $sp['deployment_type'] = ConvertTo-Ascii ([string]$pkg['deployment_type'])
-            $g['software_packages'].Add($sp)
-        }
+        $prod = Get-PackageProduct ([string]$pkg['name']); if ($prod -eq 'other') { $prod = Get-PackageProduct $txt }
+        $sp = New-Map
+        $sp['name'] = ConvertTo-Ascii ([string]$pkg['name'])
+        $sp['path'] = ConvertTo-Ascii ([string]$pkg['path'])
+        $sp['deployment_type'] = ConvertTo-Ascii ([string]$pkg['deployment_type'])
+        $sp['product'] = $prod
+        $sp['scope'] = [string]$pkg['scope']
+        $sp['package_version'] = ([string]$pkg['major_version'] + '.' + [string]$pkg['minor_version']).Trim('.')
+        $sp['ui_level'] = ConvertTo-Ascii ([string]$pkg['ui_level'])
+        $sp['product_id'] = ConvertTo-Ascii ([string]$pkg['product_id'])
+        $sp['transforms'] = New-List
+        foreach ($t in $pkg['transforms']) { $sp['transforms'].Add((ConvertTo-Ascii ([string]$t))) }
+        $sp['upgrades'] = New-List
+        foreach ($t in $pkg['upgrades']) { $sp['upgrades'].Add((ConvertTo-Ascii ([string]$t))) }
+        $sp['upgrades_mandatory'] = [bool]$pkg['upgrades_mandatory']
+        $sp['upgraded_by'] = New-List
+        foreach ($t in $pkg['upgraded_by']) { $sp['upgraded_by'].Add((ConvertTo-Ascii ([string]$t))) }
+        $sp['sc_thumbprint'] = Get-ScThumbprint ([string]$pkg['name'])
+        $g['software_packages'].Add($sp)
+        if ($prod -ne 'other' -and -not $products.Contains($prod)) { $products.Add($prod) }
     }
+    foreach ($sc in $scripts) {
+        $t = [string]$sc['cmdline'] + ' ' + [string]$sc['parameters']
+        if ($sc['analysis']) { $t = $t + ' ' + [string]$sc['analysis']['path'] }
+        if ((Test-ScreenConnectText $t) -and -not $products.Contains('screenconnect')) { $products.Add('screenconnect') }
+    }
+    if ($products.Count -eq 0 -or ($keywords -contains 'ScreenConnect' -and -not $products.Contains('screenconnect'))) {
+        if ($keywords -contains 'ScreenConnect') { if (-not $products.Contains('screenconnect')) { $products.Add('screenconnect') } }
+    }
+    $autoKw = $false
+    foreach ($k in $keywords) { if ($k -ne 'ScreenConnect') { $autoKw = $true } }
+    if ($autoKw -and -not $products.Contains('automate')) {
+        # keyword-only Automate match; but a GPO whose only Automate keyword is a package name inside an SC GPO still counts
+        $products.Add('automate')
+    }
+    if ($products.Count -eq 0) { $products.Add('automate') }
+    $g['products'] = $products
 
     # referenced payloads
     $payloads = New-List
     $seen = New-Object 'System.Collections.Hashtable' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($r in $refs) {
         $path = [string]$r
-        if ($path -match '(?i)\.(bat|cmd|ps1|vbs)$') { continue }
+        if ($path -match '(?i)\.(bat|cmd|ps1|vbs|aas)$') { continue }
         if ($seen.ContainsKey($path)) { continue }
         $seen[$path] = 1
         $pi = Get-PayloadInfo $path
@@ -1554,8 +1715,15 @@ function Build-LocationReports {
     foreach ($k in $locs.Keys) {
         $l = $locs[$k]
         $l['reachable'] = $false
+        $l['access'] = 'unknown'
         $l['findings'] = New-List
-        try { $l['reachable'] = [bool](Test-Path -LiteralPath $k -PathType Container) } catch { }
+        try { $null = Get-Item -LiteralPath $k -Force -ErrorAction Stop; $l['reachable'] = $true; $l['access'] = 'ok' }
+        catch {
+            $em = [string]$_.Exception.Message
+            if ($_.Exception -is [UnauthorizedAccessException] -or $_.CategoryInfo.Category -eq 'PermissionDenied' -or $em -match '(?i)access is denied|unauthorized') { $l['access'] = 'denied' }
+            elseif ($_.Exception -is [System.Management.Automation.ItemNotFoundException] -or $em -match '(?i)does not exist|cannot find') { $l['access'] = 'missing' }
+            else { $l['access'] = 'error' }
+        }
         $sr = Get-ShareRoot $k
         $server = ''
         $share = ''
@@ -1585,13 +1753,18 @@ function Build-LocationReports {
                 }
             }
         }
+        elseif ($l['access'] -eq 'denied') {
+            Add-Finding $l['findings'] 'amber' 'location-access-denied' ('Deployment folder exists but this DC (SYSTEM) is denied access, so its contents and permissions could not be checked: ' + $k + '. Domain computers may still be able to read it; check the folder permissions from an admin session.')
+        }
         else {
             Add-Finding $l['findings'] 'red' 'location-unreachable' ('Deployment folder not reachable from this DC: ' + $k)
         }
         if ($l['unc_by_ip']) { Add-Finding $l['findings'] 'amber' 'unc-by-ip' ('Path uses an IP address instead of a name (breaks with SMB signing/DFS changes): ' + $k) }
+        $isSysvol = ($sr -match '(?i)^\\\\[^\\]+\\(SYSVOL|NETLOGON)$')
         foreach ($pk in 'share_permissions', 'ntfs_permissions') {
             $perm = $l[$pk]
             if ($null -eq $perm) { continue }
+            if ($pk -eq 'share_permissions' -and $isSysvol) { continue }
             $label = 'share'
             if ($pk -eq 'ntfs_permissions') { $label = 'NTFS' }
             foreach ($bw in $perm['broad_write']) {
@@ -1646,6 +1819,133 @@ function Add-LocationPayloadData {
     return ,$extra
 }
 
+function Add-ScreenConnectFindings {
+    <# ScreenConnect client deployment: thumbprint, relay/host, version, duplicates, upgrade relationships. Read-only. #>
+    param($G, $F, $AllGpos, $Payloads)
+    $sc = New-Map
+    $sc['packages'] = New-List
+    $sc['thumbprints'] = New-List
+    $sc['hosts'] = New-List
+    $sc['versions'] = New-List
+    $sc['expected_thumbprint'] = ([string]$ExpectedScThumbprint).ToLowerInvariant()
+    $sc['expected_host'] = ([string]$ExpectedScHost).ToLowerInvariant()
+    $sc['expected_relay'] = ([string]$ExpectedScRelay).ToLowerInvariant()
+    $sc['current_version'] = [string]$ExpectedScVersion
+    $expTp = $sc['expected_thumbprint']
+
+    $findPayload = {
+        param([string]$Path)
+        foreach ($p in $Payloads) { if ([string]$p['path'] -ieq $Path) { return $p } }
+        return $null
+    }
+
+    foreach ($sp in $G['software_packages']) {
+        $prod = [string]$sp['product']
+        # upgrade relationships: a package set to upgrade a package of the other product
+        foreach ($u in $sp['upgrades']) {
+            $up = Get-PackageProduct ([string]$u)
+            if ($prod -ne 'other' -and $up -ne 'other' -and $prod -ne $up) {
+                $mand = ''
+                if ($sp['upgrades_mandatory']) { $mand = ' (mandatory upgrade)' }
+                Add-Finding $F 'red' 'cross-product-upgrade' ('Broken upgrade relationship: "' + $sp['name'] + '" (' + $prod + ') is set to upgrade "' + $u + '" (' + $up + ')' + $mand + '. In GPO software installation, when a package upgrades another, installing it removes the upgraded package from the computer. So installing one product removes the other, and the two deployment packages work against each other.')
+            }
+        }
+        if ($prod -ne 'screenconnect') { continue }
+        $e = New-Map
+        $e['name'] = [string]$sp['name']
+        $e['path'] = [string]$sp['path']
+        $e['scope'] = [string]$sp['scope']
+        $e['deployment_type'] = [string]$sp['deployment_type']
+        $e['package_version'] = [string]$sp['package_version']
+        $e['thumbprint'] = [string]$sp['sc_thumbprint']
+        $e['thumbprint_source'] = ''
+        if ($e['thumbprint']) { $e['thumbprint_source'] = 'package name' }
+        $e['hosts'] = New-List
+        $e['file_version'] = ''
+        $e['access'] = ''
+        $pi = & $findPayload ([string]$sp['path'])
+        if ($pi) {
+            $e['access'] = [string]$pi['access']
+            if ($pi['product_version']) { $e['file_version'] = [string]$pi['product_version'] }
+            if ($pi['msi']) {
+                if ($pi['msi']['sc_thumbprint'] -and -not $e['thumbprint']) { $e['thumbprint'] = [string]$pi['msi']['sc_thumbprint']; $e['thumbprint_source'] = 'MSI properties' }
+                elseif ($pi['msi']['sc_thumbprint'] -and $pi['msi']['sc_thumbprint'] -ne $e['thumbprint']) { $e['msi_thumbprint'] = [string]$pi['msi']['sc_thumbprint'] }
+                foreach ($h in $pi['msi']['sc_hosts']) { if (-not $e['hosts'].Contains([string]$h)) { $e['hosts'].Add([string]$h) } }
+            }
+        }
+        $sc['packages'].Add($e)
+    }
+    # SC installers referenced by scripts/tasks but not by software installation
+    foreach ($p in $Payloads) {
+        if ($p['product'] -ne 'screenconnect' -or $p['kind'] -notin 'msi', 'exe', 'zip') { continue }
+        $known = $false
+        foreach ($e in $sc['packages']) { if ([string]$e['path'] -ieq [string]$p['path']) { $known = $true } }
+        if ($known) { continue }
+        $e = New-Map
+        $e['name'] = [string]$p['name']
+        $e['path'] = [string]$p['path']
+        $e['scope'] = ''
+        $e['deployment_type'] = 'script/task/file'
+        $e['package_version'] = ''
+        $e['thumbprint'] = Get-ScThumbprint ([string]$p['path'])
+        $e['thumbprint_source'] = ''
+        if ($e['thumbprint']) { $e['thumbprint_source'] = 'file path' }
+        $e['hosts'] = New-List
+        $e['file_version'] = [string]$p['product_version']
+        $e['access'] = [string]$p['access']
+        if ($p['msi']) {
+            if ($p['msi']['sc_thumbprint'] -and -not $e['thumbprint']) { $e['thumbprint'] = [string]$p['msi']['sc_thumbprint']; $e['thumbprint_source'] = 'MSI properties' }
+            foreach ($h in $p['msi']['sc_hosts']) { if (-not $e['hosts'].Contains([string]$h)) { $e['hosts'].Add([string]$h) } }
+        }
+        $sc['packages'].Add($e)
+    }
+    # thumbprints in scripts / tasks text
+    $texts = New-List
+    foreach ($s in $G['scripts']) { $texts.Add([string]$s['cmdline'] + ' ' + [string]$s['parameters']) }
+    foreach ($gi in $G['gpp_items']) { $texts.Add([string]$gi['text']) }
+    foreach ($t in $texts) {
+        $tp = Get-ScThumbprint $t
+        if ($tp -and -not $sc['thumbprints'].Contains($tp)) { $sc['thumbprints'].Add($tp) }
+    }
+
+    foreach ($e in $sc['packages']) {
+        $tp = [string]$e['thumbprint']
+        if ($tp -and -not $sc['thumbprints'].Contains($tp)) { $sc['thumbprints'].Add($tp) }
+        if ($e['msi_thumbprint'] -and -not $sc['thumbprints'].Contains([string]$e['msi_thumbprint'])) { $sc['thumbprints'].Add([string]$e['msi_thumbprint']) }
+        foreach ($h in $e['hosts']) { if (-not $sc['hosts'].Contains([string]$h)) { $sc['hosts'].Add([string]$h) } }
+        if (-not $tp) {
+            Add-Finding $F 'amber' 'sc-thumbprint-unknown' ('Could not determine the ScreenConnect instance thumbprint for "' + $e['name'] + '"')
+        }
+        elseif ($expTp -and $tp -ne $expTp) {
+            Add-Finding $F 'red' 'sc-foreign-thumbprint' ('Security: ScreenConnect package "' + $e['name'] + '" belongs to instance ' + $tp + ', not River Run instance ' + $expTp + ' (rrchelp.screenconnect.com). A foreign or unknown ScreenConnect instance can remotely control these computers.')
+        }
+        if ($e['msi_thumbprint'] -and $expTp -and $e['msi_thumbprint'] -ne $expTp -and $e['msi_thumbprint'] -ne $tp) {
+            Add-Finding $F 'red' 'sc-foreign-thumbprint' ('Security: the MSI for "' + $e['name'] + '" carries instance thumbprint ' + $e['msi_thumbprint'] + ', not River Run instance ' + $expTp)
+        }
+        foreach ($h in $e['hosts']) {
+            $ok = ($h -eq $sc['expected_host'] -or $h -eq $sc['expected_relay'] -or $h -eq 'relay.screenconnect.com')
+            if (-not $ok) { Add-Finding $F 'red' 'sc-foreign-host' ('Security: ScreenConnect package "' + $e['name'] + '" points at ' + $h + ', not ' + $sc['expected_host']) }
+        }
+        $ver = [string]$e['file_version']
+        $vsrc = 'MSI'
+        if (-not $ver -and $e['package_version']) { $ver = [string]$e['package_version']; $vsrc = 'GPO package version' }
+        if ($ver) {
+            if (-not $sc['versions'].Contains($ver)) { $sc['versions'].Add($ver) }
+            $cmp = Compare-VersionText $ver $ExpectedScVersion
+            if ($null -ne $cmp -and $cmp -lt 0) {
+                Add-Finding $F 'amber' 'sc-stale-version' ('ScreenConnect client "' + $e['name'] + '" is version ' + $ver + ' (' + $vsrc + '); current River Run client is ' + $ExpectedScVersion)
+            }
+        }
+    }
+    # duplicates: other GPOs deploying ScreenConnect
+    foreach ($o in $AllGpos) {
+        if ($o['guid'] -eq $G['guid']) { continue }
+        if (-not ($o['products'] -contains 'screenconnect')) { continue }
+        Add-Finding $F 'amber' 'sc-duplicate-gpo' ('ScreenConnect client is also deployed by GPO "' + $o['name'] + '"')
+    }
+    $G['screenconnect'] = $sc
+}
+
 function Test-GpoFindings {
     param($G, $Locations, $AllGpos, $Domain)
     $F = $G['findings']
@@ -1670,9 +1970,12 @@ function Test-GpoFindings {
     }
     if ($G['loopback'] -and $G['loopback'] -notmatch '^(?i:disabled)') { Add-Finding $F 'amber' 'loopback' ('Loopback processing is set in this GPO: ' + $G['loopback']) }
 
-    # duplicates: another matching GPO linked to the same target
+    # duplicates: another matching GPO for the same product linked to the same target
     foreach ($o in $AllGpos) {
         if ($o['guid'] -eq $G['guid']) { continue }
+        $sameProduct = $false
+        foreach ($pp in $G['products']) { if ($o['products'] -contains $pp) { $sameProduct = $true } }
+        if (-not $sameProduct) { continue }
         foreach ($l1 in $G['links']) {
             foreach ($l2 in $o['links']) {
                 if ($l1['enabled'] -and $l2['enabled'] -and ([string]$l1['target_dn'] -ieq [string]$l2['target_dn'])) {
@@ -1723,16 +2026,41 @@ function Test-GpoFindings {
         if (-not $dup) { $pays.Add($p) }
     }
     $G['all_payloads'] = $pays
+    $isAutomate = ($G['products'] -contains 'automate')
+    $isSc = ($G['products'] -contains 'screenconnect')
+    # payload product: from the software package that references it, else from its name/path
+    $pkgProduct = New-Object 'System.Collections.Hashtable' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
+    $swTransforms = New-List
+    foreach ($sp in $G['software_packages']) {
+        if ($sp['path']) { $pkgProduct[[string]$sp['path']] = [string]$sp['product'] }
+        foreach ($t in $sp['transforms']) { $pkgProduct[[string]$t] = [string]$sp['product']; if ($sp['product'] -eq 'automate') { $swTransforms.Add([string]$t) } }
+    }
+    foreach ($p in $pays) {
+        $pp = ''
+        if ($pkgProduct.ContainsKey([string]$p['path'])) { $pp = [string]$pkgProduct[[string]$p['path']] }
+        if (-not $pp -or $pp -eq 'other') {
+            $pp = Get-PackageProduct ([string]$p['path'])
+            if ($pp -eq 'other' -and $p['msi'] -and $p['msi']['product_name']) { $pp = Get-PackageProduct ([string]$p['msi']['product_name']) }
+        }
+        if ($pp -eq 'other') { if ($isAutomate -and -not $isSc) { $pp = 'automate' } elseif ($isSc -and -not $isAutomate) { $pp = 'screenconnect' } }
+        $p['product'] = $pp
+    }
     $installers = 0
     $reachableInstallers = 0
     $hasMsi = $false
     $hasMst = $false
     $msiHasServer = $false
+    if ($swTransforms.Count -gt 0) { $hasMst = $true }
     foreach ($p in $pays) {
+        $autoPay = ($p['product'] -ne 'screenconnect')
         if ($p['kind'] -in 'msi', 'exe', 'zip') { $installers++ ; if ($p['exists']) { $reachableInstallers++ } }
-        if ($p['kind'] -eq 'msi') { $hasMsi = $true; if ($p['msi'] -and $p['msi']['server_host']) { $msiHasServer = $true } }
-        if ($p['kind'] -eq 'mst') { $hasMst = $true }
-        if (-not $p['exists']) { Add-Finding $F 'red' 'installer-missing' ('Referenced installer not reachable: ' + $p['path']); continue }
+        if ($p['kind'] -eq 'msi' -and $autoPay) { $hasMsi = $true; if ($p['msi'] -and $p['msi']['server_host']) { $msiHasServer = $true } }
+        if ($p['kind'] -eq 'mst' -and $autoPay) { $hasMst = $true }
+        if (-not $p['exists']) {
+            if ($p['access'] -eq 'denied') { Add-Finding $F 'amber' 'installer-access-denied' ('Referenced installer could not be read from this DC (access denied), so it may or may not exist: ' + $p['path']) }
+            else { Add-Finding $F 'red' 'installer-missing' ('Referenced installer not reachable: ' + $p['path']) }
+            continue
+        }
         if ($p['unc_by_ip']) { Add-Finding $F 'amber' 'unc-by-ip' ('Installer path uses an IP address: ' + $p['path']) }
         if ($p['age_days'] -gt $StaleDays) { Add-Finding $F 'amber' 'stale-installer' ('Installer ' + $p['name'] + ' is ' + $p['age_days'] + ' days old (threshold ' + $StaleDays + ')') }
         if ($p['kind'] -in 'msi', 'exe') {
@@ -1748,7 +2076,7 @@ function Test-GpoFindings {
         foreach ($sa in $scriptList) { if ($sa['info'] -and $sa['info']['downloads_from'].Count -gt 0) { $downloads = $true } }
         if (-not $downloads) { Add-Finding $F 'amber' 'no-installer-found' 'No installer file (MSI/EXE/ZIP) could be tied to this GPO' }
     }
-    if ($hasMsi -and -not $hasMst -and -not $msiHasServer) {
+    if ($isAutomate -and $hasMsi -and -not $hasMst -and -not $msiHasServer) {
         Add-Finding $F 'red' 'mst-missing' 'MSI has no embedded server/location and no MST transform is next to it'
     }
 
@@ -1808,14 +2136,17 @@ function Test-GpoFindings {
     foreach ($h in $sl['server_hosts']) {
         if ($exp -and $h -ne $exp) { Add-Finding $F 'red' 'wrong-server' ('Installer points at server ' + $h + ' instead of ' + $exp) }
     }
-    if ($sl['server_hosts'].Count -eq 0) { Add-Finding $F 'amber' 'server-unknown' 'Could not determine the Automate server from scripts or installer properties' }
+    if ($isAutomate -and $sl['server_hosts'].Count -eq 0) { Add-Finding $F 'amber' 'server-unknown' 'Could not determine the Automate server from scripts or installer properties' }
     foreach ($lid in $sl['location_ids']) {
         $chk = Test-ExpectedLocation $lid
         if ($chk -eq 'mismatch') { Add-Finding $F 'red' 'wrong-location' ('Installer location ID ' + $lid + ' is not one of the expected IDs (' + $ExpectedLocationIds + ')') }
         elseif ($lid -eq '1') { Add-Finding $F 'amber' 'default-location' 'Installer uses location ID 1 (the default "New Computers" location?) - confirm this is intended' }
     }
-    if ($sl['location_ids'].Count -eq 0) { Add-Finding $F 'amber' 'location-unknown' 'Could not determine the location ID from scripts or installer properties' }
+    if ($isAutomate -and $sl['location_ids'].Count -eq 0) { Add-Finding $F 'amber' 'location-unknown' 'Could not determine the location ID from scripts or installer properties' }
     if ($sl['location_ids'].Count -gt 1) { Add-Finding $F 'amber' 'multiple-locations' ('More than one location ID found: ' + (($sl['location_ids'].ToArray()) -join ', ')) }
+
+    # ScreenConnect client deployment checks
+    if ($isSc) { Add-ScreenConnectFindings -G $G -F $F -AllGpos $AllGpos -Payloads $pays }
 
     # locations findings bubble up
     foreach ($l in $Locations) {
@@ -2061,8 +2392,28 @@ foreach ($g in $matched) {
 }
 
 $domainFindings = New-List
-if ($matched.Count -eq 0) { Add-Finding $domainFindings 'red' 'no-deployment-gpo' 'No GPO that deploys the Automate agent was found in this domain' }
-if ($matched.Count -gt 1) { Add-Finding $domainFindings 'amber' 'multiple-deployment-gpos' ([string]$matched.Count + ' GPOs deploy the Automate agent; check for duplicates or per-location GPOs') }
+$autoGpos = New-List
+$scGpos = New-List
+foreach ($g in $matched) {
+    if ($g['products'] -contains 'automate') { $autoGpos.Add($g) }
+    if ($g['products'] -contains 'screenconnect') { $scGpos.Add($g) }
+}
+if ($autoGpos.Count -eq 0) { Add-Finding $domainFindings 'red' 'no-deployment-gpo' 'No GPO that deploys the Automate agent was found in this domain' }
+if ($autoGpos.Count -gt 1) { Add-Finding $domainFindings 'amber' 'multiple-deployment-gpos' ([string]$autoGpos.Count + ' GPOs deploy the Automate agent; check for duplicates or per-location GPOs') }
+if ($scGpos.Count -eq 0) { Add-Finding $domainFindings 'amber' 'no-sc-deployment-gpo' 'No GPO that deploys the ScreenConnect client was found in this domain' }
+if ($scGpos.Count -gt 1) { Add-Finding $domainFindings 'amber' 'multiple-sc-gpos' ([string]$scGpos.Count + ' GPOs deploy the ScreenConnect client; check for duplicates') }
+$scThumbprints = New-List
+foreach ($g in $scGpos) {
+    if ($g['screenconnect']) { foreach ($t in $g['screenconnect']['thumbprints']) { if (-not $scThumbprints.Contains([string]$t)) { $scThumbprints.Add([string]$t) } } }
+}
+$scOverall = 'none'
+if ($scGpos.Count -gt 0) {
+    $scOverall = 'green'
+    foreach ($g in $scGpos) {
+        if ($g['health'] -eq 'red') { $scOverall = 'red' }
+        elseif ($g['health'] -eq 'amber' -and $scOverall -ne 'red') { $scOverall = 'amber' }
+    }
+}
 
 $overall = 'green'
 if ($matched.Count -eq 0) { $overall = 'red' }
@@ -2100,6 +2451,12 @@ $payload['gpos'] = $matched
 $payload['locations'] = $locations
 $payload['domain_findings'] = $domainFindings
 $payload['overall'] = $overall
+$payload['automate_gpo_count'] = $autoGpos.Count
+$payload['screenconnect_gpo_count'] = $scGpos.Count
+$payload['screenconnect_overall'] = $scOverall
+$payload['screenconnect_thumbprints'] = $scThumbprints
+$payload['expected_sc_thumbprint'] = ([string]$ExpectedScThumbprint).ToLowerInvariant()
+$payload['expected_sc_version'] = [string]$ExpectedScVersion
 $payload['coverage_note'] = 'Domain computers lacking LTService are not checked here (needs remote queries); DepMap cross-checks its own device data instead.'
 $payload['errors'] = $script:Errors
 $payload['warnings'] = $script:Warnings
@@ -2123,8 +2480,8 @@ elseif (-not $cfg['url'] -or -not $cfg['token']) { $postState = 'not posted (Dep
 else { $postState = Send-GpoPayload -Url $cfg['url'] -Token $cfg['token'] -Json $json }
 
 # ---------------------------------------------------------------- console summary
-Write-Con ('Automate deployment GPO audit ' + $ScriptVersion + ' on ' + $hostName + ' (' + $osCaption + ')')
-Write-Con ('Domain: ' + $domain['dns'] + '; GPOs: ' + $allGpos.Count + '; deployment GPOs: ' + $matched.Count + '; domain computers: ' + $payload['domain_computer_count'])
+Write-Con ('Automate / ScreenConnect deployment GPO audit ' + $ScriptVersion + ' on ' + $hostName + ' (' + $osCaption + ')')
+Write-Con ('Domain: ' + $domain['dns'] + '; GPOs: ' + $allGpos.Count + '; deployment GPOs: ' + $matched.Count + ' (Automate ' + $autoGpos.Count + ', ScreenConnect ' + $scGpos.Count + '); domain computers: ' + $payload['domain_computer_count'])
 Write-Con ('Client: ' + $cfg['client'] + '; expected server: ' + $ExpectedServer + '; stale threshold: ' + $StaleDays + ' days')
 Write-Con ('Log: ' + $script:LogPath)
 foreach ($g in $matched) {
@@ -2136,7 +2493,17 @@ foreach ($g in $matched) {
         $lk.Add([string]$l['target_dn'] + ' [' + $st + ']')
     }
     Write-Con ''
-    Write-Con ('GPO: ' + $g['name'] + ' ' + $g['guid'] + ' [' + $g['health'] + ']')
+    Write-Con ('GPO: ' + $g['name'] + ' ' + $g['guid'] + ' [' + $g['health'] + '] deploys: ' + (($g['products'].ToArray()) -join ', '))
+    foreach ($sp in $g['software_packages']) {
+        $tx = ''
+        if ($sp['transforms'].Count -gt 0) { $tx = '; transforms: ' + (($sp['transforms'].ToArray()) -join ', ') }
+        $up = ''
+        if ($sp['upgrades'].Count -gt 0) { $up = '; upgrades: ' + (($sp['upgrades'].ToArray()) -join ', ') }
+        Write-Con ('  package: ' + $sp['name'] + ' (' + $sp['product'] + ', ' + $sp['deployment_type'] + ', v' + $sp['package_version'] + ') ' + $sp['path'] + $tx + $up)
+    }
+    if ($g['screenconnect']) {
+        Write-Con ('  ScreenConnect: thumbprints ' + (($g['screenconnect']['thumbprints'].ToArray()) -join ', ') + '; hosts ' + (($g['screenconnect']['hosts'].ToArray()) -join ', ') + '; versions ' + (($g['screenconnect']['versions'].ToArray()) -join ', '))
+    }
     Write-Con ('  status: ' + $g['status'] + '; modified: ' + $g['modified'] + '; methods: ' + (($g['methods'].ToArray()) -join ', '))
     Write-Con ('  links: ' + (($lk.ToArray()) -join '; '))
     $w = 'none'
@@ -2146,6 +2513,7 @@ foreach ($g in $matched) {
     foreach ($p in $g['all_payloads']) {
         $ex = 'missing'
         if ($p['exists']) { $ex = 'present' }
+        elseif ($p['access'] -eq 'denied') { $ex = 'access denied' }
         Write-Con ('  payload: ' + $p['path'] + ' ' + $ex + ' ' + $p['size_bytes'] + ' bytes, age ' + $p['age_days'] + 'd, ver ' + $p['product_version'] + ', sig ' + $p['signature'])
     }
     foreach ($f in $g['findings']) { Write-Con ('  [' + $f['severity'] + '] ' + $f['message']) }
@@ -2153,10 +2521,11 @@ foreach ($g in $matched) {
 foreach ($l in $locations) {
     $rc = 'unreachable'
     if ($l['reachable']) { $rc = 'reachable' }
+    elseif ($l['access'] -eq 'denied') { $rc = 'access denied' }
     Write-Con ('Folder: ' + $l['path'] + ' ' + $rc + '; files: ' + $l['files'].Count)
 }
 foreach ($f in $domainFindings) { Write-Con ('[' + $f['severity'] + '] ' + $f['message']) }
 if ($script:Errors.Count -gt 0) { Write-Con ('Errors: ' + $script:Errors.Count + ' (see log)') }
 Write-Con ('DepMap: ' + $postState)
 Write-Log ('JSON bytes: ' + $json.Length)
-Finish ('RESULT: ' + $overall + '; deployment GPOs=' + $matched.Count + '; folders=' + $locations.Count + '; errors=' + $script:Errors.Count + '; ' + $postState) 0
+Finish ('RESULT: ' + $overall + '; deployment GPOs=' + $matched.Count + ' (Automate ' + $autoGpos.Count + ', ScreenConnect ' + $scGpos.Count + ', SC ' + $scOverall + '); folders=' + $locations.Count + '; errors=' + $script:Errors.Count + '; ' + $postState) 0
