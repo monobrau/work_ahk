@@ -57,7 +57,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.1.0'
+$ScriptVersion = '1.2.0'
 $script:ConsoleBudget = 4800
 $script:ConsoleUsed = 0
 $script:Errors = New-Object 'System.Collections.Generic.List[string]'
@@ -175,6 +175,20 @@ function New-List {
 
 # ---------------------------------------------------------------- secret masking
 # Keys whose values are secrets. Values are replaced by <masked:fingerprint>.
+$script:OtherRemoteTools = New-Object System.Collections.ArrayList
+$null = $script:OtherRemoteTools.Add([string[]]('TeamViewer', '(?i)TeamViewer'))
+$null = $script:OtherRemoteTools.Add([string[]]('AnyDesk', '(?i)AnyDesk'))
+$null = $script:OtherRemoteTools.Add([string[]]('Splashtop', '(?i)Splashtop'))
+$null = $script:OtherRemoteTools.Add([string[]]('NinjaOne', '(?i)NinjaRMM|NinjaOne|Ninja RMM'))
+$null = $script:OtherRemoteTools.Add([string[]]('Datto RMM', '(?i)Datto'))
+$null = $script:OtherRemoteTools.Add([string[]]('N-able', '(?i)N-able|N-central|SolarWinds MSP|Take Control'))
+$null = $script:OtherRemoteTools.Add([string[]]('Kaseya', '(?i)Kaseya'))
+$null = $script:OtherRemoteTools.Add([string[]]('Atera', '(?i)Atera'))
+$null = $script:OtherRemoteTools.Add([string[]]('Syncro', '(?i)Syncro'))
+$null = $script:OtherRemoteTools.Add([string[]]('Level', '(?i)Level\.io'))
+$null = $script:OtherRemoteTools.Add([string[]]('Action1', '(?i)Action1'))
+$null = $script:OtherRemoteTools.Add([string[]]('BeyondTrust', '(?i)BeyondTrust|Bomgar'))
+$null = $script:OtherRemoteTools.Add([string[]]('LogMeIn', '(?i)LogMeIn|GoToAssist|GoTo Resolve'))
 $script:SecretKeyPattern = '(?i)(serverpass(?:word)?|password|passwd|pwd|pass|installertoken|token|secret|apikey|api_key)'
 
 function Hide-Secrets {
@@ -361,6 +375,63 @@ function Get-PackageProduct {
     if (Test-ScreenConnectText $Text) { return 'screenconnect' }
     if (Test-AutomateText $Text) { return 'automate' }
     return 'other'
+}
+
+function Get-ContentProduct {
+    <#
+      Classifies a payload or package by what is inside it first (MSI ProductName, Manufacturer,
+      UpgradeCode, properties, SC thumbprint / relay), and only then by names or paths.
+      Returns automate, screenconnect, connectwise-rmm, other-remote:<name>, or other.
+    #>
+    param($Msi, [string]$NameText = '', [string]$PathText = '', [string]$BodyText = '')
+    $pn = ''
+    $mf = ''
+    $uc = ''
+    $tp = ''
+    $hosts = 0
+    $srv = ''
+    $loc = ''
+    $secrets = 0
+    if ($null -ne $Msi) {
+        if ($Msi['product_name']) { $pn = [string]$Msi['product_name'] }
+        if ($Msi['manufacturer']) { $mf = [string]$Msi['manufacturer'] }
+        if ($Msi.Contains('upgrade_code') -and $Msi['upgrade_code']) { $uc = ([string]$Msi['upgrade_code']).ToUpperInvariant() }
+        if ($Msi['sc_thumbprint']) { $tp = [string]$Msi['sc_thumbprint'] }
+        if ($Msi['sc_hosts']) { $hosts = $Msi['sc_hosts'].Count }
+        if ($Msi['server_host']) { $srv = [string]$Msi['server_host'] }
+        if ($Msi['location_id']) { $loc = [string]$Msi['location_id'] }
+        if ($Msi['secret_properties']) { $secrets = $Msi['secret_properties'].Count }
+    }
+    $inside = ($pn + ' ' + $mf)
+    # 1. Other RMM / remote tools, identified by their own product identity. Never ScreenConnect.
+    if ($inside -match '(?i)ITSPlatform|Continuum|\bRMM\b' -and $inside -notmatch '(?i)hostedrmm') { return 'connectwise-rmm' }
+    foreach ($pair in $script:OtherRemoteTools) {
+        if ($inside -match $pair[1]) { return ('other-remote:' + $pair[0]) }
+    }
+    # 2. ScreenConnect: product identity, instance thumbprint or relay host inside the file
+    if ($inside -match '(?i)ScreenConnect|ConnectWise Control') { return 'screenconnect' }
+    if ($tp -or $hosts -gt 0) { return 'screenconnect' }
+    # 3. Automate: product identity, or server + location properties typical of the agent MSI/MST
+    if ($inside -match '(?i)LabTech|ConnectWise Automate|Automate Remote Agent|Remote Agent') { return 'automate' }
+    if ($srv -match '(?i)hostedrmm|labtech|automate') { return 'automate' }
+    if ($srv -and $loc -and $secrets -gt 0 -and $inside -notmatch '(?i)ITSPlatform') { return 'automate' }
+    # 4. Names and paths only as a fallback, and never let a folder name decide
+    $leaf = $PathText
+    try { if ($PathText) { $leaf = [IO.Path]::GetFileName($PathText) } } catch { $leaf = $PathText }
+    $names = ($NameText + ' ' + $leaf + ' ' + $BodyText)
+    if ($names -match '(?i)ITSPlatform|PlatformAgentRepair|Continuum') { return 'connectwise-rmm' }
+    foreach ($pair in $script:OtherRemoteTools) {
+        if ($names -match $pair[1]) { return ('other-remote:' + $pair[0]) }
+    }
+    if ($names -match '(?i)ScreenConnect Client|ScreenConnect\.ClientSetup|ScreenConnect') { return 'screenconnect' }
+    if ($names -match '(?i)ConnectWise Automate|LabTech|Agent_Install|LTSvc|LTService|hostedrmm|Deployment\.aspx') { return 'automate' }
+    if ($BodyText -match '(?i)SERVER(ADDRESS)?\s*=' -and $BodyText -match '(?i)LOCATION(ID)?\s*=') { return 'automate' }
+    return 'other'
+}
+
+function Test-RemoteToolProduct {
+    param([string]$Product)
+    return [bool]($Product -eq 'connectwise-rmm' -or $Product -like 'other-remote:*')
 }
 
 function Compare-VersionText {
@@ -766,6 +837,8 @@ function Read-MsiProperties {
     $res['product_name'] = ''
     $res['product_version'] = ''
     $res['manufacturer'] = ''
+    $res['product_code'] = ''
+    $res['upgrade_code'] = ''
     $res['server_host'] = ''
     $res['location_id'] = ''
     $res['secret_properties'] = New-List
@@ -796,6 +869,9 @@ function Read-MsiProperties {
             }
         }
         $res['ok'] = $true
+        foreach ($k in 'ProductCode', 'UpgradeCode') {
+            if ($props.ContainsKey($k)) { $res[$k.Substring(0, 7).ToLowerInvariant() + '_code'] = ([string]$props[$k]).Trim().ToUpperInvariant() }
+        }
         foreach ($k in 'ProductName', 'ProductVersion', 'Manufacturer') {
             if ($props.ContainsKey($k)) {
                 $name = ($k.Substring(0, 1).ToLowerInvariant() + $k.Substring(1)) -replace 'productName', 'product_name' -replace 'productVersion', 'product_version'
@@ -1392,9 +1468,14 @@ function Invoke-GpoScan {
     $swMatched = $false
     foreach ($pkg in $rep['software_packages']) {
         $txt = [string]$pkg['name'] + ' ' + [string]$pkg['path']
-        $prod = Get-PackageProduct ([string]$pkg['name']); if ($prod -eq 'other') { $prod = Get-PackageProduct $txt }
+        $msiEv = $null
+        if ([string]$pkg['path'] -match '(?i)\.msi$') {
+            $ppi = Get-PayloadInfo ([string]$pkg['path'])
+            if ($ppi['msi']) { $msiEv = $ppi['msi'] }
+        }
+        $prod = Get-ContentProduct -Msi $msiEv -NameText ([string]$pkg['name']) -PathText ([string]$pkg['path'])
         $pkg['product'] = $prod
-        if ($prod -ne 'other') {
+        if ($prod -eq 'automate' -or $prod -eq 'screenconnect') {
             $matched = $true
             $swMatched = $true
             if (-not $methods.Contains('software-installation')) { $methods.Add('software-installation') }
@@ -1440,7 +1521,15 @@ function Invoke-GpoScan {
                 $resolved = Resolve-GpoFilePath -Ref ([string]$e['cmdline']) -StartupDir $startupDir -ScriptsDir $scriptsDir
                 $body = ''
                 if ($resolved -and (Test-Path -LiteralPath $resolved -PathType Leaf)) { $body = [string](Read-TextFileSafe -Path $resolved -MaxKB $MaxFileReadKB) }
-                if ((Test-AutomateText $line) -or (Test-AutomateText $body) -or (Test-AutomateText ([string]$e['cmdline'])) -or (Test-ScreenConnectText ($line + ' ' + $body))) {
+                $msiProd = ''
+                foreach ($u in (Get-UncPaths ($line + "`n" + $body))) {
+                    if ($u -match '(?i)\.(msi|mst)$') {
+                        $upi = Get-PayloadInfo $u
+                        $cp = Get-ContentProduct -Msi $upi['msi'] -PathText $u
+                        if ($cp -eq 'automate' -or $cp -eq 'screenconnect') { $msiProd = $cp }
+                    }
+                }
+                if ($msiProd -or (Test-AutomateText $line) -or (Test-AutomateText $body) -or (Test-AutomateText ([string]$e['cmdline'])) -or (Test-ScreenConnectText ($line + ' ' + $body))) {
                     $matched = $true
                     $meth = $scope.ToLowerInvariant() + '-' + ([string]$e['section']).ToLowerInvariant() + '-script'
                     if ($isPs) { $meth = $meth + ' (PowerShell)' }
@@ -1479,7 +1568,15 @@ function Invoke-GpoScan {
                 foreach ($u in (Get-UncPaths $t)) {
                     if ($u -match '(?i)\.(bat|cmd|ps1|vbs)$' -and (Test-Path -LiteralPath $u -PathType Leaf)) { $body += "`n" + [string](Read-TextFileSafe -Path $u -MaxKB $MaxFileReadKB) }
                 }
-                if ((Test-AutomateText $t) -or (Test-AutomateText $body) -or (Test-ScreenConnectText ($t + ' ' + $body))) {
+                $msiProd = ''
+                foreach ($u in (Get-UncPaths ($t + "`n" + $body))) {
+                    if ($u -match '(?i)\.(msi|mst)$') {
+                        $upi = Get-PayloadInfo $u
+                        $cp = Get-ContentProduct -Msi $upi['msi'] -PathText $u
+                        if ($cp -eq 'automate' -or $cp -eq 'screenconnect') { $msiProd = $cp }
+                    }
+                }
+                if ($msiProd -or (Test-AutomateText $t) -or (Test-AutomateText $body) -or (Test-ScreenConnectText ($t + ' ' + $body))) {
                     $matched = $true
                     if (-not $methods.Contains($kind)) { $methods.Add($kind) }
                     foreach ($k in (Get-AutomateKeywords ($t + $body))) { if (-not $keywords.Contains($k)) { $keywords.Add($k) } }
@@ -1535,7 +1632,12 @@ function Invoke-GpoScan {
             }
             continue
         }
-        if ($leaf -match '(?i)\.(msi|mst|exe|zip)$' -and ((Test-AutomateText $leaf) -or (Test-ScreenConnectText $leaf) -or (Test-ScreenConnectText $rel))) {
+        $fileProd = ''
+        if ($leaf -match '(?i)\.(msi|mst)$') {
+            $fpi = Get-PayloadInfo $f.FullName
+            $fileProd = Get-ContentProduct -Msi $fpi['msi'] -PathText $leaf
+        }
+        if ($leaf -match '(?i)\.(msi|mst|exe|zip)$' -and ($fileProd -eq 'automate' -or $fileProd -eq 'screenconnect' -or (Test-AutomateText $leaf) -or (Test-ScreenConnectText $leaf))) {
             $matched = $true
             if (-not $refs.Contains($f.FullName)) { $refs.Add($f.FullName) }
         }
@@ -1616,8 +1718,25 @@ function Invoke-GpoScan {
     $products = New-List
     foreach ($pkg in $rep['software_packages']) {
         $txt = [string]$pkg['name'] + ' ' + [string]$pkg['path']
-        $prod = Get-PackageProduct ([string]$pkg['name']); if ($prod -eq 'other') { $prod = Get-PackageProduct $txt }
+        $msiEv = $null
+        if ([string]$pkg['path'] -match '(?i)\.msi$') {
+            $ppi = Get-PayloadInfo ([string]$pkg['path'])
+            if ($ppi['msi']) { $msiEv = $ppi['msi'] }
+        }
+        foreach ($t in $pkg['transforms']) {
+            if ($null -eq $msiEv -and $t -and ([string]$t -match '(?i)\.mst$')) {
+                $tpi = Get-PayloadInfo ([string]$t)
+                if ($tpi['msi']) { $msiEv = $tpi['msi'] }
+            }
+        }
+        $prod = Get-ContentProduct -Msi $msiEv -NameText ([string]$pkg['name']) -PathText ([string]$pkg['path'])
         $sp = New-Map
+        $sp['content_product_name'] = ''
+        $sp['content_manufacturer'] = ''
+        if ($msiEv) {
+            if ($msiEv['product_name']) { $sp['content_product_name'] = ConvertTo-Ascii ([string]$msiEv['product_name']) }
+            if ($msiEv['manufacturer']) { $sp['content_manufacturer'] = ConvertTo-Ascii ([string]$msiEv['manufacturer']) }
+        }
         $sp['name'] = ConvertTo-Ascii ([string]$pkg['name'])
         $sp['path'] = ConvertTo-Ascii ([string]$pkg['path'])
         $sp['deployment_type'] = ConvertTo-Ascii ([string]$pkg['deployment_type'])
@@ -1642,12 +1761,15 @@ function Invoke-GpoScan {
         if ($sc['analysis']) { $t = $t + ' ' + [string]$sc['analysis']['path'] }
         if ((Test-ScreenConnectText $t) -and -not $products.Contains('screenconnect')) { $products.Add('screenconnect') }
     }
-    if ($products.Count -eq 0 -or ($keywords -contains 'ScreenConnect' -and -not $products.Contains('screenconnect'))) {
+    # keyword fallbacks only when no package was identified by its contents as another remote tool
+    $onlyOtherTools = ($products.Count -gt 0)
+    foreach ($pp in $products) { if (-not (Test-RemoteToolProduct ([string]$pp))) { $onlyOtherTools = $false } }
+    if (-not $onlyOtherTools -and ($products.Count -eq 0 -or ($keywords -contains 'ScreenConnect' -and -not $products.Contains('screenconnect')))) {
         if ($keywords -contains 'ScreenConnect') { if (-not $products.Contains('screenconnect')) { $products.Add('screenconnect') } }
     }
     $autoKw = $false
     foreach ($k in $keywords) { if ($k -ne 'ScreenConnect') { $autoKw = $true } }
-    if ($autoKw -and -not $products.Contains('automate')) {
+    if (-not $onlyOtherTools -and $autoKw -and -not $products.Contains('automate')) {
         # keyword-only Automate match; but a GPO whose only Automate keyword is a package name inside an SC GPO still counts
         $products.Add('automate')
     }
@@ -2036,13 +2158,11 @@ function Test-GpoFindings {
         foreach ($t in $sp['transforms']) { $pkgProduct[[string]$t] = [string]$sp['product']; if ($sp['product'] -eq 'automate') { $swTransforms.Add([string]$t) } }
     }
     foreach ($p in $pays) {
-        $pp = ''
-        if ($pkgProduct.ContainsKey([string]$p['path'])) { $pp = [string]$pkgProduct[[string]$p['path']] }
-        if (-not $pp -or $pp -eq 'other') {
-            $pp = Get-PackageProduct ([string]$p['path'])
-            if ($pp -eq 'other' -and $p['msi'] -and $p['msi']['product_name']) { $pp = Get-PackageProduct ([string]$p['msi']['product_name']) }
+        $pp = Get-ContentProduct -Msi $p['msi'] -PathText ([string]$p['path'])
+        if ($pp -eq 'other' -and $pkgProduct.ContainsKey([string]$p['path'])) {
+            # the software package that installs this exact file was classified already
+            $pp = [string]$pkgProduct[[string]$p['path']]
         }
-        if ($pp -eq 'other') { if ($isAutomate -and -not $isSc) { $pp = 'automate' } elseif ($isSc -and -not $isAutomate) { $pp = 'screenconnect' } }
         $p['product'] = $pp
     }
     $installers = 0
@@ -2052,7 +2172,7 @@ function Test-GpoFindings {
     $msiHasServer = $false
     if ($swTransforms.Count -gt 0) { $hasMst = $true }
     foreach ($p in $pays) {
-        $autoPay = ($p['product'] -ne 'screenconnect')
+        $autoPay = ($p['product'] -eq 'automate' -or $p['product'] -eq 'other')
         if ($p['kind'] -in 'msi', 'exe', 'zip') { $installers++ ; if ($p['exists']) { $reachableInstallers++ } }
         if ($p['kind'] -eq 'msi' -and $autoPay) { $hasMsi = $true; if ($p['msi'] -and $p['msi']['server_host']) { $msiHasServer = $true } }
         if ($p['kind'] -eq 'mst' -and $autoPay) { $hasMst = $true }
@@ -2307,6 +2427,28 @@ function Invoke-SelfTest {
     & $check 'wmi verdict workstations' ((Get-WmiFilterVerdict 'SELECT * FROM Win32_ComputerSystem WHERE ProductType = "1"') -eq 'workstations only')
     & $check 'wmi verdict servers' ((Get-WmiFilterVerdict 'select * from Win32_ComputerSystem where ProductType = "3"') -eq 'servers/DCs only')
     & $check 'automate keyword match' ((Test-AutomateText 'sc query LTService') -and -not (Test-AutomateText 'notepad'))
+    $mIts = New-Map
+    $mIts['product_name'] = 'ITSPlatform Agent'
+    $mIts['manufacturer'] = 'Continuum Managed Services'
+    $mIts['ok'] = $true
+    & $check 'content ITSPlatform is connectwise-rmm' ((Get-ContentProduct -Msi $mIts -PathText '\\marcus.local\SYSVOL\marcus.local\scripts\ScreenConnect\x.msi') -eq 'connectwise-rmm')
+    & $check 'ITSPlatform file name not screenconnect' ((Get-ContentProduct -PathText '\\srv\share\Jack_L_Marcus_Windows_OS_ITSPlatform_TKN.msi') -eq 'connectwise-rmm')
+    & $check 'PlatformAgentRepair not screenconnect' ((Get-ContentProduct -PathText 'PlatformAgentRepair.msi') -eq 'connectwise-rmm')
+    $mSc = New-Map
+    $mSc['product_name'] = 'ScreenConnect Client (8e1512c8736de3b9)'
+    $mSc['manufacturer'] = 'ScreenConnect Software'
+    & $check 'content ScreenConnect' ((Get-ContentProduct -Msi $mSc -PathText '\\srv\deploy\setup.msi') -eq 'screenconnect')
+    $mAuto = New-Map
+    $mAuto['product_name'] = 'ConnectWise Automate Remote Agent'
+    $mAuto['manufacturer'] = 'ConnectWise'
+    & $check 'content Automate' ((Get-ContentProduct -Msi $mAuto -PathText '\\srv\ScreenConnect\Agent_Install.msi') -eq 'automate')
+    $mTv = New-Map
+    $mTv['product_name'] = 'TeamViewer'
+    $mTv['manufacturer'] = 'TeamViewer'
+    & $check 'content TeamViewer is other remote' ((Get-ContentProduct -Msi $mTv) -eq 'other-remote:TeamViewer')
+    & $check 'renamed Automate by server and location in script' ((Get-ContentProduct -BodyText 'msiexec /i setup.msi /qn SERVERADDRESS=river-run.hostedrmm.com LOCATION=12') -eq 'automate')
+    & $check 'remote tool flag' ((Test-RemoteToolProduct 'connectwise-rmm') -and (Test-RemoteToolProduct 'other-remote:AnyDesk') -and -not (Test-RemoteToolProduct 'screenconnect'))
+
     & $check 'endpoint builder' ((Get-GpoEndpoint 'https://depmap.lab.river-run.com/') -eq 'https://depmap.lab.river-run.com/api/v1/gpo' -and (Get-GpoEndpoint 'https://depmap.lab.river-run.com/api/v1/inventory') -eq 'https://depmap.lab.river-run.com/api/v1/gpo')
     & $check 'server host normalize' ((ConvertTo-ServerHost 'https://River-Run.HostedRMM.com/') -eq 'river-run.hostedrmm.com')
 

@@ -50,6 +50,14 @@ Exits at once with `RESULT: not a domain controller` unless the machine is a DC
   cross-product upgrade relationships (for example an Automate package set to upgrade the
   ScreenConnect package, which makes installing Automate remove the ScreenConnect client),
   and checks share permissions the same way as for Automate. Each GPO gets a `products` list.
+- Version 1.2.0 classifies deployment payloads and software-installation packages by **content
+  first** (MSI ProductName, Manufacturer, ProductCode, UpgradeCode, server/location properties,
+  embedded ScreenConnect thumbprint and relay host), using names and file names only as a
+  fallback, and never by folder name. Folder files no longer inherit the product of the GPO that
+  uses the folder. ITSPlatform / ConnectWise RMM and other remote tools (TeamViewer, AnyDesk,
+  and similar) are classified as their own products (`connectwise-rmm`, `other-remote`).
+  Startup/logon scripts, GPP scheduled tasks/files/registry, and MSI files in the GPO's SYSVOL
+  folder are also matched by inspecting the MSI they reference.
 - Fixes from the first real DC run: software installation packages are `<MsiApplication>` in
   real GPO reports (were not parsed); paths with spaces are taken exactly from the report;
   `.aas` advertisement files are not treated as installers; access denied is reported as
