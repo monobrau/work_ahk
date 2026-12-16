@@ -40,7 +40,9 @@ Key values are **never** printed or posted: only short SHA-256 fingerprints.
 - **no**: W3SVC not running, or no started site.
 - **yes**: a started binding on a public IP; an all-unassigned binding on a host that has a public IP; or public
   client IPs in the IIS logs.
-- **unknown**: private IP only and no public clients in the logs (may still be published via NAT / port-forward).
+- **unknown**: private IP only and no public clients in the logs (may still be published via NAT / port-forward);
+  or IIS Shared Configuration is enabled in `redirection.config` but the remote `applicationHost.config` is not
+  readable (`shared config unreadable`) — never a false **no** from a stale local copy.
 
 DepMap can refine **unknown** with its on-demand external check (one TCP/TLS handshake + HEAD per public target; a
 match on the server's own certificate thumbprint confirms exposure).

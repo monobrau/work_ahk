@@ -75,8 +75,10 @@ $NL = [Environment]::NewLine
 
 function Complete-Run {
     param([int]$Code)
-    if ($NoExit) { $global:LASTEXITCODE = $Code; return }
-    exit $Code
+    # Always leave the code for the host; only terminate the process when -Exit is passed
+    # (ScreenConnect / RMM). Without -Exit, return so an interactive or Backstage host survives.
+    $global:LASTEXITCODE = $Code
+    if ($Exit) { exit $Code }
 }
 
 # ---- 64-bit relaunch (ScreenConnect / Automate may start 32-bit PowerShell) ----
@@ -344,14 +346,51 @@ try {
     $inet = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\InetStp' -ErrorAction Stop
     $iis['version'] = ('{0}.{1}' -f $inet.MajorVersion, $inet.MinorVersion)
 } catch { }
+# ---- applicationHost.config (follow IIS Shared Configuration via redirection.config) ----
+$redirConfigPath = Join-Path $env:windir 'System32\inetsrv\config\redirection.config'
+$sharedConfigEnabled = $false
+$sharedConfigUnreadable = $false
+$sharedConfigPath = ''
 try {
-    $redir = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\InetStp\ConfigurationRedirect' -ErrorAction SilentlyContinue
-    $iis['shared_config'] = [bool]($redir -and $redir.Enabled -eq 1)
-} catch { $iis['shared_config'] = $false }
+    if (Test-Path -LiteralPath $redirConfigPath) {
+        [xml]$redirXml = Get-Content -LiteralPath $redirConfigPath -Raw -ErrorAction Stop
+        $redirNode = $redirXml.SelectSingleNode('//configurationRedirection')
+        if ($redirNode -and ([string]$redirNode.GetAttribute('enabled') -eq 'true')) {
+            $sharedConfigEnabled = $true
+            $sharedConfigPath = [string]$redirNode.GetAttribute('path')
+        }
+    }
+} catch {
+    Add-Err 'redirection.config' $_.Exception.Message
+}
+$iis['shared_config'] = $sharedConfigEnabled
+if ($sharedConfigPath) { $iis['shared_config_path'] = $sharedConfigPath }
 
-# ---- applicationHost.config ----
 $xml = $null
-try { [xml]$xml = Get-Content -LiteralPath $appHostPath -Raw -ErrorAction Stop } catch { Add-Err 'applicationHost.config' $_.Exception.Message }
+if ($sharedConfigEnabled) {
+    $remoteAppHost = ''
+    if ($sharedConfigPath) { $remoteAppHost = Join-Path $sharedConfigPath 'applicationHost.config' }
+    if ($remoteAppHost) { $iis['shared_config_file'] = $remoteAppHost }
+    $loadedShared = $false
+    if ($remoteAppHost) {
+        try {
+            if (Test-Path -LiteralPath $remoteAppHost) {
+                [xml]$xml = Get-Content -LiteralPath $remoteAppHost -Raw -ErrorAction Stop
+                $loadedShared = $true
+                $appHostPath = $remoteAppHost
+            }
+        } catch {
+            Add-Err 'shared applicationHost.config' $_.Exception.Message
+        }
+    }
+    if (-not $loadedShared) {
+        $sharedConfigUnreadable = $true
+        Add-Err 'shared config' 'shared config unreadable'
+    }
+} else {
+    try { [xml]$xml = Get-Content -LiteralPath $appHostPath -Raw -ErrorAction Stop } catch { Add-Err 'applicationHost.config' $_.Exception.Message }
+}
+$iis['shared_config_readable'] = [bool](-not $sharedConfigUnreadable)
 
 # runtime states via appcmd (read-only list)
 $siteState = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -938,7 +977,11 @@ $exp['log_public_clients'] = $logPublicTotal.Count
 $exp['host_headers'] = $hh.ToArray()
 $exp['host_header_public'] = $hhPublic
 $verdict = 'unknown'; $reason = ''
-if ($iis['w3svc_state'] -ne 'Running') { $verdict = 'no'; $reason = 'W3SVC is ' + $iis['w3svc_state'] }
+# Shared config enabled but remote applicationHost.config not readable: never report a false 'no'.
+if ($sharedConfigUnreadable) {
+    $verdict = 'unknown'
+    $reason = 'shared config unreadable'
+} elseif ($iis['w3svc_state'] -ne 'Running') { $verdict = 'no'; $reason = 'W3SVC is ' + $iis['w3svc_state'] }
 elseif ($startedSites -eq 0) { $verdict = 'no'; $reason = 'no started sites' }
 elseif ($publicBinding) { $verdict = 'yes'; $reason = 'binding on a public IP' }
 elseif ($wildcardBinding -and $publicLocal.Count -gt 0) { $verdict = 'yes'; $reason = 'all-unassigned binding on a host with a public IP' }

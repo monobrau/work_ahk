@@ -58,3 +58,33 @@ def test_screenconnect_bootstrap_is_downloadfile_plus_file():
     assert "-ExecutionPolicy Bypass -File" in sc
     assert "IISInventory" in sc
     assert "%clientname%" in sc
+
+
+def test_complete_run_sets_exitcode_and_exits_only_with_exit_switch():
+    """Complete-Run must always set LASTEXITCODE but call exit only when -Exit is passed."""
+    text = (II / "Get-IISExposure.ps1").read_text(encoding="ascii")
+    start = text.index("function Complete-Run")
+    end = text.index("\n}", start)
+    body = text[start:end]
+    assert "$global:LASTEXITCODE = $Code" in body
+    assert "if ($Exit) { exit $Code }" in body
+    # Must not exit unconditionally (would kill Backstage / interactive hosts).
+    assert "\n    exit $Code\n" not in body
+    assert "if ($NoExit)" not in body
+
+
+def test_shared_config_follows_redirection_config_or_reports_unknown():
+    """Shared Configuration must follow redirection.config; unreadable remote => unknown."""
+    text = (II / "Get-IISExposure.ps1").read_text(encoding="ascii")
+    assert "System32\\inetsrv\\config\\redirection.config" in text
+    assert "configurationRedirection" in text
+    assert "shared config unreadable" in text
+    assert "$sharedConfigUnreadable" in text
+    # Prefer remote applicationHost.config when redirection is enabled.
+    assert "Join-Path $sharedConfigPath 'applicationHost.config'" in text
+    # Unreadable shared config must not collapse to a false 'no' exposure verdict.
+    assert "if ($sharedConfigUnreadable)" in text
+    assert "$reason = 'shared config unreadable'" in text
+    gate = text.index("if ($sharedConfigUnreadable)")
+    no_branch = text.index("$verdict = 'no'; $reason = 'W3SVC is '")
+    assert gate < no_branch
