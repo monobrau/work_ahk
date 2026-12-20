@@ -2,8 +2,9 @@
 
 Downloads the Windows agent from the ConnectSecure agentlink API and runs a
 fresh install with `-c` / `-e` / `-j` / `-i`. Leftover **Stopped/Disabled**
-agents are removed first using the vendor `uninstall.bat` sequence so install
-does not fail with `service CyberCNSAgent already exists`.
+agents are removed first with a synchronous local wipe (no portal
+`uninstallservice`) so install does not fail with
+`service CyberCNSAgent already exists`.
 
 Windows is the default. ScToolLauncher can also copy the portal shell commands
 for Mac (`darwinpkg`), Linux, ARM, and ARM-32. Those do not use this script.
@@ -28,4 +29,4 @@ For stuck agents (wipe + reinstall), use
 ## ScreenConnect
 
 See [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1). Or use ScToolLauncher
-(**Agents — SentinelOne + ConnectSecure** → ConnectSecure silent install).
+(**Agents - SentinelOne + ConnectSecure** -> ConnectSecure silent install).
