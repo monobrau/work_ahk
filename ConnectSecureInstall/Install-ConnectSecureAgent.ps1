@@ -7,9 +7,9 @@
     Downloads the current Windows agent from the ConnectSecure agentlink API and
     installs with -c / -e / -j / -i.
 
-    Leftover (not Running) CyberCNS services are removed with the same
-    uninstall.bat sequence the vendor ships, so install does not fail with
-    "service CyberCNSAgent already exists".
+    Leftover (not Running) CyberCNS services are removed with a synchronous
+    local wipe (stop/kill/delete/folder remove; no portal uninstallservice),
+    so install does not fail with "service CyberCNSAgent already exists".
 
     With -SkipIfRunning (fleet / scan-prep), skip when CyberCNSAgent is Running.
 
@@ -144,51 +144,130 @@ function Remove-RegistryKeyForced([string]$RegPath) {
     }
 }
 
-function Invoke-CyberCnsUninstallBat {
+function Wait-CyberCnsServiceStopped([string]$Name, [int]$TimeoutSeconds = 10) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if (-not $svc) { return $true }
+        if ($svc.Status -eq 'Stopped') { return $true }
+        Start-Sleep -Seconds 1
+    }
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $svc) { return $true }
+    if ($svc.Status -eq 'Stopped') { return $true }
+    Write-Output ("WARNING: {0} still {1} after {2}s stop wait" -f $Name, $svc.Status, $TimeoutSeconds)
+    return $false
+}
+
+function Remove-CyberCnsInstallFolders {
     $pf86 = ${env:ProgramFiles(x86)}
     if (-not $pf86) { $pf86 = 'C:\Program Files (x86)' }
-    $folder = Join-Path $pf86 'CyberCNSAgent'
-    $exe = Join-Path $folder 'cybercnsagent.exe'
+    $folders = @(
+        (Join-Path $pf86 'CyberCNSAgent'),
+        (Join-Path $pf86 'CyberCNSAgentV2')
+    )
+    $pf = $env:ProgramFiles
+    if ($pf -and (Test-Path -LiteralPath $pf)) {
+        $extra = @(Get-ChildItem -LiteralPath $pf -Directory -Filter 'CyberCNSAgent*' -ErrorAction SilentlyContinue)
+        foreach ($d in $extra) {
+            if ($folders -notcontains $d.FullName) {
+                $folders += $d.FullName
+            }
+        }
+    }
 
-    Write-Section 'Vendor uninstall.bat sequence'
-    Write-Output 'Wait 5 seconds'
-    Start-Sleep -Seconds 5
+    $deadline = (Get-Date).AddSeconds(10)
+    foreach ($folder in $folders) {
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        Write-Output ("Removing folder {0}" -f $folder)
+        while ((Test-Path -LiteralPath $folder) -and ((Get-Date) -lt $deadline)) {
+            Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $folder) {
+                Start-Sleep -Seconds 1
+            }
+        }
+        if (Test-Path -LiteralPath $folder) {
+            Write-Output ("ERROR: folder still present {0}" -f $folder)
+        }
+        else {
+            Write-Output ("Folder removed: {0}" -f $folder)
+        }
+    }
 
-    Invoke-Sc @('stop', 'CyberCNSAgentMonitor')
-    Start-Sleep -Seconds 5
-    Invoke-Sc @('delete', 'CyberCNSAgentMonitor')
+    foreach ($folder in $folders) {
+        if (Test-Path -LiteralPath $folder) { return $false }
+    }
+    return $true
+}
 
-    Start-Sleep -Seconds 5
-    Invoke-Sc @('stop', 'CyberCNSAgent')
-    Start-Sleep -Seconds 5
-    Invoke-Sc @('delete', 'CyberCNSAgent')
-    Start-Sleep -Seconds 5
+# Local wipe only. Do NOT call cybercnsagent.exe --internalAssetArgument uninstallservice:
+# that spawns uninstall.bat asynchronously (folder race under a fresh install) and can
+# delete the portal agent record for a cloned image that still shares another host's agent_id.
+function Invoke-CyberCnsUninstallBat {
+    Write-Section 'Local CyberCNS wipe (no portal uninstallservice)'
 
-    foreach ($im in @('osqueryi.exe', 'nmap.exe', 'cyberutilities.exe')) {
-        $tk = & taskkill.exe /IM $im /F 2>&1 | Out-String
+    $stopNames = @('CyberCNSAgentMonitor', 'ConnectSecureAgentMonitor', 'CyberCNSAgent')
+    foreach ($n in $stopNames) {
+        Invoke-Sc @('stop', $n)
+        $null = Wait-CyberCnsServiceStopped -Name $n -TimeoutSeconds 10
+    }
+
+    foreach ($im in @('cybercnsagent.exe', 'cybercnsagentmonitor.exe', 'osqueryi.exe', 'nmap.exe', 'cyberutilities.exe')) {
+        $tk = & taskkill.exe /F /IM $im 2>&1 | Out-String
         Write-ToolOutput $tk.Trim()
     }
 
-    if (Test-Path -LiteralPath $exe) {
-        Write-Output 'cybercnsagent.exe --internalAssetArgument uninstallservice'
-        Push-Location $pf86
-        try {
-            & $exe --internalAssetArgument uninstallservice
-        }
-        finally {
-            Pop-Location
-        }
-    }
-    else {
-        Write-Output ("Agent exe not found at {0}; skipping uninstallservice" -f $exe)
-    }
-
-    if (Test-Path -LiteralPath $folder) {
-        Write-Output ("rmdir {0} /s /q" -f $folder)
-        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($n in $stopNames) {
+        Invoke-Sc @('delete', $n)
     }
 
     Remove-CyberCnsGhostServices
+
+    $gone = Remove-CyberCnsInstallFolders
+    if (-not $gone) {
+        Write-Output 'ERROR: one or more CyberCNS install folders remain after wipe'
+    }
+    return $gone
+}
+
+function Ensure-CyberCnsServiceRunning([string]$Name, [int]$TimeoutSeconds = 15) {
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        Write-Output ("{0} not installed; skipping" -f $Name)
+        return
+    }
+
+    Invoke-Sc @('config', $Name, 'start=', 'auto')
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $startedOnce = $false
+    while ((Get-Date) -lt $deadline) {
+        $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if (-not $svc) {
+            Write-Output ("{0} disappeared during wait" -f $Name)
+            return
+        }
+        if ($svc.Status -eq 'Running') {
+            Write-Output ("{0} is Running" -f $Name)
+            return
+        }
+        if ($svc.Status -eq 'Stopped' -and -not $startedOnce) {
+            Write-Output ("Start-Service {0}" -f $Name)
+            try {
+                Start-Service -Name $Name -ErrorAction Stop
+            }
+            catch {
+                Write-Output ("Start-Service {0}: {1}" -f $Name, $_.Exception.Message)
+            }
+            $startedOnce = $true
+        }
+        Start-Sleep -Seconds 1
+    }
+
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if ($svc) {
+        Write-Output ("WARNING: {0} status after {1}s: {2}" -f $Name, $TimeoutSeconds, $svc.Status)
+    }
 }
 
 function Remove-CyberCnsGhostServices {
@@ -251,9 +330,15 @@ if ($running.Count -gt 0) {
 }
 
 if ($existing.Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $(if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }) 'CyberCNSAgent'))) {
-    Write-Section 'Leftover CyberCNS install found (not running). Running uninstall.bat steps first'
+    Write-Section 'Leftover CyberCNS install found (not running). Running local wipe first'
     $existing | Format-Table Name, State, StartMode, PathName -AutoSize | Out-String | Write-Output
-    Invoke-CyberCnsUninstallBat
+    $foldersGone = Invoke-CyberCnsUninstallBat
+    if (-not $foldersGone) {
+        Write-Output 'ERROR: CyberCNS install folders still present after wipe. Reboot, then run ConnectSecure agent repair.'
+        $script:ExitCode = 3
+        if ($Exit) { exit $script:ExitCode }
+        return
+    }
     $left = @(Get-CyberCnsServices)
     if ($left.Count -gt 0) {
         Write-Output 'ERROR: leftover CyberCNS service still registered. Reboot, then run ConnectSecure agent repair.'
@@ -284,14 +369,11 @@ Write-Section 'Installing agent (-c / -e / -j / -i)'
 & $installerPath -c $CompanyId -e $EnvironmentId -j $InstallToken -i
 $installExit = $LASTEXITCODE
 
-Write-Section 'Restarting CyberCNS services'
-foreach ($n in @('CyberCNSAgent', 'CyberCNSAgentMonitor')) {
-    Invoke-Sc @('config', $n, 'start=', 'auto')
-    Invoke-Sc @('stop', $n)
-    Start-Sleep -Seconds 2
-    Invoke-Sc @('start', $n)
-}
-Start-Sleep -Seconds 3
+Write-Section 'Ensuring CyberCNS services are Running'
+# Do not blind sc stop/start right after -i: CyberCNSAgent needs ~3s to honor stop,
+# so sc start often fails with 1056 and the service ends Stopped.
+Ensure-CyberCnsServiceRunning -Name 'CyberCNSAgent' -TimeoutSeconds 15
+Ensure-CyberCnsServiceRunning -Name 'CyberCNSAgentMonitor' -TimeoutSeconds 15
 
 Write-Section 'Done. Checking CyberCNS services'
 Get-CyberCnsServices |
