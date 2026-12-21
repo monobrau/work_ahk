@@ -7,11 +7,16 @@
     Downloads the current Windows agent from the ConnectSecure agentlink API and
     installs with -c / -e / -j / -i.
 
-    Leftover (not Running) CyberCNS services are removed with a synchronous
-    local wipe (stop/kill/delete/folder remove; no portal uninstallservice),
-    so install does not fail with "service CyberCNSAgent already exists".
+    Legacy CyberCNSAgentV2 (CyberCNS / ConnectSecure v2) is automatically wiped
+    and replaced with v4 CyberCNSAgent. The same local wipe also covers
+    CyberCNSAgentV2Monitor, CyberCNS_DissolvableAgent, leftover v4 services,
+    ARP/MSI entries, and install folders. It does not call the portal
+    uninstallservice path (async uninstall.bat race).
 
-    With -SkipIfRunning (fleet / scan-prep), skip when CyberCNSAgent is Running.
+    Only v4 CyberCNSAgent being Running counts as already installed:
+    -SkipIfRunning skips that host; without it, Normal Install bails out and
+    asks for ConnectSecure agent repair. Running legacy v2 or monitor-only
+    services do not block install.
 
     Never hardcode real company/env/token values. Pass them at run time.
 
@@ -51,15 +56,45 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $script:ExitCode = 0
 
+# Known v2 + v4 + monitor names, plus leftover dissolvable agent.
+# Discovery also picks up any CyberCNS* / ConnectSecure* service.
+$script:KnownServiceNames = @(
+    'CyberCNSAgentV2Monitor',
+    'CyberCNSAgentV2',
+    'CyberCNSAgentMonitor',
+    'ConnectSecureAgentMonitor',
+    'CyberCNSAgent',
+    'CyberCNS_DissolvableAgent'
+)
+
 function Write-Section([string]$Message) {
     Write-Output "=== $Message ==="
 }
 
+function Get-CyberCnsServiceNames {
+    $names = @($script:KnownServiceNames)
+    $cim = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -like 'CyberCNS*' -or
+            $_.Name -like 'ConnectSecure*' -or
+            $_.PathName -like '*cybercns*'
+        })
+    foreach ($s in $cim) {
+        if ($names -notcontains $s.Name) {
+            $names += $s.Name
+        }
+    }
+    return @($names | Sort-Object -Unique)
+}
+
 function Get-CyberCnsServices {
     $byCim = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
-        Where-Object { $_.PathName -like '*cybercns*' -or $_.Name -like 'CyberCNS*' -or $_.Name -like 'ConnectSecure*' })
-    $names = @('CyberCNSAgent', 'CyberCNSAgentMonitor', 'ConnectSecureAgentMonitor')
-    $byName = foreach ($n in $names) {
+        Where-Object {
+            $_.PathName -like '*cybercns*' -or
+            $_.Name -like 'CyberCNS*' -or
+            $_.Name -like 'ConnectSecure*'
+        })
+    $byName = foreach ($n in $script:KnownServiceNames) {
         Get-Service -Name $n -ErrorAction SilentlyContinue
     }
     @($byCim + $byName) | Sort-Object Name -Unique
@@ -68,6 +103,11 @@ function Get-CyberCnsServices {
 function Test-CyberCnsLooksRunning {
     $agent = Get-Service -Name 'CyberCNSAgent' -ErrorAction SilentlyContinue
     return [bool]($agent -and $agent.Status -eq 'Running')
+}
+
+function Get-CyberCnsProcesses {
+    Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessName -like '*cybercns*' }
 }
 
 function Write-ToolOutput([string]$Text) {
@@ -112,6 +152,17 @@ public class CyberCnsTokPriv {
     [void][CyberCnsTokPriv]::Enable('SeTakeOwnershipPrivilege')
     [void][CyberCnsTokPriv]::Enable('SeRestorePrivilege')
     [void][CyberCnsTokPriv]::Enable('SeBackupPrivilege')
+}
+
+function Test-CyberCnsServiceRegistry {
+    $names = Get-CyberCnsServiceNames
+    foreach ($n in $names) {
+        foreach ($set in @('CurrentControlSet', 'ControlSet001', 'ControlSet002')) {
+            $reg = "HKLM:\SYSTEM\$set\Services\$n"
+            if (Test-Path -LiteralPath $reg) { return $true }
+        }
+    }
+    return $false
 }
 
 function Remove-RegistryKeyForced([string]$RegPath) {
@@ -159,24 +210,184 @@ function Wait-CyberCnsServiceStopped([string]$Name, [int]$TimeoutSeconds = 10) {
     return $false
 }
 
-function Remove-CyberCnsInstallFolders {
+function Disable-CyberCnsServiceRespawn([string]$Name) {
+    # Clear auto-start and SCM failure recovery so cybercnsagentv2.exe cannot be respawned
+    # while we stop/kill/delete the service (production Run #19 failure mode).
+    Invoke-Sc @('config', $Name, 'start=', 'disabled')
+    Invoke-Sc @('failure', $Name, 'reset=', '0', 'actions=', '')
+}
+
+function Stop-CyberCnsProcessesForce([int]$TimeoutSeconds = 15) {
+    $images = @(
+        'cybercnsagentv2.exe',
+        'cybercnsagentv2monitor.exe',
+        'cybercnsagent.exe',
+        'cybercnsagentmonitor.exe',
+        'CyberCNS_DissolvableAgent.exe',
+        'osqueryi.exe',
+        'nmap.exe',
+        'cyberutilities.exe'
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $procs = @(Get-CyberCnsProcesses)
+        if ($procs.Count -eq 0) { return $true }
+
+        foreach ($p in $procs) {
+            Write-Output ("Stop-Process -Force Id={0} Name={1}" -f $p.Id, $p.ProcessName)
+            try {
+                Stop-Process -Id $p.Id -Force -ErrorAction Stop
+            }
+            catch {
+                Write-Output ("Stop-Process {0}: {1}" -f $p.Id, $_.Exception.Message)
+            }
+            $tkPid = & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-String
+            Write-ToolOutput $tkPid.Trim()
+        }
+
+        foreach ($im in $images) {
+            $tk = & taskkill.exe /F /T /IM $im 2>&1 | Out-String
+            Write-ToolOutput $tk.Trim()
+        }
+
+        Start-Sleep -Seconds 1
+        if (@(Get-CyberCnsProcesses).Count -eq 0) { return $true }
+    }
+    return (@(Get-CyberCnsProcesses).Count -eq 0)
+}
+
+function Get-CyberCnsLegacyArpEntries {
+    $paths = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue | Where-Object {
+        $dn = [string]$_.DisplayName
+        $il = [string]$_.InstallLocation
+        $us = [string]$_.UninstallString
+        ($dn -match '(?i)CyberCNS.*V2') -or
+        ($dn -match '(?i)CyberCNS Agent') -or
+        ($il -match '(?i)CyberCNSAgentV2') -or
+        ($us -match '(?i)CyberCNSAgentV2')
+    }
+}
+
+function Invoke-CyberCnsMsiUninstall([string]$ProductCode, [int]$TimeoutSeconds = 60) {
+    if ($ProductCode -notmatch '^\{[0-9A-Fa-f\-]{36}\}$') { return }
+    Write-Output ("msiexec /x {0} /qn /norestart (timeout={1}s)" -f $ProductCode, $TimeoutSeconds)
+    $msi = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    $p = Start-Process -FilePath $msi -ArgumentList @('/x', $ProductCode, '/qn', '/norestart') -PassThru -NoNewWindow
+    if (-not $p) {
+        Write-Output 'WARNING: msiexec Start-Process returned nothing'
+        return
+    }
+    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+        try { $p.Kill() } catch { }
+        Write-Output ("WARNING: msiexec timed out after {0}s for {1}" -f $TimeoutSeconds, $ProductCode)
+        return
+    }
+    Write-Output ("msiexec exit={0}" -f $p.ExitCode)
+}
+
+function Remove-CyberCnsLegacyArp {
+    Write-Section 'Legacy CyberCNS ARP / MSI uninstall'
+    $entries = @(Get-CyberCnsLegacyArpEntries)
+    if ($entries.Count -eq 0) {
+        Write-Output 'No CyberCNS ARP entries found'
+        return
+    }
+    foreach ($e in $entries) {
+        $dn = [string]$e.DisplayName
+        Write-Output ("ARP entry: {0}" -f $dn)
+        $guid = $null
+        if ([string]$e.PSChildName -match '^\{[0-9A-Fa-f\-]{36}\}$') {
+            $guid = [string]$e.PSChildName
+        }
+        elseif ([string]$e.UninstallString -match '\{[0-9A-Fa-f\-]{36}\}') {
+            $guid = $Matches[0]
+        }
+        if ($guid) {
+            Invoke-CyberCnsMsiUninstall -ProductCode $guid -TimeoutSeconds 60
+        }
+        else {
+            Write-Output ("No MSI ProductCode for {0}; will remove orphan key after folder wipe if needed" -f $dn)
+        }
+    }
+}
+
+function Remove-CyberCnsOrphanArp {
+    Write-Section 'Removing orphaned CyberCNS v2 ARP keys'
+    $entries = @(Get-CyberCnsLegacyArpEntries)
+    foreach ($e in $entries) {
+        $il = [string]$e.InstallLocation
+        $us = [string]$e.UninstallString
+        $pointsAtV2 = ($il -match '(?i)CyberCNSAgentV2') -or ($us -match '(?i)CyberCNSAgentV2')
+        if (-not $pointsAtV2) { continue }
+
+        $stillInstalled = $false
+        if ($il) {
+            $clean = $il.Trim().TrimEnd('\')
+            if ($clean -and (Test-Path -LiteralPath $clean)) { $stillInstalled = $true }
+        }
+        if ($stillInstalled) { continue }
+
+        $psPath = [string]$e.PSPath
+        if ($psPath -match 'HKEY_LOCAL_MACHINE\\(.+)$') {
+            $reg = "HKLM:\$($Matches[1])"
+            Write-Output ("Orphan ARP -> remove {0}" -f $reg)
+            Remove-RegistryKeyForced $reg
+        }
+        else {
+            try {
+                Remove-Item -LiteralPath $psPath -Recurse -Force -ErrorAction Stop
+                Write-Output ("Orphan ARP removed via PSPath: {0}" -f $e.PSChildName)
+            }
+            catch {
+                Write-Output ("Orphan ARP remove failed {0}: {1}" -f $e.PSChildName, $_.Exception.Message)
+            }
+        }
+    }
+}
+
+function Get-CyberCnsInstallFolders {
     $pf86 = ${env:ProgramFiles(x86)}
     if (-not $pf86) { $pf86 = 'C:\Program Files (x86)' }
+    $pf = $env:ProgramFiles
+    if (-not $pf) { $pf = 'C:\Program Files' }
+    $pd = $env:ProgramData
+    if (-not $pd) { $pd = 'C:\ProgramData' }
+
     $folders = @(
         (Join-Path $pf86 'CyberCNSAgent'),
-        (Join-Path $pf86 'CyberCNSAgentV2')
+        (Join-Path $pf86 'CyberCNSAgentV2'),
+        (Join-Path $pf 'CyberCNSAgent'),
+        (Join-Path $pf 'CyberCNSAgentV2'),
+        (Join-Path $pd 'CyberCNSAgent'),
+        (Join-Path $pd 'CyberCNSAgentV2')
     )
-    $pf = $env:ProgramFiles
-    if ($pf -and (Test-Path -LiteralPath $pf)) {
-        $extra = @(Get-ChildItem -LiteralPath $pf -Directory -Filter 'CyberCNSAgent*' -ErrorAction SilentlyContinue)
+
+    foreach ($root in @($pf86, $pf, $pd)) {
+        if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+        $extra = @(Get-ChildItem -LiteralPath $root -Directory -Filter 'CyberCNSAgent*' -ErrorAction SilentlyContinue)
         foreach ($d in $extra) {
             if ($folders -notcontains $d.FullName) {
                 $folders += $d.FullName
             }
         }
     }
+    return $folders
+}
 
-    $deadline = (Get-Date).AddSeconds(10)
+function Test-CyberCnsInstallFoldersPresent {
+    foreach ($folder in @(Get-CyberCnsInstallFolders)) {
+        if (Test-Path -LiteralPath $folder) { return $true }
+    }
+    return $false
+}
+
+function Remove-CyberCnsInstallFolders {
+    $folders = @(Get-CyberCnsInstallFolders)
+    $deadline = (Get-Date).AddSeconds(15)
     foreach ($folder in $folders) {
         if (-not (Test-Path -LiteralPath $folder)) { continue }
         Write-Output ("Removing folder {0}" -f $folder)
@@ -200,34 +411,95 @@ function Remove-CyberCnsInstallFolders {
     return $true
 }
 
+function Remove-CyberCnsGhostServices {
+    Write-Section 'Removing leftover CyberCNS service records (ghost / Failed to Read Description)'
+    $names = Get-CyberCnsServiceNames
+
+    # 1072 "marked for deletion" completes when the last SC_HANDLE is closed.
+    # services.msc / Event Viewer (mmc.exe) is the usual holder - not a reboot.
+    Write-Output 'Closing MMC (services.msc / Event Viewer) so SCM can finish the delete'
+    $tk = & taskkill.exe /F /IM mmc.exe 2>&1 | Out-String
+    Write-ToolOutput $tk.Trim()
+    Start-Sleep -Seconds 2
+
+    foreach ($n in $names) {
+        Invoke-Sc @('stop', $n)
+        Invoke-Sc @('delete', $n)
+        $cim = Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if ($cim) {
+            try { $cim | Invoke-CimMethod -MethodName Delete -ErrorAction Stop | Out-Null } catch { }
+        }
+        foreach ($set in @('CurrentControlSet', 'ControlSet001', 'ControlSet002')) {
+            Remove-RegistryKeyForced "HKLM:\SYSTEM\$set\Services\$n"
+        }
+    }
+    Start-Sleep -Seconds 2
+}
+
 # Local wipe only. Do NOT call cybercnsagent.exe --internalAssetArgument uninstallservice:
 # that spawns uninstall.bat asynchronously (folder race under a fresh install) and can
 # delete the portal agent record for a cloned image that still shares another host's agent_id.
 function Invoke-CyberCnsUninstallBat {
     Write-Section 'Local CyberCNS wipe (no portal uninstallservice)'
 
-    $stopNames = @('CyberCNSAgentMonitor', 'ConnectSecureAgentMonitor', 'CyberCNSAgent')
+    $stopNames = Get-CyberCnsServiceNames
+    Write-Output ("Services targeted: {0}" -f ($stopNames -join ', '))
+
+    # 1) Disable auto-start and clear SCM failure recovery before stop/kill.
     foreach ($n in $stopNames) {
+        $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+        if (-not $svc) { continue }
+        Disable-CyberCnsServiceRespawn -Name $n
+    }
+
+    # 2) Stop services, then force-kill matching processes with retries.
+    foreach ($n in $stopNames) {
+        $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+        if (-not $svc) { continue }
+        try {
+            Stop-Service -Name $n -Force -ErrorAction SilentlyContinue
+        }
+        catch { }
         Invoke-Sc @('stop', $n)
         $null = Wait-CyberCnsServiceStopped -Name $n -TimeoutSeconds 10
     }
 
-    foreach ($im in @('cybercnsagent.exe', 'cybercnsagentmonitor.exe', 'osqueryi.exe', 'nmap.exe', 'cyberutilities.exe')) {
-        $tk = & taskkill.exe /F /IM $im 2>&1 | Out-String
-        Write-ToolOutput $tk.Trim()
+    $killed = Stop-CyberCnsProcessesForce -TimeoutSeconds 15
+    if (-not $killed) {
+        Write-Output 'WARNING: cybercns* process still present after kill retries'
     }
 
+    # 3) Delete services from SCM.
     foreach ($n in $stopNames) {
         Invoke-Sc @('delete', $n)
     }
 
+    # MSI / ARP uninstall for legacy v2 (synchronous msiexec only; no uninstallservice).
+    Remove-CyberCnsLegacyArp
+
+    # Ghost service: "Failed to Read Description" when exe is gone but SCM/registry remains.
     Remove-CyberCnsGhostServices
 
     $gone = Remove-CyberCnsInstallFolders
     if (-not $gone) {
         Write-Output 'ERROR: one or more CyberCNS install folders remain after wipe'
     }
+
+    # Orphaned ARP keys that still point at deleted CyberCNSAgentV2 paths.
+    Remove-CyberCnsOrphanArp
+
     return $gone
+}
+
+function Test-CyberCnsNeedsWipe {
+    $existing = @(Get-CyberCnsServices)
+    if ($existing.Count -gt 0) { return $true }
+    if (Test-CyberCnsInstallFoldersPresent) { return $true }
+    $arp = @(Get-CyberCnsLegacyArpEntries)
+    if ($arp.Count -gt 0) { return $true }
+    $proc = @(Get-CyberCnsProcesses)
+    if ($proc.Count -gt 0) { return $true }
+    return $false
 }
 
 function Ensure-CyberCnsServiceRunning([string]$Name, [int]$TimeoutSeconds = 15) {
@@ -270,38 +542,6 @@ function Ensure-CyberCnsServiceRunning([string]$Name, [int]$TimeoutSeconds = 15)
     }
 }
 
-function Remove-CyberCnsGhostServices {
-    Write-Section 'Removing leftover CyberCNS service records (ghost / Failed to Read Description)'
-    $names = @('CyberCNSAgent', 'CyberCNSAgentMonitor', 'ConnectSecureAgentMonitor')
-
-    Write-Output 'Closing MMC (services.msc / Event Viewer) so SCM can finish the delete'
-    $tk = & taskkill.exe /F /IM mmc.exe 2>&1 | Out-String
-    Write-ToolOutput $tk.Trim()
-    Start-Sleep -Seconds 2
-
-    foreach ($n in $names) {
-        Invoke-Sc @('stop', $n)
-        Invoke-Sc @('delete', $n)
-        $cim = Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
-        if ($cim) {
-            try { $cim | Invoke-CimMethod -MethodName Delete -ErrorAction Stop | Out-Null } catch { }
-        }
-        foreach ($set in @('CurrentControlSet', 'ControlSet001', 'ControlSet002')) {
-            $reg = "HKLM:\SYSTEM\$set\Services\$n"
-            if (Test-Path -LiteralPath $reg) {
-                Remove-RegistryKeyForced $reg
-            }
-        }
-    }
-    Start-Sleep -Seconds 2
-
-    $still = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
-    if ($still.Count -gt 0) {
-        Write-Output 'Service still listed after MMC kill. Close Task Manager / Computer Management if open, then re-check in a NEW PowerShell. Get-Service in this window can hold the handle.'
-        $still | Format-Table Status, Name, DisplayName -AutoSize | Out-String | Write-Output
-    }
-}
-
 if ([string]::IsNullOrWhiteSpace($CompanyId) -or
     [string]::IsNullOrWhiteSpace($EnvironmentId) -or
     [string]::IsNullOrWhiteSpace($InstallToken)) {
@@ -320,17 +560,16 @@ if ($SkipIfRunning -and (Test-CyberCnsLooksRunning)) {
     return
 }
 
-$running = @($existing | Where-Object { $_.State -eq 'Running' })
-if ($running.Count -gt 0) {
-    Write-Output 'CyberCNS service already Running. Use ConnectSecure agent repair to wipe + reinstall, or -SkipIfRunning for fleet skip.'
+if (Test-CyberCnsLooksRunning) {
+    Write-Output 'CyberCNSAgent (v4) is already Running. Use ConnectSecure agent repair to wipe + reinstall, or -SkipIfRunning for fleet skip.'
     $existing | Format-Table Name, State, StartMode, PathName -AutoSize | Out-String | Write-Output
     $script:ExitCode = 0
     if ($Exit) { exit $script:ExitCode }
     return
 }
 
-if ($existing.Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $(if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }) 'CyberCNSAgent'))) {
-    Write-Section 'Leftover CyberCNS install found (not running). Running local wipe first'
+if (Test-CyberCnsNeedsWipe) {
+    Write-Section 'Leftover CyberCNS / ConnectSecure install found. Running local wipe first'
     $existing | Format-Table Name, State, StartMode, PathName -AutoSize | Out-String | Write-Output
     $foldersGone = Invoke-CyberCnsUninstallBat
     if (-not $foldersGone) {
@@ -339,13 +578,27 @@ if ($existing.Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $(if (${env:Pro
         if ($Exit) { exit $script:ExitCode }
         return
     }
-    $left = @(Get-CyberCnsServices)
-    if ($left.Count -gt 0) {
-        Write-Output 'ERROR: leftover CyberCNS service still registered. Reboot, then run ConnectSecure agent repair.'
-        $left | Format-Table Name, State, PathName -AutoSize | Out-String | Write-Output
+
+    $proc = @(Get-CyberCnsProcesses)
+    if ($proc.Count -gt 0) {
+        Write-Output 'ERROR: CyberCNS process still running after wipe. Kill failed; not installing.'
+        $proc | Format-Table Id, ProcessName, Path -AutoSize | Out-String | Write-Output
         $script:ExitCode = 3
         if ($Exit) { exit $script:ExitCode }
         return
+    }
+
+    if (Test-CyberCnsServiceRegistry) {
+        Write-Output 'ERROR: Service registry keys still present after wipe. Reboot, then run ConnectSecure agent repair.'
+        $script:ExitCode = 3
+        if ($Exit) { exit $script:ExitCode }
+        return
+    }
+
+    $left = @(Get-CyberCnsServices)
+    if ($left.Count -gt 0) {
+        Write-Output 'SCM may still list a 1072 ghost after registry delete. Proceeding to install.'
+        $left | Format-Table Name, State, PathName -AutoSize | Out-String | Write-Output
     }
 }
 

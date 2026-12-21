@@ -235,10 +235,82 @@ def test_repair_readme_mentions_v2_wipe_and_no_uninstallservice():
     assert "PowerShell 4.0" not in readme
 
 
+def test_install_script_covers_legacy_v2_wipe():
+    text = _script_text(INSTALL_SCRIPT)
+
+    # Must not revive the async portal uninstall race removed in PR #56.
+    # Comments may mention the flag; live invocations must not.
+    assert "Do NOT call" in text and "uninstallservice" in text
+    live_uninstall = re.findall(
+        r"(?im)^(?!\s*#).*internalAssetArgument\s+uninstallservice",
+        text,
+    )
+    assert not live_uninstall, live_uninstall
+
+    # Only v4 CyberCNSAgent Running is "already installed".
+    assert "Test-CyberCnsLooksRunning" in text
+    assert "CyberCNSAgent (v4) is already Running" in text
+    assert "CyberCNS service already Running" not in text
+    looks = text.split("function Test-CyberCnsLooksRunning", 1)[1].split(
+        "function Get-CyberCnsProcesses", 1
+    )[0]
+    assert "Get-Service -Name 'CyberCNSAgent'" in looks
+    assert "CyberCNSAgentV2" not in looks
+
+    # Legacy v2 service names must be in the wipe path.
+    for name in (
+        "CyberCNSAgentV2",
+        "CyberCNSAgentV2Monitor",
+        "CyberCNSAgent",
+        "CyberCNSAgentMonitor",
+        "CyberCNS_DissolvableAgent",
+    ):
+        assert name in text, f"missing service name {name}"
+
+    known = text.split("$script:KnownServiceNames = @(", 1)[1].split(")", 1)[0]
+    assert "CyberCNS_DissolvableAgent" in known
+    wipe = text.split("function Invoke-CyberCnsUninstallBat", 1)[1].split(
+        "function Test-CyberCnsNeedsWipe", 1
+    )[0]
+    assert "Get-CyberCnsServiceNames" in wipe
+    ghost = text.split("function Remove-CyberCnsGhostServices", 1)[1].split(
+        "function Invoke-CyberCnsUninstallBat", 1
+    )[0]
+    assert "Get-CyberCnsServiceNames" in ghost
+
+    # Disable auto-start / clear failure recovery before stop+kill (SCM respawn).
+    assert "start=" in text and "disabled" in text
+    assert re.search(r"failure.*reset=", text) or "actions=" in text
+
+    # Force-kill must include the v2 agent binary and leftover dissolvable agent.
+    assert "cybercnsagentv2" in text.lower()
+    assert "cybercns_dissolvableagent.exe" in text.lower()
+
+    # ProgramData + Program Files v2 folders.
+    assert "ProgramData" in text
+    assert "CyberCNSAgentV2" in text
+
+    # MSI ARP uninstall with quiet flags; no NoNewWindow+WindowStyle pairing.
+    assert "msiexec" in text.lower()
+    assert "/qn" in text
+    assert "Uninstall" in text
+    assert "1072" in text
+    assert not re.search(
+        r"Start-Process[^\r\n]*-NoNewWindow[^\r\n]*-WindowStyle",
+        text,
+    )
+    assert not re.search(
+        r"Start-Process[^\r\n]*-WindowStyle[^\r\n]*-NoNewWindow",
+        text,
+    )
+
+
 def test_install_readme_mentions_powershell_30():
     readme = (INSTALL / "README.md").read_text(encoding="ascii")
     assert "PowerShell" in readme
     assert "3.0" in readme
+    assert "CyberCNSAgentV2" in readme
+    assert "uninstallservice" in readme
 
 
 def _parse_launcher_tools():
