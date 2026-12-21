@@ -2,9 +2,12 @@
 
 Downloads the Windows agent from the ConnectSecure agentlink API and runs a
 fresh install with `-c` / `-e` / `-j` / `-i`. Requires **Windows PowerShell
-3.0+**. Leftover **Stopped/Disabled** agents are removed first with a
-synchronous local wipe (no portal `uninstallservice`) so install does not fail
-with `service CyberCNSAgent already exists`.
+3.0+**. Legacy **CyberCNSAgentV2** (and other leftover CyberCNS / ConnectSecure
+services, ARP/MSI entries, or install folders) are automatically wiped and
+replaced with v4 **CyberCNSAgent** using the same synchronous local wipe as
+agent repair (no portal `uninstallservice`) so install does not fail with
+`service CyberCNSAgent already exists`. Only v4 `CyberCNSAgent` being
+**Running** counts as already installed; running legacy v2 does not block.
 
 Windows is the default. ScToolLauncher can also copy the portal shell commands
 for Mac (`darwinpkg`), Linux, ARM, and ARM-32. Those do not use this script.
