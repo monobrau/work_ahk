@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+#Requires -Version 3.0
 <#
 .SYNOPSIS
     Silent-install ConnectSecure (CyberCNS) Windows agent.
@@ -353,7 +353,16 @@ $installerPath = 'C:\cybercnsagent.exe'
 
 Write-Section 'Downloading Windows agent from ConnectSecure agentlink'
 $ProgressPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# TLS 1.2 as numeric 3072: the named Tls12 enum is missing on .NET 4.0
+# (PS 3.0 on Windows 7 / Server 2008 R2 / 2012 without .NET 4.5).
+try {
+    [Net.ServicePointManager]::SecurityProtocol = (
+        [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType](3072)
+    )
+}
+catch {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType](3072) } catch { }
+}
 try {
     $source = Invoke-RestMethod -Method Get -Uri 'https://configuration.myconnectsecure.com/api/v4/configuration/agentlink?ostype=windows'
     Invoke-WebRequest -Uri $source -OutFile $installerPath -UseBasicParsing

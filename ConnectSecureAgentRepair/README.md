@@ -1,7 +1,7 @@
 # ConnectSecure agent repair + reinstall
 
-Requires **Windows PowerShell 4.0+** (Windows Server 2012 R2 without WMF 5.1
-included). Also runs on Windows PowerShell 5.1.
+Requires **Windows PowerShell 3.0+** (Windows 7 / Server 2008 R2 / 2012 with
+WMF 3.0, Server 2012 R2, and PowerShell 5.0 / 5.1 hosts).
 
 Scan reports service/folder state.
 
@@ -22,8 +22,8 @@ machine before a scan so healthy agents are left alone. Without `-SkipIfRunning`
   from it and are not saved.
 - Prefer elevated ScreenConnect **Backstage** / SYSTEM.
 - Remediate uses a local wipe only. For each CyberCNS / ConnectSecure service
-  (including legacy **CyberCNSAgentV2** / **CyberCNSAgentV2Monitor** and any
-  `CyberCNS*` match):
+  (including legacy **CyberCNSAgentV2** / **CyberCNSAgentV2Monitor**, leftover
+  **CyberCNS_DissolvableAgent**, and any `CyberCNS*` match):
   1. Disable auto-start and clear SCM failure recovery (`sc config start= disabled`,
      `sc failure reset= 0 actions= ""`) so SCM cannot respawn `cybercnsagentv2.exe`.
   2. Stop the service, then force-kill matching processes (`cybercnsagentv2`,
