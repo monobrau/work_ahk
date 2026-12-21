@@ -1,4 +1,4 @@
-#Requires -Version 4.0
+#Requires -Version 3.0
 <#
 .SYNOPSIS
     Check / remediate a stuck ConnectSecure (CyberCNS) Windows agent, then optionally reinstall.
@@ -10,8 +10,9 @@
     skip when CyberCNSAgent is already Running. Without it, always wipe+reinstall.
 
     Full wipe covers legacy CyberCNS v2 (CyberCNSAgentV2 / cybercnsagentv2.exe)
-    and v4 services, ARP/MSI entries, and install folders. It does not call the
-    portal uninstallservice path (async uninstall.bat race; see PR #56).
+    and v4 services, leftover CyberCNS_DissolvableAgent, ARP/MSI entries, and
+    install folders. It does not call the portal uninstallservice path (async
+    uninstall.bat race; see PR #56).
 
 .PARAMETER CheckOnly
     Report state only; make no changes.
@@ -53,13 +54,15 @@ $script:ModeLabel = 'check-only'
 $script:LogDir = Join-Path $env:ProgramData 'ConnectSecureAgentRepair\Logs'
 $script:LogFile = $null
 
-# Known v2 + v4 + monitor names. Discovery also picks up any CyberCNS* / ConnectSecure* service.
+# Known v2 + v4 + monitor names, plus leftover dissolvable agent.
+# Discovery also picks up any CyberCNS* / ConnectSecure* service.
 $script:KnownServiceNames = @(
     'CyberCNSAgentV2Monitor',
     'CyberCNSAgentV2',
     'CyberCNSAgentMonitor',
     'ConnectSecureAgentMonitor',
-    'CyberCNSAgent'
+    'CyberCNSAgent',
+    'CyberCNS_DissolvableAgent'
 )
 
 function Write-RepairLog([string]$Message) {
@@ -258,6 +261,7 @@ function Stop-CyberCnsProcessesForce([int]$TimeoutSeconds = 15) {
         'cybercnsagentv2monitor.exe',
         'cybercnsagent.exe',
         'cybercnsagentmonitor.exe',
+        'CyberCNS_DissolvableAgent.exe',
         'osqueryi.exe',
         'nmap.exe',
         'cyberutilities.exe'
@@ -633,7 +637,16 @@ if ($svc.Count -gt 0) {
 
 Write-Section 'Downloading fresh agent installer'
 $ProgressPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# TLS 1.2 as numeric 3072: the named Tls12 enum is missing on .NET 4.0
+# (PS 3.0 on Windows 7 / Server 2008 R2 / 2012 without .NET 4.5).
+try {
+    [Net.ServicePointManager]::SecurityProtocol = (
+        [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType](3072)
+    )
+}
+catch {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType](3072) } catch { }
+}
 try {
     $source = Invoke-RestMethod -Method Get -Uri 'https://configuration.myconnectsecure.com/api/v4/configuration/agentlink?ostype=windows'
     Invoke-WebRequest -Uri $source -OutFile $installerPath -UseBasicParsing
