@@ -1,5 +1,8 @@
 # ConnectSecure agent repair + reinstall
 
+Requires **Windows PowerShell 4.0+** (Windows Server 2012 R2 without WMF 5.1
+included). Also runs on Windows PowerShell 5.1.
+
 Scan reports service/folder state.
 
 **`-Remediate`** wipes then reinstalls: synchronous local stop/kill/`sc delete`,

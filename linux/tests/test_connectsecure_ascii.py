@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 REPAIR = REPO / "ConnectSecureAgentRepair"
 INSTALL = REPO / "ConnectSecureInstall"
 REPAIR_SCRIPT = REPAIR / "Repair-CyberCNSAgent.ps1"
+
+# PowerShell 5.0/5.1-only surfaces that break Server 2012 R2 / PS 4.0 hosts.
+_PS51_ONLY = re.compile(
+    r"(?im)("
+    r"\.StartType\b|"
+    r"\bGet-ItemPropertyValue\b|"
+    r"\bExpand-Archive\b|"
+    r"\bCompress-Archive\b|"
+    r"\bNew-TemporaryFile\b|"
+    r"\bFormat-Hex\b|"
+    r"\bGet-ChildItem\b[^\r\n]*\b-Depth\b|"
+    r"\busing\s+namespace\b|"
+    r"^\s*class\s+\w+"
+    r")"
+)
 
 
 def _assert_ascii(path: Path) -> None:
@@ -22,6 +41,22 @@ def test_connectsecure_ps1_files_are_strict_7bit_ascii():
     assert files, "expected ConnectSecure*.ps1 files"
     for path in files:
         _assert_ascii(path)
+
+
+def test_repair_script_requires_powershell_40():
+    text = REPAIR_SCRIPT.read_text(encoding="ascii")
+    assert re.search(r"(?im)^#Requires\s+-Version\s+4\.0\s*$", text)
+    assert not re.search(r"(?im)^#Requires\s+-Version\s+5(\.1)?\s*$", text)
+
+
+def test_repair_script_avoids_ps51_only_features():
+    text = REPAIR_SCRIPT.read_text(encoding="ascii")
+    hits = _PS51_ONLY.findall(text)
+    assert not hits, f"PS 5.0/5.1-only feature(s) in Repair-CyberCNSAgent.ps1: {hits}"
+
+    # Service start mode must come from WMI/CIM StartMode (or sc.exe), not Get-Service.StartType.
+    assert "StartMode" in text
+    assert "Win32_Service" in text
 
 
 def test_repair_script_covers_legacy_v2_wipe():
@@ -81,28 +116,88 @@ def test_repair_script_covers_legacy_v2_wipe():
     assert not re.search(r"(?m)^\s*\$args\s*=", text)
 
 
+def test_repair_script_ast_parses():
+    """PowerShell AST parse is the source of truth for scriptblock::Create failures."""
+    if not shutil.which("pwsh"):
+        pytest.skip("pwsh not installed")
+    path_lit = str(REPAIR_SCRIPT).replace("'", "''")
+    ps = f"""
+$Path = '{path_lit}'
+$tokens = $null
+$errs = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errs)
+if ($errs -and $errs.Count -gt 0) {{
+    $first = ($errs | Select-Object -First 3 | ForEach-Object {{ $_.ToString() }}) -join '; '
+    Write-Error ("ParseFile failed for {{0}}: {{1}} error(s). First: {{2}}" -f $Path, $errs.Count, $first)
+    exit 1
+}}
+if (-not $ast) {{ Write-Error 'ParseFile returned null AST'; exit 1 }}
+exit 0
+"""
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", ps],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
 def test_repair_readme_mentions_v2_wipe_and_no_uninstallservice():
     readme = (REPAIR / "README.md").read_text(encoding="ascii")
     assert "CyberCNSAgentV2" in readme
     assert "uninstallservice" in readme
+    assert "PowerShell 4.0" in readme
 
 
 def test_sclauncher_catalog_matches_ahk_repair_entry():
     """Linux sclauncher parses ScToolLauncher.ahk; keep UaVer/Summary in sync there."""
     import sys
+    import types
 
     linux = REPO / "linux"
     if str(linux) not in sys.path:
         sys.path.insert(0, str(linux))
+
+    # Headless CI / cloud VMs often lack python3-tk; stub before importing sclauncher.
+    if "tkinter" not in sys.modules:
+        try:
+            import tkinter  # noqa: F401
+        except ModuleNotFoundError:
+            _tk = types.ModuleType("tkinter")
+
+            class _Dummy:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def __call__(self, *args, **kwargs):
+                    return self
+
+                def __getattr__(self, name):
+                    return _Dummy()
+
+            _tk.Tk = _Dummy
+            _tk.Toplevel = _Dummy
+            _tk.Frame = _Dummy
+            _tk.StringVar = _Dummy
+            _tk.BooleanVar = _Dummy
+            _tk.END = "end"
+            sys.modules["tkinter"] = _tk
+            sys.modules["tkinter.ttk"] = types.ModuleType("tkinter.ttk")
+
     from workshortcuts.sclauncher import parse_catalog, sc_tool_launcher_script
 
     ahk = sc_tool_launcher_script("")
     assert ahk is not None and ahk.is_file()
     tools = {t.name: t for t in parse_catalog(ahk.read_text(encoding="utf-8"))}
     repair = tools["ConnectSecure agent repair + reinstall"]
-    assert repair.ua_ver == "1.0.10"
+    assert repair.ua_ver == "1.0.11"
     assert repair.ua_prefix == "ConnectSecureAgentRepair-bootstrap"
     assert "v2+v4" in repair.summary
     assert "ARP/MSI" in repair.summary
     assert repair.path == "ConnectSecureAgentRepair"
     assert repair.script == "Repair-CyberCNSAgent.ps1"
+
+    sc = (REPAIR / "ScreenConnect-Commands.ps1").read_text(encoding="ascii")
+    assert "ConnectSecureAgentRepair-bootstrap/1.0.11" in sc
+    assert "1.0.10" not in sc
