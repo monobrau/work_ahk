@@ -92,11 +92,11 @@ function Write-RepairResult {
     elseif ($script:ModeLabel -eq 'skip-running') { $status = 'SKIPPED' }
 
     $line = ("RESULT: {0} {1} exit={2} service={3}" -f $status, $script:ModeLabel, $script:ExitCode, $svcState)
-    Write-Output $line
-    Write-RepairLog $line
     if ($script:LogFile) {
         Write-Output ("Log: {0}" -f $script:LogFile)
     }
+    Write-Output $line
+    Write-RepairLog $line
 }
 
 function Complete-Repair {

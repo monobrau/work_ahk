@@ -70,7 +70,12 @@ def test_repair_script_covers_legacy_v2_wipe():
     )
 
     # Machine-readable RESULT line for Automate / ScreenConnect truncation.
+    # Log: must print before RESULT: so RESULT is the final stdout line.
     assert "RESULT:" in text
+    write_result = text.split("function Write-RepairResult", 1)[1].split("function Complete-Repair", 1)[0]
+    log_at = write_result.find('Write-Output ("Log:')
+    result_at = write_result.find("Write-Output $line")
+    assert log_at != -1 and result_at != -1 and log_at < result_at
 
     # Never assign $args; helpers defined before use is covered by parse tests.
     assert not re.search(r"(?m)^\s*\$args\s*=", text)
@@ -80,3 +85,24 @@ def test_repair_readme_mentions_v2_wipe_and_no_uninstallservice():
     readme = (REPAIR / "README.md").read_text(encoding="ascii")
     assert "CyberCNSAgentV2" in readme
     assert "uninstallservice" in readme
+
+
+def test_sclauncher_catalog_matches_ahk_repair_entry():
+    """Linux sclauncher parses ScToolLauncher.ahk; keep UaVer/Summary in sync there."""
+    import sys
+
+    linux = REPO / "linux"
+    if str(linux) not in sys.path:
+        sys.path.insert(0, str(linux))
+    from workshortcuts.sclauncher import parse_catalog, sc_tool_launcher_script
+
+    ahk = sc_tool_launcher_script("")
+    assert ahk is not None and ahk.is_file()
+    tools = {t.name: t for t in parse_catalog(ahk.read_text(encoding="utf-8"))}
+    repair = tools["ConnectSecure agent repair + reinstall"]
+    assert repair.ua_ver == "1.0.10"
+    assert repair.ua_prefix == "ConnectSecureAgentRepair-bootstrap"
+    assert "v2+v4" in repair.summary
+    assert "ARP/MSI" in repair.summary
+    assert repair.path == "ConnectSecureAgentRepair"
+    assert repair.script == "Repair-CyberCNSAgent.ps1"
