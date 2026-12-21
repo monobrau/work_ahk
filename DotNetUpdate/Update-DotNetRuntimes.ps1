@@ -39,7 +39,24 @@
     Uninstall stale side-by-side .NET 6+ patches and older SDK feature bands.
     Uses the registered uninstaller, or dotnet-core-uninstall when that tool is
     already on the machine. Never deletes directories. -CheckOnly only reports.
-    Default is report-only.
+    Default is report-only. When -Major is also set, stale cleanup is limited to
+    the selected .NET 6+ majors.
+
+.PARAMETER Major
+    Optional scope. Accepts Framework and .NET 6+ majors such as 6, 8, 8.0, or
+    8,10 (case-insensitive; comma-separated values are allowed). When omitted,
+    .NET Framework and every installed .NET 6+ major are assessed and patched.
+    When set, only the listed targets are patched or assessed. Unselected majors
+    are not reported as EOL or stale. -FrameworkOnly with a .NET 6+ -Major value
+    is rejected.
+
+.PARAMETER RemoveMajor
+    Uninstall every installed component of the listed .NET 6+ majors (runtime,
+    desktop, ASP.NET Core, SDK, and hosting bundle). Accepts 6, 9.0, or 6,7.
+    Framework and majors below 6 are rejected. -CheckOnly only reports and exits
+    2 when any matching component is present. A major listed here is not patched
+    in the same run. -SkipHosting leaves that major's hosting bundle in place
+    and reports HOSTING_SKIPPED so IIS is not restarted. Never deletes directories.
 
 .PARAMETER WorkingDirectory
     Download folder. Default: %ProgramData%\DotNetUpdate
@@ -68,6 +85,8 @@ param(
     [switch]$FrameworkOnly,
     [switch]$SkipHosting,
     [switch]$RemoveStale,
+    [string[]]$Major,
+    [string[]]$RemoveMajor,
     [string]$WorkingDirectory = (Join-Path $env:ProgramData 'DotNetUpdate'),
     [switch]$NoExit,
     [switch]$Exit,
@@ -79,7 +98,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.8'
+$ScriptVersion = '1.4.0'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -765,14 +784,18 @@ function Format-DnResultLine {
         [string]$FrameworkToken = 'UNKNOWN',
         [int[]]$EolMajors = @(),
         [int]$StaleCount = 0,
-        [string]$HostingStatus = 'none'
+        [string]$HostingStatus = 'none',
+        [string]$Scope = 'all',
+        [string]$RemovedMajors = 'none'
     )
     $eol = @($EolMajors | Where-Object { $null -ne $_ -and "$_" -ne '' })
     $eolText = if ($eol.Count) { ($eol -join ',') } else { 'none' }
+    if ([string]::IsNullOrWhiteSpace($Scope)) { $Scope = 'all' }
+    if ([string]::IsNullOrWhiteSpace($RemovedMajors)) { $RemovedMajors = 'none' }
     $headline = Get-DnRunHeadline -ExitCode $ExitCode -CoreToken $CoreToken -FrameworkToken $FrameworkToken `
         -EolInstalled:($eol.Count -gt 0) -StaleInstalled:($StaleCount -gt 0) -HostingSkipped:($HostingStatus -eq 'skipped')
-    return ("RESULT: {0} exit={1} core={2} framework={3} eol={4} stale={5} hosting={6}" -f `
-            $headline, $ExitCode, $CoreToken, $FrameworkToken, $eolText, $StaleCount, $HostingStatus)
+    return ("RESULT: {0} exit={1} core={2} framework={3} eol={4} stale={5} hosting={6} scope={7} removed_majors={8}" -f `
+            $headline, $ExitCode, $CoreToken, $FrameworkToken, $eolText, $StaleCount, $HostingStatus, $Scope, $RemovedMajors)
 }
 
 function Format-DnRunSummary {
@@ -824,6 +847,10 @@ function Test-DotNetUninstallNameMatches {
         'win-x64' { $archOk = ($DisplayName -match '(?i)\bx64\b') -and ($DisplayName -notmatch '(?i)\barm64\b') }
         default { $archOk = $true }
     }
+    # Hosting bundle DisplayName values often omit the architecture token.
+    if (-not $archOk -and $Component.Kind -eq 'Hosting' -and ($DisplayName -notmatch '(?i)\b(arm64|x86|x64)\b')) {
+        $archOk = $true
+    }
     if (-not $archOk) { return $false }
     switch ($Component.Kind) {
         'Runtime' { return (($DisplayName -match '(?i)\.NET (?:Core )?Runtime') -and ($DisplayName -notmatch '(?i)Desktop|ASP\.NET|SDK|Hosting')) }
@@ -860,22 +887,22 @@ function Split-DnUninstallCommand {
             $rest = $cmd.Substring($space + 1).Trim()
         }
     }
-    $args = New-Object System.Collections.Generic.List[string]
+    $argList = New-Object System.Collections.Generic.List[string]
     if ($rest) {
         foreach ($part in @($rest.Split(' '))) {
-            if (-not [string]::IsNullOrWhiteSpace($part)) { [void]$args.Add($part) }
+            if (-not [string]::IsNullOrWhiteSpace($part)) { [void]$argList.Add($part) }
         }
     }
-    $joined = ($args -join ' ')
-    if ($joined -notmatch '(?i)(^|\s)/quiet(\s|$)') { [void]$args.Add('/quiet') }
-    if ($joined -notmatch '(?i)norestart') { [void]$args.Add('/norestart') }
+    $joined = ($argList -join ' ')
+    if ($joined -notmatch '(?i)(^|\s)/quiet(\s|$)') { [void]$argList.Add('/quiet') }
+    if ($joined -notmatch '(?i)norestart') { [void]$argList.Add('/norestart') }
     if ($file -match '^(?i)msiexec(\.exe)?$') {
         if ($env:SystemRoot) {
             $sys = Join-Path $env:SystemRoot 'System32\msiexec.exe'
             if ($sys -and (Test-Path -LiteralPath $sys)) { $file = $sys }
         }
     }
-    [pscustomobject]@{ FilePath = $file; ArgumentList = @($args) }
+    [pscustomobject]@{ FilePath = $file; ArgumentList = @($argList) }
 }
 
 function Find-DotNetCoreUninstallPath {
@@ -1021,6 +1048,318 @@ function Get-DotNetUninstallEntries {
     return $items.ToArray()
 }
 
+function Expand-DnCsvTokens {
+    param([string[]]$Values)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($value in @($Values)) {
+        if ($null -eq $value) { continue }
+        foreach ($part in @(([string]$value) -split '[,;]+')) {
+            $token = $part.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($token)) { [void]$out.Add($token) }
+        }
+    }
+    return @($out.ToArray())
+}
+
+function ConvertTo-DnMajorToken {
+    param(
+        [string]$Token,
+        [switch]$AllowFramework
+    )
+    $text = ([string]$Token).Trim()
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        return [pscustomobject]@{ Kind = 'Invalid'; Major = 0; Text = $text }
+    }
+    if ($text -match '^(?i)framework$') {
+        if ($AllowFramework) {
+            return [pscustomobject]@{ Kind = 'Framework'; Major = 0; Text = 'Framework' }
+        }
+        return [pscustomobject]@{ Kind = 'FrameworkRejected'; Major = 0; Text = 'Framework' }
+    }
+    $major = $null
+    if ($text -match '^(\d+)(?:\.\d+)*$') {
+        $major = [int]$Matches[1]
+    }
+    else {
+        $ver = ConvertTo-DnVersion $text
+        if ($ver) { $major = [int]$ver.Major }
+    }
+    if ($null -eq $major) {
+        return [pscustomobject]@{ Kind = 'Invalid'; Major = 0; Text = $text }
+    }
+    return [pscustomobject]@{ Kind = 'Core'; Major = [int]$major; Text = [string]$major }
+}
+
+function ConvertFrom-DnMajorSelection {
+    param([string[]]$Values)
+    $tokens = @(Expand-DnCsvTokens -Values $Values)
+    if ($tokens.Count -eq 0) {
+        return [pscustomobject]@{
+            Error            = ''
+            ScopeAll         = $true
+            IncludeFramework = $true
+            IncludeCore      = $true
+            CoreMajors       = @()
+            ScopeText        = 'all'
+        }
+    }
+    $includeFramework = $false
+    $majors = New-Object System.Collections.Generic.List[int]
+    foreach ($token in $tokens) {
+        $parsed = ConvertTo-DnMajorToken -Token $token -AllowFramework
+        if ($parsed.Kind -eq 'Framework') {
+            $includeFramework = $true
+            continue
+        }
+        if ($parsed.Kind -ne 'Core') {
+            return [pscustomobject]@{
+                Error            = ("-Major value '{0}' is not Framework or a .NET major." -f $token)
+                ScopeAll         = $false
+                IncludeFramework = $false
+                IncludeCore      = $false
+                CoreMajors       = @()
+                ScopeText        = ''
+            }
+        }
+        if ([int]$parsed.Major -lt $MinMajor) {
+            return [pscustomobject]@{
+                Error            = ("-Major value '{0}' is below .NET {1}. Use Framework for .NET Framework, or a major of {1} or higher." -f $token, $MinMajor)
+                ScopeAll         = $false
+                IncludeFramework = $false
+                IncludeCore      = $false
+                CoreMajors       = @()
+                ScopeText        = ''
+            }
+        }
+        if (-not $majors.Contains([int]$parsed.Major)) { [void]$majors.Add([int]$parsed.Major) }
+    }
+    $core = @($majors | Sort-Object)
+    $parts = New-Object System.Collections.Generic.List[string]
+    if ($includeFramework) { [void]$parts.Add('Framework') }
+    foreach ($m in $core) { [void]$parts.Add([string]$m) }
+    [pscustomobject]@{
+        Error            = ''
+        ScopeAll         = $false
+        IncludeFramework = $includeFramework
+        IncludeCore      = ($core.Count -gt 0)
+        CoreMajors       = $core
+        ScopeText        = ($parts -join ',')
+    }
+}
+
+function ConvertFrom-DnRemoveMajorSelection {
+    param([string[]]$Values)
+    $tokens = @(Expand-DnCsvTokens -Values $Values)
+    $majors = New-Object System.Collections.Generic.List[int]
+    foreach ($token in $tokens) {
+        $parsed = ConvertTo-DnMajorToken -Token $token
+        if ($parsed.Kind -eq 'FrameworkRejected' -or $parsed.Kind -eq 'Framework') {
+            return [pscustomobject]@{
+                Error      = '-RemoveMajor cannot target Framework. .NET Framework is never uninstalled by this switch.'
+                Majors     = @()
+                RemoveText = 'none'
+            }
+        }
+        if ($parsed.Kind -ne 'Core') {
+            return [pscustomobject]@{
+                Error      = ("-RemoveMajor value '{0}' is not a .NET 6+ major." -f $token)
+                Majors     = @()
+                RemoveText = 'none'
+            }
+        }
+        if ([int]$parsed.Major -lt $MinMajor) {
+            return [pscustomobject]@{
+                Error      = ("-RemoveMajor value '{0}' is below .NET {1}. Only majors {1} and higher can be removed." -f $token, $MinMajor)
+                Majors     = @()
+                RemoveText = 'none'
+            }
+        }
+        if (-not $majors.Contains([int]$parsed.Major)) { [void]$majors.Add([int]$parsed.Major) }
+    }
+    $core = @($majors | Sort-Object)
+    $text = if ($core.Count) { ($core -join ',') } else { 'none' }
+    [pscustomobject]@{
+        Error      = ''
+        Majors     = $core
+        RemoveText = $text
+    }
+}
+
+function Resolve-DnRunScope {
+    param(
+        [string[]]$Major,
+        [string[]]$RemoveMajor,
+        [switch]$FrameworkOnly
+    )
+    $majorSel = ConvertFrom-DnMajorSelection -Values $Major
+    if ($majorSel.Error) {
+        return [pscustomobject]@{
+            Error            = [string]$majorSel.Error
+            ScopeAll         = $false
+            IncludeFramework = $false
+            IncludeCore      = $false
+            CoreMajors       = @()
+            ScopeText        = ''
+            RemoveMajors     = @()
+            RemoveText       = 'none'
+        }
+    }
+    $removeSel = ConvertFrom-DnRemoveMajorSelection -Values $RemoveMajor
+    if ($removeSel.Error) {
+        return [pscustomobject]@{
+            Error            = [string]$removeSel.Error
+            ScopeAll         = $false
+            IncludeFramework = $false
+            IncludeCore      = $false
+            CoreMajors       = @()
+            ScopeText        = ''
+            RemoveMajors     = @()
+            RemoveText       = 'none'
+        }
+    }
+    if ($FrameworkOnly -and @($removeSel.Majors).Count -gt 0) {
+        return [pscustomobject]@{
+            Error            = '-FrameworkOnly cannot be combined with -RemoveMajor. -RemoveMajor uninstalls .NET 6+ majors only.'
+            ScopeAll         = $false
+            IncludeFramework = $true
+            IncludeCore      = $false
+            CoreMajors       = @()
+            ScopeText        = 'Framework'
+            RemoveMajors     = @()
+            RemoveText       = 'none'
+        }
+    }
+    if ($FrameworkOnly -and -not $majorSel.ScopeAll -and $majorSel.IncludeCore) {
+        return [pscustomobject]@{
+            Error            = '-FrameworkOnly cannot be combined with a .NET 6+ -Major value. Use -FrameworkOnly, or -Major Framework, or list Framework with the majors you want.'
+            ScopeAll         = $false
+            IncludeFramework = $true
+            IncludeCore      = $false
+            CoreMajors       = @()
+            ScopeText        = 'Framework'
+            RemoveMajors     = @()
+            RemoveText       = 'none'
+        }
+    }
+    $includeFramework = [bool]$majorSel.IncludeFramework
+    $includeCore = [bool]$majorSel.IncludeCore
+    $scopeAll = [bool]$majorSel.ScopeAll
+    $scopeText = [string]$majorSel.ScopeText
+    $coreMajors = @($majorSel.CoreMajors)
+    if ($FrameworkOnly) {
+        $includeFramework = $true
+        $includeCore = $false
+        $scopeAll = $false
+        $scopeText = 'Framework'
+        $coreMajors = @()
+    }
+    [pscustomobject]@{
+        Error            = ''
+        ScopeAll         = $scopeAll
+        IncludeFramework = $includeFramework
+        IncludeCore      = $includeCore
+        CoreMajors       = $coreMajors
+        ScopeText        = $scopeText
+        RemoveMajors     = @($removeSel.Majors)
+        RemoveText       = [string]$removeSel.RemoveText
+    }
+}
+
+function Select-DnScopedDotNetComponents {
+    param(
+        $Items,
+        $Scope
+    )
+    if (-not $Scope -or -not $Scope.IncludeCore) { return @() }
+    $remove = @()
+    if ($Scope.RemoveMajors) { $remove = @($Scope.RemoveMajors | ForEach-Object { [int]$_ }) }
+    $want = @()
+    if (-not $Scope.ScopeAll) { $want = @($Scope.CoreMajors | ForEach-Object { [int]$_ }) }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($item in @($Items)) {
+        if (-not $item) { continue }
+        $major = [int]$item.Major
+        if ($remove -contains $major) { continue }
+        if (-not $Scope.ScopeAll -and -not ($want -contains $major)) { continue }
+        [void]$out.Add($item)
+    }
+    return $out.ToArray()
+}
+
+function Get-DnRemoveMajorPlan {
+    param(
+        $Installed,
+        [int[]]$RemoveMajors,
+        [switch]$SkipHosting
+    )
+    $want = @($RemoveMajors | Where-Object { $null -ne $_ -and "$_" -ne '' } | ForEach-Object { [int]$_ })
+    $toRemove = New-Object System.Collections.Generic.List[object]
+    $hostingSkipped = New-Object System.Collections.Generic.List[object]
+    foreach ($item in @($Installed)) {
+        if (-not $item) { continue }
+        if (-not ($want -contains [int]$item.Major)) { continue }
+        if ($SkipHosting -and $item.Kind -eq 'Hosting') {
+            [void]$hostingSkipped.Add($item)
+            continue
+        }
+        [void]$toRemove.Add($item)
+    }
+    $ordered = @($toRemove | Sort-Object @{ Expression = { if ($_.Kind -eq 'Hosting') { 0 } else { 1 } } }, Kind, VersionObj -Descending)
+    [pscustomobject]@{
+        ToRemove       = $ordered
+        HostingSkipped = $hostingSkipped.ToArray()
+        Present        = (($ordered.Count + $hostingSkipped.Count) -gt 0)
+    }
+}
+
+function Invoke-DnRemoveMajorCleanup {
+    param(
+        $Items,
+        [switch]$CheckOnly,
+        $UninstallEntries,
+        [string]$DotNetCoreUninstallPath
+    )
+    if (-not $DotNetCoreUninstallPath) { $DotNetCoreUninstallPath = Find-DotNetCoreUninstallPath }
+    $results = New-Object System.Collections.Generic.List[object]
+    foreach ($item in @($Items)) {
+        if (-not $item) { continue }
+        $plan = Get-StaleDotNetUninstallPlan -Component $item -UninstallEntries $UninstallEntries -DotNetCoreUninstallPath $DotNetCoreUninstallPath
+        $row = [pscustomobject]@{
+            Action           = 'ReportOnly'
+            Kind             = $item.Kind
+            Version          = $item.Version
+            Major            = $item.Major
+            Method           = $plan.Method
+            Reason           = $plan.Reason
+            DeletesDirectory = $false
+        }
+        if ($CheckOnly) {
+            [void]$results.Add($row)
+            continue
+        }
+        if ($plan.Method -eq 'Unavailable' -or $plan.DeletesDirectory -or [string]::IsNullOrWhiteSpace($plan.FilePath)) {
+            $row.Action = 'SkippedUnsafe'
+            if (-not $row.Reason) { $row.Reason = 'No safe uninstaller. Will not delete the directory.' }
+            [void]$results.Add($row)
+            continue
+        }
+        try {
+            $code = Start-DnUninstall -FilePath $plan.FilePath -ArgumentList @($plan.ArgumentList)
+            if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1605) { $row.Action = 'Uninstalled' }
+            else {
+                $row.Action = 'Failed'
+                $row.Reason = "uninstaller exit $code"
+            }
+        }
+        catch {
+            $row.Action = 'Failed'
+            $row.Reason = $_.Exception.Message
+        }
+        [void]$results.Add($row)
+    }
+    return $results.ToArray()
+}
+
 function Invoke-DotNetCoreUpdate {
     Write-DnLog 'Policy: same-major security patches only for .NET 6+ (Runtime / Desktop / ASP.NET Core / IIS hosting bundle / SDK). Never jumps majors.'
     if ($SkipHosting) {
@@ -1028,21 +1367,121 @@ function Invoke-DotNetCoreUpdate {
         Add-DnSummaryLine 'SkipHosting: Hosting Bundle updates skipped. IIS will not be restarted.'
     }
 
-    $installed = @(Get-InstalledDotNetComponents)
-    if ($installed.Count -eq 0) {
-        $script:DnCoreToken = 'NO_RUNTIME'
-        $script:DnEolMajors = @()
-        $script:DnStaleCount = 0
-        $script:DnHostingStatus = 'none'
-        $script:DnCoreAttention = $false
-        Write-DnVerdict -Status 'SKIPPED - NO .NET 6+ DETECTED' -Detail 'No Microsoft.NETCore / Desktop / AspNetCore / SDK majors >= 6 found under Program Files\dotnet.'
-        Add-DnSummaryLine '.NET 6+: none installed.'
-        return 0
+    $scope = $script:DnRunScope
+    if (-not $scope) {
+        $scope = Resolve-DnRunScope -Major $Major -RemoveMajor $RemoveMajor -FrameworkOnly:$FrameworkOnly
+        $script:DnRunScope = $scope
     }
+    if ($scope.ScopeText) { $script:DnScopeText = [string]$scope.ScopeText }
+    if ($scope.RemoveText) { $script:DnRemovedMajorsText = [string]$scope.RemoveText }
 
+    $installedAll = @(Get-InstalledDotNetComponents)
     if ($Architecture -and $Architecture.Count -gt 0) {
         $wantArch = @($Architecture | ForEach-Object { $_.ToLowerInvariant() })
-        $installed = @($installed | Where-Object { $wantArch -contains $_.Architecture })
+        $installedAll = @($installedAll | Where-Object { $wantArch -contains $_.Architecture })
+    }
+
+    $removeCode = 0
+    $removeFailed = 0
+    $removePresent = $false
+    $removeHostingSkipped = 0
+    $removeMajors = @()
+    if ($scope.RemoveMajors) { $removeMajors = @($scope.RemoveMajors) }
+    if ($removeMajors.Count -gt 0) {
+        $removePlan = Get-DnRemoveMajorPlan -Installed $installedAll -RemoveMajors $removeMajors -SkipHosting:$SkipHosting
+        $removePresent = [bool]$removePlan.Present
+        $removeHostingSkipped = @($removePlan.HostingSkipped).Count
+        Write-DnLog ("RemoveMajor {0}: {1} component(s) to uninstall, {2} hosting bundle(s) skipped." -f `
+                ($removeMajors -join ','), @($removePlan.ToRemove).Count, $removeHostingSkipped)
+        foreach ($item in @($removePlan.ToRemove)) {
+            Write-DnLog ("REMOVE {0} {1}.x {2} version={3}" -f $item.Kind, $item.Major, $item.Architecture, $item.Version) 'WARN'
+            Add-DnSummaryLine ("REMOVE {0} {1}.x {2} {3}" -f $item.Kind, $item.Major, $item.Architecture, $item.Version)
+        }
+        foreach ($item in @($removePlan.HostingSkipped)) {
+            Write-DnLog ("HOSTING_SKIPPED remove .NET {0} hosting {1} {2} (-SkipHosting). IIS was not restarted." -f $item.Major, $item.Architecture, $item.Version) 'WARN'
+            Add-DnSummaryLine ("HOSTING_SKIPPED .NET {0} hosting {1} left in place (-SkipHosting)." -f $item.Major, $item.Version)
+        }
+        if ($removePresent -and $CheckOnly) {
+            Write-DnLog 'RemoveMajor with -CheckOnly: matching components are reported and not uninstalled.'
+            $removeCode = 2
+            $script:DnCoreAttention = $true
+        }
+        elseif (@($removePlan.ToRemove).Count -gt 0) {
+            $removeEntries = @(Get-DotNetUninstallEntries)
+            $removed = @(Invoke-DnRemoveMajorCleanup -Items @($removePlan.ToRemove) -UninstallEntries $removeEntries)
+            foreach ($row in $removed) {
+                if ($row.Action -eq 'Uninstalled') {
+                    Write-DnLog ("Uninstalled {0} {1} via {2}. Directories were not deleted." -f $row.Kind, $row.Version, $row.Method)
+                    Add-DnSummaryLine ("Removed {0} {1}." -f $row.Kind, $row.Version)
+                }
+                elseif ($row.Action -eq 'SkippedUnsafe') {
+                    Write-DnLog ("{0} {1} was not removed: {2}" -f $row.Kind, $row.Version, $row.Reason) 'WARN'
+                    $removeFailed++
+                }
+                elseif ($row.Action -eq 'Failed') {
+                    Write-DnLog ("{0} {1} uninstall failed: {2}" -f $row.Kind, $row.Version, $row.Reason) 'ERROR'
+                    $removeFailed++
+                }
+            }
+            if ($removeFailed -gt 0) { $removeCode = 1 }
+        }
+        if ($removeHostingSkipped -gt 0) {
+            $script:DnHostingStatus = 'skipped'
+            $script:DnCoreAttention = $true
+            if ($removeCode -eq 0) { $removeCode = 2 }
+        }
+        if (-not $CheckOnly -and $removeFailed -eq 0 -and @($removePlan.ToRemove).Count -gt 0) {
+            $installedAll = @(Get-InstalledDotNetComponents)
+            if ($Architecture -and $Architecture.Count -gt 0) {
+                $wantArch = @($Architecture | ForEach-Object { $_.ToLowerInvariant() })
+                $installedAll = @($installedAll | Where-Object { $wantArch -contains $_.Architecture })
+            }
+        }
+    }
+
+    $installed = @(Select-DnScopedDotNetComponents -Items $installedAll -Scope $scope)
+    if ($installed.Count -eq 0) {
+        $script:DnEolMajors = @()
+        $script:DnStaleCount = 0
+        if ($script:DnHostingStatus -ne 'skipped') { $script:DnHostingStatus = 'none' }
+        if ($removeFailed -gt 0) {
+            $script:DnCoreToken = 'ERROR'
+            $script:DnCoreAttention = $true
+            Write-DnVerdict -Status 'ERROR - MAJOR UNINSTALL FAILED' -Detail ("{0} component uninstall(s) failed for -RemoveMajor {1}." -f $removeFailed, ($removeMajors -join ','))
+            return 1
+        }
+        if ($removePresent -and $CheckOnly) {
+            $script:DnCoreToken = 'UPDATE_AVAILABLE'
+            $script:DnCoreAttention = $true
+            Write-DnVerdict -Status 'REMOVE MAJOR - COMPONENTS PRESENT' -Detail ("-RemoveMajor {0} found installed components. CheckOnly did not uninstall." -f ($removeMajors -join ','))
+            Add-DnSummaryLine 'REMOVE MAJOR components present.'
+            return 2
+        }
+        if ($removeHostingSkipped -gt 0) {
+            $script:DnCoreToken = 'UP_TO_DATE'
+            $script:DnCoreAttention = $true
+            Write-DnVerdict -Status 'HOSTING UPDATE SKIPPED' -Detail ("-SkipHosting left {0} Hosting Bundle(s) in place for -RemoveMajor. IIS (WAS/W3SVC) was not restarted." -f $removeHostingSkipped)
+            Add-DnSummaryLine 'HOSTING_SKIPPED'
+            return 2
+        }
+        if ($removeMajors.Count -gt 0 -and -not $removePresent) {
+            $script:DnCoreToken = 'NO_RUNTIME'
+            $script:DnCoreAttention = $false
+            Write-DnVerdict -Status 'REMOVE MAJOR - NONE INSTALLED' -Detail ("No installed components found for -RemoveMajor {0}." -f ($removeMajors -join ','))
+            Add-DnSummaryLine (".NET {0}: none installed to remove." -f ($removeMajors -join ','))
+            return 0
+        }
+        $script:DnCoreToken = 'NO_RUNTIME'
+        $script:DnCoreAttention = $false
+        if ($scope.ScopeAll) {
+            Write-DnVerdict -Status 'SKIPPED - NO .NET 6+ DETECTED' -Detail 'No Microsoft.NETCore / Desktop / AspNetCore / SDK majors >= 6 found under Program Files\dotnet.'
+            Add-DnSummaryLine '.NET 6+: none installed.'
+        }
+        else {
+            Write-DnVerdict -Status 'SKIPPED - NO SELECTED .NET MAJOR DETECTED' -Detail ("No installed .NET 6+ components matched -Major {0}." -f $scope.ScopeText)
+            Add-DnSummaryLine (".NET 6+: none installed for scope {0}." -f $scope.ScopeText)
+        }
+        return 0
     }
 
     $stale = @(Get-StaleDotNetComponents -Items $installed)
@@ -1074,7 +1513,9 @@ function Invoke-DotNetCoreUpdate {
         elseif (@($planResult.ToUpdate | Where-Object { $_.Kind -eq 'Hosting' }).Count -gt 0) { $hostingStatus = 'behind' }
         else { $hostingStatus = 'current' }
     }
+    if ($removeHostingSkipped -gt 0) { $hostingStatus = 'skipped' }
     $script:DnHostingStatus = $hostingStatus
+    $hostingSkippedCount = @($planResult.HostingSkipped).Count + $removeHostingSkipped
 
     Write-Host ''
     Write-DnLog '===== ASSESSMENT (.NET 6+) ====='
@@ -1112,26 +1553,46 @@ function Invoke-DotNetCoreUpdate {
 
     $toUpdate = @($planResult.ToUpdate | Sort-Object @{ Expression = { $_.Kind -ne 'Hosting' } })
     $pre = Get-DotNetCoreVerdict -ToUpdateCount $toUpdate.Count -Unknown $planResult.Unknown `
-        -EolMajors @($planResult.EolMajors) -StaleCount $stale.Count -HostingSkipped @($planResult.HostingSkipped).Count -CheckOnly:$CheckOnly
-    $script:DnCoreAttention = [bool]$pre.Attention
+        -EolMajors @($planResult.EolMajors) -StaleCount $stale.Count -HostingSkipped $hostingSkippedCount -CheckOnly:$CheckOnly
+    $script:DnCoreAttention = [bool]$pre.Attention -or $removePresent -or ($removeHostingSkipped -gt 0)
 
     if ($toUpdate.Count -eq 0 -and $planResult.Unknown -eq 0) {
-        if ($failedCleanup -gt 0) {
+        if ($failedCleanup -gt 0 -or $removeFailed -gt 0) {
             $script:DnCoreToken = 'ERROR'
-            Write-DnVerdict -Status 'ERROR - STALE UNINSTALL FAILED' -Detail ("{0} stale uninstall(s) failed. {1}" -f $failedCleanup, $pre.Detail)
+            Write-DnVerdict -Status 'ERROR - UNINSTALL FAILED' -Detail ("staleFailed={0} removeFailed={1}. {2}" -f $failedCleanup, $removeFailed, $pre.Detail)
             return 1
         }
-        $script:DnCoreToken = $pre.Token
+        $code = [int]$pre.Code
+        $token = [string]$pre.Token
+        if ($removePresent -and $CheckOnly) {
+            $code = 2
+            $token = 'UPDATE_AVAILABLE'
+            $script:DnCoreAttention = $true
+        }
+        elseif ($removeCode -eq 2 -and $code -eq 0) {
+            $code = 2
+        }
+        $script:DnCoreToken = $token
         Write-DnVerdict -Status $pre.Status -Detail $pre.Detail
         Add-DnSummaryLine $pre.Status
-        return $pre.Code
+        return $code
     }
 
     if ($CheckOnly) {
-        $script:DnCoreToken = $pre.Token
+        $code = [int]$pre.Code
+        $token = [string]$pre.Token
+        if ($removePresent) {
+            $code = 2
+            $token = 'UPDATE_AVAILABLE'
+            $script:DnCoreAttention = $true
+        }
+        elseif ($removeCode -gt $code) {
+            $code = $removeCode
+        }
+        $script:DnCoreToken = $token
         Write-DnVerdict -Status $pre.Status -Detail $pre.Detail
         Add-DnSummaryLine $pre.Status
-        return $pre.Code
+        return $code
     }
 
     if (-not (Test-Path -LiteralPath $WorkingDirectory)) {
@@ -1187,18 +1648,20 @@ function Invoke-DotNetCoreUpdate {
         }
     }
     if ($failedCleanup -gt 0) { $failures += $failedCleanup }
+    if ($removeFailed -gt 0) { $failures += $removeFailed }
 
     $post = Get-DotNetCoreVerdict -ToUpdateCount 0 -Unknown $planResult.Unknown -EolMajors @($planResult.EolMajors) `
-        -StaleCount $stale.Count -HostingSkipped @($planResult.HostingSkipped).Count -AfterInstall `
+        -StaleCount $stale.Count -HostingSkipped $hostingSkippedCount -AfterInstall `
         -Failures $failures -StillBehind $stillBehind -Updated $updated
     $script:DnCoreToken = $post.Token
-    $script:DnCoreAttention = [bool]$post.Attention -or ($failedCleanup -gt 0)
+    $script:DnCoreAttention = [bool]$post.Attention -or ($failedCleanup -gt 0) -or ($removeFailed -gt 0) -or ($removeHostingSkipped -gt 0)
     if ($failures -gt 0 -and $stillBehind -eq 0 -and $post.Code -eq 0) {
         Write-DnLog ("Note: {0} install attempt(s) failed, but all targets are current after re-scan." -f $failures) 'WARN'
     }
     Write-DnVerdict -Status $post.Status -Detail $post.Detail
     Add-DnSummaryLine $post.Status
-    if ($failedCleanup -gt 0 -and $post.Code -eq 0) { return 1 }
+    if (($failedCleanup -gt 0 -or $removeFailed -gt 0) -and $post.Code -eq 0) { return 1 }
+    if ($removeCode -eq 2 -and $post.Code -eq 0) { return 2 }
     return $post.Code
 }
 
@@ -2325,57 +2788,97 @@ $script:DnEolMajors = @()
 $script:DnStaleCount = 0
 $script:DnHostingStatus = 'none'
 $script:DnCoreAttention = $false
+$script:DnScopeText = 'all'
+$script:DnRemovedMajorsText = 'none'
+$script:DnRunScope = $null
 $dnLogFolder = Join-Path $env:ProgramData 'DotNetUpdate\Logs'
 Initialize-DnLog -LogFolder $dnLogFolder
+$finalCode = 1
+$coreCode = 1
+$frameworkCode = 1
 try {
     Write-DnLog ("DotNetUpdate {0}" -f $ScriptVersion)
-    Write-DnLog ("User: {0} | CheckOnly={1} Force={2} FrameworkOnly={3} SkipHosting={4} RemoveStale={5}" -f `
-            [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $FrameworkOnly, $SkipHosting, $RemoveStale)
-    if ($SkipHosting) {
-        Write-DnLog 'SkipHosting: ASP.NET Core Hosting Bundle updates will not be installed. IIS (WAS/W3SVC) will not be restarted by this run.' 'WARN'
-        Add-DnSummaryLine 'SkipHosting is set. Hosting Bundle updates are skipped so IIS is not restarted.'
-    }
-    if ($RemoveStale -and $CheckOnly) {
-        Write-DnLog 'RemoveStale with -CheckOnly: stale side-by-side versions are reported and not uninstalled.'
-    }
-    elseif ($RemoveStale) {
-        Write-DnLog 'RemoveStale: stale side-by-side versions are uninstalled only through a registered uninstaller or dotnet-core-uninstall. Directories are not deleted.'
-    }
-
-    $coreCode = 0
-    if (-not $FrameworkOnly) {
-        $coreCode = 1
+    Write-DnLog ("User: {0} | CheckOnly={1} Force={2} FrameworkOnly={3} SkipHosting={4} RemoveStale={5} Major={6} RemoveMajor={7}" -f `
+            [Security.Principal.WindowsIdentity]::GetCurrent().Name, $CheckOnly, $Force, $FrameworkOnly, $SkipHosting, $RemoveStale, (($Major | ForEach-Object { $_ }) -join ','), (($RemoveMajor | ForEach-Object { $_ }) -join ','))
+    $script:DnRunScope = Resolve-DnRunScope -Major $Major -RemoveMajor $RemoveMajor -FrameworkOnly:$FrameworkOnly
+    if ($script:DnRunScope.Error) {
+        Write-DnLog ([string]$script:DnRunScope.Error) 'ERROR'
+        Add-DnSummaryLine ([string]$script:DnRunScope.Error)
         $script:DnCoreToken = 'ERROR'
-        try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
-        catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
+        $script:DnFrameworkToken = 'ERROR'
+        $finalCode = 1
+        $coreCode = 1
+        $frameworkCode = 1
     }
     else {
-        Add-DnSummaryLine '.NET 6+ skipped (-FrameworkOnly).'
-    }
+        $script:DnScopeText = [string]$script:DnRunScope.ScopeText
+        $script:DnRemovedMajorsText = [string]$script:DnRunScope.RemoveText
+        if ($SkipHosting) {
+            Write-DnLog 'SkipHosting: ASP.NET Core Hosting Bundle updates will not be installed. IIS (WAS/W3SVC) will not be restarted by this run.' 'WARN'
+            Add-DnSummaryLine 'SkipHosting is set. Hosting Bundle updates are skipped so IIS is not restarted.'
+        }
+        if ($RemoveStale -and $CheckOnly) {
+            Write-DnLog 'RemoveStale with -CheckOnly: stale side-by-side versions are reported and not uninstalled.'
+        }
+        elseif ($RemoveStale) {
+            Write-DnLog 'RemoveStale: stale side-by-side versions are uninstalled only through a registered uninstaller or dotnet-core-uninstall. Directories are not deleted.'
+        }
+        if (@($script:DnRunScope.RemoveMajors).Count -gt 0 -and $CheckOnly) {
+            Write-DnLog 'RemoveMajor with -CheckOnly: matching .NET 6+ components are reported and not uninstalled.'
+        }
+        elseif (@($script:DnRunScope.RemoveMajors).Count -gt 0) {
+            Write-DnLog 'RemoveMajor: listed .NET 6+ majors are uninstalled only through a registered uninstaller or dotnet-core-uninstall. Directories are not deleted. Those majors are not patched in this run.'
+        }
 
-    $frameworkCode = 1
-    try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }
-    catch {
-        Write-DnLog (".NET Framework check failed: {0}" -f $_.Exception.Message) 'ERROR'
-        $script:DnFrameworkToken = 'ERROR'
-    }
+        $coreCode = 0
+        if ($script:DnRunScope.IncludeCore) {
+            $coreCode = 1
+            $script:DnCoreToken = 'ERROR'
+            try { $coreCode = [int](@(Invoke-DotNetCoreUpdate)[-1]) }
+            catch { Write-DnLog (".NET 6+ check failed: {0}" -f $_.Exception.Message) 'ERROR' }
+        }
+        else {
+            $script:DnCoreToken = 'SKIPPED'
+            if ($FrameworkOnly) { Add-DnSummaryLine '.NET 6+ skipped (-FrameworkOnly).' }
+            else { Add-DnSummaryLine ('.NET 6+ skipped (-Major {0}).' -f $script:DnScopeText) }
+        }
 
-    $finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 }
-        elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 }
-        elseif ($coreCode -eq 3 -or $frameworkCode -eq 3) { 3 }
-        else { 0 }
-    # Attention (EOL, stale copies, skipped hosting) is not a clean all-clear.
-    # It raises a clean 0 to 2 and does not replace an error (1) or a pending reboot (3).
-    if ($finalCode -eq 0 -and $script:DnCoreAttention) {
-        $finalCode = 2
-        Write-DnLog 'Supported patches are current, but EOL majors, stale side-by-side copies, or a skipped Hosting Bundle still need attention. ResultCode=2.' 'WARN'
+        $frameworkCode = 0
+        if ($script:DnRunScope.IncludeFramework) {
+            $frameworkCode = 1
+            try { $frameworkCode = [int](@(Invoke-DotNetFrameworkUpdate)[-1]) }
+            catch {
+                Write-DnLog (".NET Framework check failed: {0}" -f $_.Exception.Message) 'ERROR'
+                $script:DnFrameworkToken = 'ERROR'
+            }
+        }
+        else {
+            $script:DnFrameworkToken = 'SKIPPED'
+            Add-DnSummaryLine ('.NET Framework skipped (-Major {0}).' -f $script:DnScopeText)
+        }
+
+        $finalCode = if ($coreCode -eq 1 -or $frameworkCode -eq 1) { 1 }
+            elseif ($coreCode -eq 2 -or $frameworkCode -eq 2) { 2 }
+            elseif ($coreCode -eq 3 -or $frameworkCode -eq 3) { 3 }
+            else { 0 }
+        # Attention (EOL, stale copies, skipped hosting) is not a clean all-clear.
+        # It raises a clean 0 to 2 and does not replace an error (1) or a pending reboot (3).
+        if ($finalCode -eq 0 -and $script:DnCoreAttention) {
+            $finalCode = 2
+            Write-DnLog 'Supported patches are current, but EOL majors, stale side-by-side copies, a skipped Hosting Bundle, or a pending -RemoveMajor still need attention. ResultCode=2.' 'WARN'
+        }
     }
 
     $eolMajors = @()
     if ($script:DnEolMajors) { $eolMajors = @($script:DnEolMajors) }
+    $scopeText = 'all'
+    if ($script:DnScopeText) { $scopeText = [string]$script:DnScopeText }
+    $removedText = 'none'
+    if ($script:DnRemovedMajorsText) { $removedText = [string]$script:DnRemovedMajorsText }
     $resultLine = Format-DnResultLine -ExitCode $finalCode -CoreToken ([string]$script:DnCoreToken) `
         -FrameworkToken ([string]$script:DnFrameworkToken) -EolMajors $eolMajors `
-        -StaleCount ([int]$script:DnStaleCount) -HostingStatus ([string]$script:DnHostingStatus)
+        -StaleCount ([int]$script:DnStaleCount) -HostingStatus ([string]$script:DnHostingStatus) `
+        -Scope $scopeText -RemovedMajors $removedText
     $summary = Format-DnRunSummary -Lines @($script:DnSummaryLines) -ResultLine $resultLine
     Write-Host ''
     Write-Host $summary
