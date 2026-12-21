@@ -2233,9 +2233,9 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.11 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.3.8' {
+    It 'Suite version is 1.3.11 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.0' {
         $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.11'"
-        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.3\.8'"
+        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.4\.0'"
         (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.11'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
         $sc | Should -Match '1\.3\.11'

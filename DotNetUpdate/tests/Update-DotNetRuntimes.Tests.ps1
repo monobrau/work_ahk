@@ -428,15 +428,342 @@ Describe 'Run summary and script safety' {
         }
     }
 
-    It 'is version 1.3.8, exposes -SkipHosting and -RemoveStale, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.3.8'
+    It 'is version 1.4.0, exposes -SkipHosting, -RemoveStale, -Major, and -RemoveMajor, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.0'
         $raw = Get-Content -LiteralPath $script:DotNetScript -Raw
         $raw | Should -Match '\[switch\]\$SkipHosting'
         $raw | Should -Match '\[switch\]\$RemoveStale'
+        $raw | Should -Match '\[string\[\]\]\$Major'
+        $raw | Should -Match '\[string\[\]\]\$RemoveMajor'
         $raw | Should -Match 'RESULT:'
         $raw | Should -Not -Match 'Start-Process[^\r\n]*-NoNewWindow[^\r\n]*-WindowStyle'
         $raw | Should -Not -Match 'Start-Process[^\r\n]*-WindowStyle[^\r\n]*-NoNewWindow'
         $bytes = [IO.File]::ReadAllBytes($script:DotNetScript)
         @($bytes | Where-Object { $_ -gt 0x7F }).Count | Should -Be 0
+        if ($bytes.Length -ge 3) {
+            ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) | Should -BeFalse
+        }
+    }
+
+    It 'parses as PowerShell and does not assign $args or delete dotnet directories' {
+        $tokens = $null
+        $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($script:DotNetScript, [ref]$tokens, [ref]$errs)
+        @($errs).Count | Should -Be 0
+        $raw = Get-Content -LiteralPath $script:DotNetScript -Raw
+        $raw | Should -Match '#Requires -Version 5\.1'
+        $raw | Should -Not -Match '(?m)^\s*\$args\s*='
+        $raw | Should -Not -Match 'Remove-Item[^\r\n]*dotnet'
+        $raw | Should -Not -Match '@\(\s*New-Object\s+System\.Collections\.Generic\.List\[object\]'
+    }
+}
+
+Describe '-Major scoping' {
+    It 'normalizes Framework, dotted majors, and comma-separated values' {
+        $parsed = ConvertFrom-DnMajorSelection -Values @('Framework', '6.0', '8,10')
+        $parsed.Error | Should -BeNullOrEmpty
+        $parsed.IncludeFramework | Should -BeTrue
+        @($parsed.CoreMajors) | Should -Be @(6, 8, 10)
+
+        $one = ConvertFrom-DnMajorSelection -Values @('8.0')
+        $one.IncludeFramework | Should -BeFalse
+        @($one.CoreMajors) | Should -Be @(8)
+
+        $fw = ConvertFrom-DnMajorSelection -Values @('framework')
+        $fw.IncludeFramework | Should -BeTrue
+        @($fw.CoreMajors).Count | Should -Be 0
+
+        $all = ConvertFrom-DnMajorSelection -Values @()
+        $all.ScopeAll | Should -BeTrue
+        $all.IncludeFramework | Should -BeTrue
+        $all.IncludeCore | Should -BeTrue
+        $all.ScopeText | Should -Be 'all'
+    }
+
+    It 'rejects unknown -Major tokens with a clear error' {
+        $bad = ConvertFrom-DnMajorSelection -Values @('preview')
+        $bad.Error | Should -Match 'Major'
+        $low = ConvertFrom-DnMajorSelection -Values @('5')
+        $low.Error | Should -Match '6'
+    }
+
+    It 'keeps FrameworkOnly working and rejects a conflicting -Major list' {
+        $ok = Resolve-DnRunScope -Major @() -FrameworkOnly
+        $ok.Error | Should -BeNullOrEmpty
+        $ok.IncludeFramework | Should -BeTrue
+        $ok.IncludeCore | Should -BeFalse
+
+        $fwOnly = Resolve-DnRunScope -Major @('Framework') -FrameworkOnly
+        $fwOnly.Error | Should -BeNullOrEmpty
+        $fwOnly.IncludeCore | Should -BeFalse
+
+        $conflict = Resolve-DnRunScope -Major @('8') -FrameworkOnly
+        $conflict.Error | Should -Match 'FrameworkOnly'
+        $conflict.Error | Should -Match 'Major'
+    }
+
+    It 'scopes assessment to Framework only and does not treat unselected majors as EOL' {
+        $scope = Resolve-DnRunScope -Major @('Framework')
+        $scope.IncludeFramework | Should -BeTrue
+        $scope.IncludeCore | Should -BeFalse
+        $scope.ScopeText | Should -Be 'Framework'
+
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+        )
+        $scoped = @(Select-DnScopedDotNetComponents -Items $installed -Scope $scope)
+        $scoped.Count | Should -Be 0
+    }
+
+    It 'patches only major 8 when -Major 8 is set and ignores EOL or stale copies of other majors' {
+        $scope = Resolve-DnRunScope -Major @('8')
+        $scope.IncludeFramework | Should -BeFalse
+        $scope.IncludeCore | Should -BeTrue
+        @($scope.CoreMajors) | Should -Be @(8)
+        $scope.ScopeText | Should -Be '8'
+
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.10' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '10.0.0' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'SDK' -Version '10.0.100' -Architecture 'win-x64' -AkaSlug 'dotnet-sdk')
+            (New-TestComponent -Kind 'SDK' -Version '10.0.101' -Architecture 'win-x64' -AkaSlug 'dotnet-sdk')
+        )
+        $scoped = @(Select-DnScopedDotNetComponents -Items $installed -Scope $scope)
+        @($scoped | Select-Object -ExpandProperty Major -Unique) | Should -Be @(8)
+        @($scoped | Where-Object { $_.Major -eq 6 }).Count | Should -Be 0
+        @($scoped | Where-Object { $_.Major -eq 10 }).Count | Should -Be 0
+
+        $stale = @(Get-StaleDotNetComponents -Items $scoped)
+        @($stale | Where-Object { $_.Major -ne 8 }).Count | Should -Be 0
+        @($stale | Where-Object { $_.Version -eq '8.0.10' }).Count | Should -Be 1
+
+        $meta = @{
+            6  = [pscustomobject]@{ 'latest-runtime' = '6.0.36'; 'latest-sdk' = '6.0.428'; 'support-phase' = 'eol' }
+            8  = [pscustomobject]@{ 'latest-runtime' = '8.0.11'; 'latest-sdk' = '8.0.404'; 'support-phase' = 'active' }
+            10 = [pscustomobject]@{ 'latest-runtime' = '10.0.0'; 'latest-sdk' = '10.0.101'; 'support-phase' = 'eol' }
+        }
+        $plan = Get-DotNetCoreUpdatePlan -Installed $scoped -MetadataByMajor $meta
+        @($plan.EolMajors) | Should -Not -Contain 6
+        @($plan.EolMajors) | Should -Not -Contain 10
+        @($plan.Plan | Where-Object { $_.Major -ne 8 }).Count | Should -Be 0
+
+        $headline = Get-DnRunHeadline -ExitCode 0 -CoreToken 'UP_TO_DATE' -FrameworkToken 'SKIPPED'
+        $headline | Should -Be 'UP_TO_DATE'
+        $line = Format-DnResultLine -ExitCode 0 -CoreToken 'UP_TO_DATE' -FrameworkToken 'SKIPPED' -Scope '8' -RemovedMajors 'none'
+        $line | Should -Match 'scope=8'
+        $line | Should -Match 'removed_majors=none'
+        $line | Should -Not -Match 'UP_TO_DATE_WITH_EOL'
+        $line | Should -Not -Match 'STALE_SIDE_BY_SIDE'
+    }
+
+    It 'selects majors 8 and 10 together and still skips Framework' {
+        $scope = Resolve-DnRunScope -Major @('8,10')
+        $scope.IncludeFramework | Should -BeFalse
+        @($scope.CoreMajors) | Should -Be @(8, 10)
+        $scope.ScopeText | Should -Be '8,10'
+
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '9.0.0' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '10.0.1' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+        )
+        $scoped = @(Select-DnScopedDotNetComponents -Items $installed -Scope $scope)
+        @($scoped | Select-Object -ExpandProperty Major -Unique | Sort-Object) | Should -Be @(8, 10)
+    }
+
+    It 'limits -RemoveStale to majors included in -Major' {
+        $scope = Resolve-DnRunScope -Major @('8')
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.10' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '9.0.5' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '9.0.4' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+        )
+        $scoped = @(Select-DnScopedDotNetComponents -Items $installed -Scope $scope)
+        $stale = @(Get-StaleDotNetComponents -Items $scoped)
+        @($stale).Count | Should -Be 1
+        $stale[0].Version | Should -Be '8.0.10'
+        $stale[0].Major | Should -Be 8
+
+        $entry8 = [pscustomobject]@{
+            DisplayName          = 'Microsoft .NET Runtime - 8.0.10 (x64)'
+            QuietUninstallString = 'MsiExec.exe /X{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'
+            UninstallString      = 'MsiExec.exe /X{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}'
+        }
+        $entry9 = [pscustomobject]@{
+            DisplayName          = 'Microsoft .NET Runtime - 9.0.4 (x64)'
+            QuietUninstallString = 'MsiExec.exe /X{99999999-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'
+            UninstallString      = 'MsiExec.exe /X{99999999-BBBB-CCCC-DDDD-EEEEEEEEEEEE}'
+        }
+        $script:UninstallCalls = @()
+        Mock Start-DnUninstall {
+            $script:UninstallCalls += ,@($FilePath, ($ArgumentList -join ' '))
+            return 0
+        }
+        $ran = @(Invoke-StaleDotNetCleanup -StaleItems $stale -RemoveStale -UninstallEntries @($entry8, $entry9))
+        $ran.Count | Should -Be 1
+        $ran[0].Version | Should -Be '8.0.10'
+        $script:UninstallCalls.Count | Should -Be 1
+        ($script:UninstallCalls[0][1]) | Should -Match 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
+        ($script:UninstallCalls[0][1]) | Should -Not -Match '99999999'
+    }
+
+    It 'preserves default all-scope behavior when -Major is omitted' {
+        $scope = Resolve-DnRunScope -Major @()
+        $scope.ScopeAll | Should -BeTrue
+        $scope.IncludeFramework | Should -BeTrue
+        $scope.IncludeCore | Should -BeTrue
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+        )
+        $scoped = @(Select-DnScopedDotNetComponents -Items $installed -Scope $scope)
+        $scoped.Count | Should -Be 2
+    }
+}
+
+Describe '-RemoveMajor' {
+    It 'accepts 6+ majors including dotted and comma-separated values' {
+        $parsed = ConvertFrom-DnRemoveMajorSelection -Values @('9.0', '6,7')
+        $parsed.Error | Should -BeNullOrEmpty
+        @($parsed.Majors) | Should -Be @(6, 7, 9)
+        $parsed.RemoveText | Should -Be '6,7,9'
+    }
+
+    It 'refuses Framework and majors below 6 so .NET Framework is never targeted' {
+        $fw = ConvertFrom-DnRemoveMajorSelection -Values @('Framework')
+        $fw.Error | Should -Match 'Framework'
+        $fw.Error | Should -Match 'RemoveMajor'
+        @($fw.Majors).Count | Should -Be 0
+
+        $low = ConvertFrom-DnRemoveMajorSelection -Values @('4')
+        $low.Error | Should -Match '6'
+        $low.Error | Should -Match 'RemoveMajor'
+
+        $mixed = ConvertFrom-DnRemoveMajorSelection -Values @('8', 'Framework')
+        $mixed.Error | Should -Match 'Framework'
+    }
+
+    It 'reports installed components of the requested major under -CheckOnly and does not uninstall' {
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Desktop' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'windowsdesktop-runtime')
+            (New-TestComponent -Kind 'AspNetCore' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'aspnetcore-runtime')
+            (New-TestComponent -Kind 'SDK' -Version '6.0.428' -Architecture 'win-x64' -AkaSlug 'dotnet-sdk')
+            (New-TestComponent -Kind 'Hosting' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-hosting')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+        )
+        $plan = Get-DnRemoveMajorPlan -Installed $installed -RemoveMajors @(6)
+        @($plan.ToRemove).Count | Should -Be 5
+        @($plan.ToRemove | Where-Object { $_.Major -ne 6 }).Count | Should -Be 0
+        @($plan.ToRemove | Select-Object -ExpandProperty Kind | Sort-Object) | Should -Be @('AspNetCore', 'Desktop', 'Hosting', 'Runtime', 'SDK')
+        $plan.Present | Should -BeTrue
+        $plan.HostingSkipped.Count | Should -Be 0
+
+        $entry = [pscustomobject]@{
+            DisplayName          = 'Microsoft .NET Runtime - 6.0.36 (x64)'
+            QuietUninstallString = 'MsiExec.exe /X{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'
+            UninstallString      = 'MsiExec.exe /X{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}'
+        }
+        $script:UninstallCalls = @()
+        Mock Start-DnUninstall {
+            $script:UninstallCalls += ,@($FilePath, ($ArgumentList -join ' '))
+            return 0
+        }
+        $runtime = @($plan.ToRemove | Where-Object { $_.Kind -eq 'Runtime' })
+        $check = @(Invoke-DnRemoveMajorCleanup -Items $runtime -CheckOnly -UninstallEntries @($entry))
+        $check[0].Action | Should -Be 'ReportOnly'
+        $script:UninstallCalls.Count | Should -Be 0
+
+        $none = Get-DnRemoveMajorPlan -Installed $installed -RemoveMajors @(9)
+        $none.Present | Should -BeFalse
+        @($none.ToRemove).Count | Should -Be 0
+    }
+
+    It 'uninstalls every component of the requested major in apply mode and never deletes directories' {
+        $runtime = New-TestComponent -Kind 'Runtime' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime'
+        $desktop = New-TestComponent -Kind 'Desktop' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'windowsdesktop-runtime'
+        $asp = New-TestComponent -Kind 'AspNetCore' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'aspnetcore-runtime'
+        $sdk = New-TestComponent -Kind 'SDK' -Version '6.0.428' -Architecture 'win-x64' -AkaSlug 'dotnet-sdk'
+        $hosting = New-TestComponent -Kind 'Hosting' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-hosting'
+        $keep = New-TestComponent -Kind 'Runtime' -Version '8.0.11' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime'
+        $plan = Get-DnRemoveMajorPlan -Installed @($runtime, $desktop, $asp, $sdk, $hosting, $keep) -RemoveMajors @(6)
+        @($plan.ToRemove | Where-Object { $_.Major -eq 8 }).Count | Should -Be 0
+
+        $entries = @(
+            [pscustomobject]@{ DisplayName = 'Microsoft .NET Runtime - 6.0.36 (x64)'; QuietUninstallString = 'MsiExec.exe /X{11111111-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'; UninstallString = '' }
+            [pscustomobject]@{ DisplayName = 'Microsoft Windows Desktop Runtime - 6.0.36 (x64)'; QuietUninstallString = 'MsiExec.exe /X{22222222-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'; UninstallString = '' }
+            [pscustomobject]@{ DisplayName = 'Microsoft ASP.NET Core 6.0.36 Shared Framework (x64)'; QuietUninstallString = 'MsiExec.exe /X{33333333-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'; UninstallString = '' }
+            [pscustomobject]@{ DisplayName = 'Microsoft .NET SDK 6.0.428 (x64)'; QuietUninstallString = 'MsiExec.exe /X{44444444-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'; UninstallString = '' }
+            [pscustomobject]@{ DisplayName = 'Microsoft .NET 6.0.36 - Windows Server Hosting'; QuietUninstallString = 'MsiExec.exe /X{55555555-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'; UninstallString = '' }
+            [pscustomobject]@{ DisplayName = 'Microsoft .NET Runtime - 8.0.11 (x64)'; QuietUninstallString = 'MsiExec.exe /X{88888888-BBBB-CCCC-DDDD-EEEEEEEEEEEE} /quiet'; UninstallString = '' }
+        )
+        foreach ($item in @($plan.ToRemove)) {
+            $up = Get-StaleDotNetUninstallPlan -Component $item -UninstallEntries $entries
+            $up.DeletesDirectory | Should -BeFalse
+            $up.Method | Should -Be 'Registry'
+        }
+
+        $script:UninstallCalls = @()
+        Mock Start-DnUninstall {
+            $script:UninstallCalls += ,@($FilePath, ($ArgumentList -join ' '))
+            return 0
+        }
+        $ran = @(Invoke-DnRemoveMajorCleanup -Items @($plan.ToRemove) -UninstallEntries $entries)
+        @($ran | Where-Object { $_.Action -eq 'Uninstalled' }).Count | Should -Be 5
+        $script:UninstallCalls.Count | Should -Be 5
+        ($script:UninstallCalls | ForEach-Object { $_[1] }) -join ' ' | Should -Not -Match '88888888'
+        @($ran | Where-Object { $_.DeletesDirectory }).Count | Should -Be 0
+    }
+
+    It 'does not patch a major that is listed in -RemoveMajor' {
+        $scope = Resolve-DnRunScope -Major @() -RemoveMajor @('6')
+        $scope.Error | Should -BeNullOrEmpty
+        @($scope.RemoveMajors) | Should -Be @(6)
+
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '6.0.20' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Runtime' -Version '8.0.10' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+        )
+        $remaining = @(Select-DnScopedDotNetComponents -Items $installed -Scope $scope)
+        @($remaining | Where-Object { $_.Major -eq 6 }).Count | Should -Be 0
+        @($remaining | Where-Object { $_.Major -eq 8 }).Count | Should -Be 1
+
+        $meta = @{
+            6 = [pscustomobject]@{ 'latest-runtime' = '6.0.36'; 'latest-sdk' = '6.0.428'; 'support-phase' = 'eol' }
+            8 = [pscustomobject]@{ 'latest-runtime' = '8.0.11'; 'latest-sdk' = '8.0.404'; 'support-phase' = 'active' }
+        }
+        $plan = Get-DotNetCoreUpdatePlan -Installed $remaining -MetadataByMajor $meta
+        @($plan.ToUpdate | Where-Object { $_.Major -eq 6 }).Count | Should -Be 0
+        @($plan.ToUpdate | Where-Object { $_.Major -eq 8 }).Count | Should -Be 1
+        @($plan.EolMajors) | Should -Not -Contain 6
+    }
+
+    It 'skips hosting bundle removal when -SkipHosting is set and reports HOSTING_SKIPPED' {
+        $installed = @(
+            (New-TestComponent -Kind 'Runtime' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-runtime')
+            (New-TestComponent -Kind 'Hosting' -Version '6.0.36' -Architecture 'win-x64' -AkaSlug 'dotnet-hosting')
+        )
+        $plan = Get-DnRemoveMajorPlan -Installed $installed -RemoveMajors @(6) -SkipHosting
+        @($plan.ToRemove | Where-Object { $_.Kind -eq 'Hosting' }).Count | Should -Be 0
+        @($plan.ToRemove | Where-Object { $_.Kind -eq 'Runtime' }).Count | Should -Be 1
+        @($plan.HostingSkipped).Count | Should -Be 1
+        $plan.HostingSkipped[0].Version | Should -Be '6.0.36'
+
+        $headline = Get-DnRunHeadline -ExitCode 2 -CoreToken 'UP_TO_DATE' -FrameworkToken 'UP_TO_DATE' -HostingSkipped $true
+        $headline | Should -Be 'HOSTING_SKIPPED'
+        $line = Format-DnResultLine -ExitCode 2 -CoreToken 'UP_TO_DATE' -FrameworkToken 'UP_TO_DATE' -HostingStatus 'skipped' -Scope 'all' -RemovedMajors '6'
+        $line | Should -Match 'HOSTING_SKIPPED'
+        $line | Should -Match 'removed_majors=6'
+        $line | Should -Match 'hosting=skipped'
+    }
+
+    It 'rejects -RemoveMajor together with -FrameworkOnly' {
+        $conflict = Resolve-DnRunScope -Major @() -RemoveMajor @('6') -FrameworkOnly
+        $conflict.Error | Should -Match 'FrameworkOnly'
+        $conflict.Error | Should -Match 'RemoveMajor'
     }
 }
