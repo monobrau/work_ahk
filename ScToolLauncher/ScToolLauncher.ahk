@@ -871,7 +871,7 @@ HP Support Assistant AppX
         "Path", "ConnectSecureAgentRepair",
         "Script", "Repair-CyberCNSAgent.ps1",
         "UaPrefix", "ConnectSecureAgentRepair-bootstrap",
-        "UaVer", "1.0.10",
+        "UaVer", "1.0.11",
         "TimeoutScan", 120000,
         "TimeoutUpdate", 600000,
         "Flags", "CheckOnly Remediate ConnectSecure SkipIfRunning AlwaysNote",

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+#Requires -Version 4.0
 <#
 .SYNOPSIS
     Check / remediate a stuck ConnectSecure (CyberCNS) Windows agent, then optionally reinstall.
