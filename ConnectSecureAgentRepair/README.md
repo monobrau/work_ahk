@@ -18,9 +18,24 @@ machine before a scan so healthy agents are left alone. Without `-SkipIfRunning`
   fresh install. Company (`-c`), environment (`-e`), and token (`-j`) are read
   from it and are not saved.
 - Prefer elevated ScreenConnect **Backstage** / SYSTEM.
-- Remediate uses a local wipe only: `sc stop` (wait up to 10s) on monitor/agent services, `taskkill` of agent helpers, `sc delete`, then remove `CyberCNSAgent` / `CyberCNSAgentV2` folders with retry. It does **not** call `cybercnsagent.exe --internalAssetArgument uninstallservice` (async `uninstall.bat` race + cloned-image portal deletion risk).
+- Remediate uses a local wipe only. For each CyberCNS / ConnectSecure service
+  (including legacy **CyberCNSAgentV2** / **CyberCNSAgentV2Monitor** and any
+  `CyberCNS*` match):
+  1. Disable auto-start and clear SCM failure recovery (`sc config start= disabled`,
+     `sc failure reset= 0 actions= ""`) so SCM cannot respawn `cybercnsagentv2.exe`.
+  2. Stop the service, then force-kill matching processes (`cybercnsagentv2`,
+     `cybercnsagent`, monitors, helpers) with bounded retries.
+  3. `sc delete` the service.
+  Then MSI uninstall of legacy CyberCNS v2 ARP entries (`msiexec /x {GUID} /qn /norestart`
+  with a 60s timeout), remove install folders with retry
+  (`CyberCNSAgent` / `CyberCNSAgentV2` under Program Files, Program Files (x86),
+  and ProgramData), and drop orphaned v2 ARP keys that still point at deleted
+  paths. It does **not** call `cybercnsagent.exe --internalAssetArgument uninstallservice`
+  (async `uninstall.bat` race + cloned-image portal deletion risk).
 - After the folder is gone, leftover SCM keys are deleted (`sc delete` + service registry). That is the usual **Failed to Read Description** ghost service.
+- Pre-install verification refuses to download/install if any `cybercns*` process is still running.
 - After install, services are set to `start= auto` and polled up to 15s (start once if Stopped). No blind `sc stop` / `sc start` right after `-i`.
+- Stdout ends with a `RESULT:` line. Full log under `%ProgramData%\ConnectSecureAgentRepair\Logs\`.
 - If a service is still registered after that (often "marked for deletion"), **reboot** then re-run `-Remediate`.
 
 ## ScreenConnect
