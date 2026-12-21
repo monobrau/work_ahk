@@ -9,7 +9,7 @@
     Native GPO Software Installation cannot uninstall Webroot unless that same
     MSI was originally assigned by GPO. This publishes a Group Policy
     Preferences Immediate Task (Windows 7+) that runs as SYSTEM at the next
-    gpupdate — no reboot required to start. Silent path is
+    gpupdate -- no reboot required to start. Silent path is
     WRSA.exe /autouninstall=<keycode> /silent (keycode from the endpoint
     registry, or -KeyCode). WRSA.exe -uninstall is not silent.
 
@@ -43,7 +43,7 @@
 
 .PARAMETER KeyCode
     Optional Webroot keycode. When set, used for /autouninstall= if the
-    endpoint registry has none. SYSVOL is readable by domain computers —
+    endpoint registry has none. SYSVOL is readable by domain computers --
     leave blank unless the local keycode lookup fails.
 
 .PARAMETER DryRun
@@ -88,6 +88,133 @@ param(
     [switch]$NoExit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'WebrootUninstallGpo'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'OK'; 1 = 'ERROR' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -99,7 +226,7 @@ $null = $NoExit
 
 function Write-Step {
     param([string]$Message)
-    Write-Host $Message
+    Write-ScHost $Message
 }
 
 function Test-IsAdministrator {
@@ -258,7 +385,7 @@ if ($leftExe -or $leftSvc) {
     exit 1
 }
 W 'Webroot gone or leftovers cleared. Reboot if a driver was locked.'
-exit 0
+Write-ScResult -Code 0; exit 0
 '@
     return $script.Replace('__BAKED_KEY__', $baked)
 }
@@ -441,7 +568,7 @@ else {
 Write-Step "  Domain:  $dnsRoot"
 Write-Step "  GPO:     $GpoName"
 if ($KeyCode) {
-    Write-Step '  Keycode: set (will be written to SYSVOL — readable by domain computers)'
+    Write-Step '  Keycode: set (will be written to SYSVOL -- readable by domain computers)'
 }
 else {
     Write-Step '  Keycode: not set (each PC reads its own WR* registry keycode)'
@@ -450,7 +577,7 @@ Write-Step ''
 
 if ($DryRun) {
     Write-Step '[DRY RUN] Immediate Task script that would be published:'
-    Write-Host $cmdText
+    Write-ScHost $cmdText
     Write-Step '          Re-run without -DryRun to create the GPO.'
     return
 }

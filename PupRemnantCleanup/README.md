@@ -73,6 +73,8 @@ The launcher entry is **PUP install block**. The cleanup script is still the too
 | `2` | Remnants still present |
 | `1` | Script error |
 
+Full scan details and the findings table are written to `%ProgramData%\PupRemnantCleanup\Logs\` (last 30 logs kept). Stdout stays compact and ends with a `RESULT:` line so ScreenConnect / sc-batch wrappers that print the last 40 lines still fit under the 5,000-character cap. `Install-PupInstallBlock.ps1` uses `%ProgramData%\PupInstallBlock\Logs\` the same way.
+
 ## Parameters
 
 | Parameter | Meaning |

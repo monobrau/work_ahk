@@ -268,7 +268,14 @@ function Write-NrLog {
     # Write to console: always for errors/warnings and non-verbose messages, optionally for verbose
     $shouldWriteConsole = $Level -in 'ERROR', 'WARN' -or -not $Verbose -or $Console
     if ($shouldWriteConsole) {
-        Write-Host $line
+        $hostLine = $line
+        if ($hostLine.Length -gt 100) { $hostLine = $hostLine.Substring(0, 97) + '...' }
+        if (-not $script:NrConsoleUsed) { $script:NrConsoleUsed = 0 }
+        $need = $hostLine.Length + 2
+        if (($script:NrConsoleUsed + $need) -le 3200) {
+            Write-Host $hostLine
+            $script:NrConsoleUsed += $need
+        }
     }
 }
 
@@ -3621,12 +3628,22 @@ if ($AspKeysOnly) {
     Write-Host ("{0} | {1} | Build {2}.{3}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr)
     Write-Host ("Windows Update: skipped install (AspKeysOnly); status={0}" -f $keysPatch.OobStatus)
     Write-Host ("CVE-2026-142748: skipped install (AspKeysOnly); status={0}" -f $keysPatch.DotnetCode)
-    Write-Host ("System.Web.dll: {0}" -f $keysPatch.SystemWebSummary)
-    Write-Host ("{0}" -f $iis2bleedSummary)
+    $swLine = ("System.Web.dll: {0}" -f $keysPatch.SystemWebSummary)
+    if ($swLine.Length -gt 100) { $swLine = $swLine.Substring(0, 97) + '...' }
+    Write-Host $swLine
+    $iisLine = ("{0}" -f $iis2bleedSummary)
+    if ($iisLine.Length -gt 100) { $iisLine = $iisLine.Substring(0, 97) + '...' }
+    Write-Host $iisLine
     Write-Host ("Restart: skipped install/reboot (AspKeysOnly); rebootPending={0}" -f $keysPatch.RebootPending)
-    Write-Host ("Compromise: {0}" -f $script:NrCompromiseSummary)
-    Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
-    Write-Host ("InterimMitigate: {0}" -f $interimSummary)
+    $compLine = ("Compromise: {0}" -f $script:NrCompromiseSummary)
+    if ($compLine.Length -gt 100) { $compLine = $compLine.Substring(0, 97) + '...' }
+    Write-Host $compLine
+    $keysLine = ("ASP.NET Keys: {0}" -f $aspKeysSummary)
+    if ($keysLine.Length -gt 100) { $keysLine = $keysLine.Substring(0, 97) + '...' }
+    Write-Host $keysLine
+    $imLine = ("InterimMitigate: {0}" -f $interimSummary)
+    if ($imLine.Length -gt 100) { $imLine = $imLine.Substring(0, 97) + '...' }
+    Write-Host $imLine
     Write-Host ("Exit code: {0} ({1})" -f $finalCode, $statusText)
     $keysResultToken = if ($aspKeysSummary -eq 'not applicable (IIS not present)') { 'n/a' } else { $aspKeysSummary }
     $resultLine = ("RESULT: AspKeysOnly exit={0} oob={1} dotnet={2} restart={3} keys={4} compromise={5}" -f `
@@ -4134,24 +4151,38 @@ elseif ($dotnetCode -eq 2) {
 }
 else { 'Failed' }
 Write-Host ("CVE-2026-142748: {0}" -f $dotnetLine)
-Write-Host ("System.Web.dll: {0}" -f $systemWebSummary)
-Write-Host ("{0}" -f $iis2bleedSummary)
+$swLine = ("System.Web.dll: {0}" -f $systemWebSummary)
+if ($swLine.Length -gt 100) { $swLine = $swLine.Substring(0, 97) + '...' }
+Write-Host $swLine
+$iisLine = ("{0}" -f $iis2bleedSummary)
+if ($iisLine.Length -gt 100) { $iisLine = $iisLine.Substring(0, 97) + '...' }
+Write-Host $iisLine
 
 # Restart line
 if ($doReboot) {
     $tzAbbr = (Get-TimeZone).StandardName -replace '\s*(Standard|Daylight)\s*Time', ''
     Write-Host ("Restart: Yes at {0:h:mm tt} {1} (random within {2} min)" -f $rebootTimeLocal, $tzAbbr, $RebootWindowMinutes)
 } elseif ($restartNeeded) {
-    Write-Host ("Restart: No - {0}" -f $rebootReason)
+    $rbLine = ("Restart: No - {0}" -f $rebootReason)
+    if ($rbLine.Length -gt 100) { $rbLine = $rbLine.Substring(0, 97) + '...' }
+    Write-Host $rbLine
 } else {
     Write-Host "Restart: Not needed"
 }
 
-Write-Host ("Compromise: {0}" -f $script:NrCompromiseSummary)
-Write-Host ("ASP.NET Keys: {0}" -f $aspKeysSummary)
-Write-Host ("InterimMitigate: {0}" -f $interimSummary)
+$compLine = ("Compromise: {0}" -f $script:NrCompromiseSummary)
+if ($compLine.Length -gt 100) { $compLine = $compLine.Substring(0, 97) + '...' }
+Write-Host $compLine
+$keysLine = ("ASP.NET Keys: {0}" -f $aspKeysSummary)
+if ($keysLine.Length -gt 100) { $keysLine = $keysLine.Substring(0, 97) + '...' }
+Write-Host $keysLine
+$imLine = ("InterimMitigate: {0}" -f $interimSummary)
+if ($imLine.Length -gt 100) { $imLine = $imLine.Substring(0, 97) + '...' }
+Write-Host $imLine
 foreach ($n in @($triage.Notes | Select-Object -First 5)) {
-    Write-Host ("Exposure: {0}" -f $n)
+    $exLine = ("Exposure: {0}" -f $n)
+    if ($exLine.Length -gt 100) { $exLine = $exLine.Substring(0, 97) + '...' }
+    Write-Host $exLine
 }
 
 # Exit code

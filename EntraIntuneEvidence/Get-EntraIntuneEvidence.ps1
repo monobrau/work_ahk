@@ -55,6 +55,133 @@ param(
     [switch]$NoExit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'EntraIntuneEvidence'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'OK'; 1 = 'ERROR' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 $ErrorActionPreference = 'Stop'
 
 function Get-EvidenceProperty {
@@ -331,7 +458,7 @@ $org = Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/
 $tenant = @($org.value) | Select-Object -First 1
 $tenantName = [string](Get-EvidenceProperty $tenant 'displayName')
 if ([string]::IsNullOrWhiteSpace($tenantName)) { $tenantName = 'tenant' }
-Write-Host "Tenant: $tenantName"
+Write-ScHost "Tenant: $tenantName"
 
 if (-not $OutputPath) {
     $root = Get-EvidenceOneDriveRoot
@@ -343,7 +470,7 @@ if (-not $OutputPath) {
     $OutputPath = Join-Path $root (Join-Path 'EntraIntuneEvidence' (Join-Path (Get-SafeTenantFolderName $tenantName) $stamp))
 }
 $null = New-Item -ItemType Directory -Path $OutputPath -Force
-Write-Host "Export folder: $OutputPath"
+Write-ScHost "Export folder: $OutputPath"
 
 $userSelect = 'id,displayName,userPrincipalName,mail,accountEnabled,userType,createdDateTime,department,jobTitle,mailNickname,onPremisesSyncEnabled,onPremisesDistinguishedName,onPremisesSamAccountName,passwordPolicies,assignedLicenses,signInActivity'
 $userUri = "https://graph.microsoft.com/v1.0/users?`$select=$userSelect&`$top=999"
@@ -440,8 +567,8 @@ $userHeaders = @(
 )
 Export-EvidenceCsv -Path $authorizedPath -Rows $authorized -Headers $userHeaders
 Export-EvidenceCsv -Path $servicePath -Rows $serviceAccounts -Headers $userHeaders
-Write-Host ("Authorized users (enabled members): {0}" -f $authorized.Count)
-Write-Host ("Likely service accounts: {0}" -f $serviceAccounts.Count)
+Write-ScHost ("Authorized users (enabled members): {0}" -f $authorized.Count)
+Write-ScHost ("Likely service accounts: {0}" -f $serviceAccounts.Count)
 
 $encryptionUri = 'https://graph.microsoft.com/beta/deviceManagement/managedDeviceEncryptionStates'
 $encryptionRows = @(Invoke-EvidenceGraphGetAll -Uri $encryptionUri)
@@ -506,7 +633,7 @@ $bitlockerHeaders = @(
     'IntunePolicyNames'
 )
 Export-EvidenceCsv -Path $bitlockerPath -Rows $bitlocker -Headers $bitlockerHeaders
-Write-Host ("Windows workstations: {0}  BitLocker deployed: {1}  not deployed: {2}" -f $bitlocker.Count, $yes, $no)
+Write-ScHost ("Windows workstations: {0}  BitLocker deployed: {1}  not deployed: {2}" -f $bitlocker.Count, $yes, $no)
 
 $collected = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
 $notes = @(
@@ -537,5 +664,5 @@ $notes = @(
 )
 $notesPath = Join-Path $OutputPath 'Evidence-Notes.txt'
 $notes -join [Environment]::NewLine | Set-Content -LiteralPath $notesPath -Encoding utf8
-Write-Host "Notes: $notesPath"
-if ($Exit -and -not $NoExit) { exit 0 }
+Write-ScHost "Notes: $notesPath"
+if ($Exit -and -not $NoExit) { Write-ScResult -Code 0; exit 0 }

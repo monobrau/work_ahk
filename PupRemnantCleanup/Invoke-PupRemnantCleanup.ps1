@@ -6,7 +6,7 @@
 .DESCRIPTION
     Definition-driven remnant sweep for toolbars / search hijackers. Default is a dry-run report.
     Pass -Remove (or -Remediate) to delete matched folders, tasks, services, ARP keys, and
-    registry roots. Chromium / Firefox preference files are reported only — never rewritten.
+    registry roots. Chromium / Firefox preference files are reported only -- never rewritten.
 
     Default scans every catalog family and reports whatever is actually on the host.
     -Name limits the job to one or more families. -Remove deletes every finding for the
@@ -16,6 +16,11 @@
     and other help UI are not flagged.
 
     Prefer elevated / Backstage so every profile folder is visible.
+
+    Full scan details and the findings table go to
+    %ProgramData%\PupRemnantCleanup\Logs\ (last 30 logs kept). Stdout stays
+    compact so ScreenConnect and sc-batch wrappers that print the last 40
+    lines still keep the trailing RESULT: line under the 5,000-character cap.
 
     Exit 0 = clean. Exit 2 = remnants still present. Exit 1 = error.
 
@@ -66,14 +71,21 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.3.3'
+$ScriptVersion = '1.3.4'
 $script:ExitCode = 0
 $script:Findings = New-Object System.Collections.Generic.List[object]
 $script:Seen = New-Object 'System.Collections.Generic.HashSet[string]'
-$script:LogPath = Join-Path $env:TEMP ("PupRemnantCleanup_{0}_{1}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $env:COMPUTERNAME)
+$script:ConsoleBudget = 3200
+$script:ConsoleUsed = 0
+$script:MaxStdoutLine = 100
+$script:LogKeep = 30
+$script:LogDir = $null
+$script:LogPath = $null
+$script:ResultPrinted = $false
+$script:PreviewLimit = 12
 
 # ---------------------------------------------------------------------------
-# Catalog — copy an entry and change Id / paths / match strings to add a PUP.
+# Catalog -- copy an entry and change Id / paths / match strings to add a PUP.
 # Keep regexes specific. Do not use a bare "Ask" / "Update" / vendor-generic word.
 # Domain matches need a lookbehind, e.g. (?<![A-Za-z0-9])ask\.com, so hydroflask.com does not hit.
 # Install-PupInstallBlock.ps1 blocks BlockImages plus the literal .exe names in LooseFileMatch and ProcessMatch.
@@ -434,11 +446,111 @@ function Get-PupCatalog {
     }
 }
 
+function Get-PupDataRoot {
+    $root = $env:ProgramData
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = $env:TEMP }
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-PupLog {
+    $root = Get-PupDataRoot
+    $script:LogDir = Join-Path $root 'PupRemnantCleanup\Logs'
+    try {
+        if (-not (Test-Path -LiteralPath $script:LogDir)) {
+            New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if ([string]::IsNullOrWhiteSpace($hostName)) { $hostName = 'host' }
+    $script:LogPath = Join-Path $script:LogDir ("PupRemnantCleanup_{0}_{1}.log" -f $stamp, $hostName)
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:LogDir -Filter 'PupRemnantCleanup_*.log' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:LogKeep) {
+            $old | Select-Object -Skip $script:LogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
 function Write-PupLog {
     param([string]$Message, [string]$Level = 'INFO')
+    if (-not $script:LogPath) { Initialize-PupLog }
     $line = '[{0}][{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-PupStdoutLine {
+    param([string]$Message)
+    $line = if ($null -eq $Message) { '' } else { [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:MaxStdoutLine) {
+        $keep = $script:MaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-PupHost {
+    param(
+        [string]$Message,
+        [switch]$Force
+    )
+    $line = Limit-PupStdoutLine -Message $Message
+    Write-PupLog $line
+    $need = $line.Length + 2
+    if (-not $Force -and (($script:ConsoleUsed + $need) -gt $script:ConsoleBudget)) {
+        return
+    }
     Write-Host $line
-    try { Add-Content -LiteralPath $script:LogPath -Value $line -ErrorAction SilentlyContinue } catch { }
+    $script:ConsoleUsed += $need
+}
+
+function Write-PupFindingPreview {
+    $rows = @($script:Findings)
+    if ($rows.Count -eq 0) { return }
+    $shown = 0
+    foreach ($f in $rows) {
+        if ($shown -ge $script:PreviewLimit) { break }
+        $item = [string]$f.Item
+        Write-PupHost ("{0} {1} {2}" -f $f.Pup, $f.Type, $item)
+        $shown++
+    }
+    if ($rows.Count -gt $shown) {
+        Write-PupHost ("... {0} more finding(s) in the log" -f ($rows.Count - $shown))
+    }
+}
+
+function Write-PupFindingsTableToLog {
+    Write-PupLog 'Findings table:'
+    Write-PupLog ("{0,-18} {1,-16} {2}" -f 'Pup', 'Type', 'Item')
+    foreach ($f in @($script:Findings)) {
+        $detail = ''
+        if ($f.Detail) { $detail = ' | ' + [string]$f.Detail }
+        Write-PupLog ("{0,-18} {1,-16} {2}{3}" -f $f.Pup, $f.Type, $f.Item, $detail)
+    }
+}
+
+function Get-PupResultLine {
+    param(
+        [int]$Code,
+        [string]$Headline,
+        [string]$Present = '',
+        [int]$Found = 0
+    )
+    $presentText = $Present
+    if ([string]::IsNullOrWhiteSpace($presentText)) { $presentText = 'none' }
+    $presentText = ($presentText -replace '\s+', '')
+    if ($presentText.Length -gt 80) { $presentText = $presentText.Substring(0, 77) + '...' }
+    return ("RESULT: {0} exit={1} found={2} present={3}" -f $Headline, $Code, $Found, $presentText)
 }
 
 function Test-PupShouldExitProcess {
@@ -450,10 +562,27 @@ function Test-PupShouldExitProcess {
 }
 
 function Complete-PupRun {
-    param([Parameter(Mandatory)][int]$Code)
+    param(
+        [Parameter(Mandatory)][int]$Code,
+        [string]$Headline = '',
+        [string]$Present = '',
+        [int]$Found = -1
+    )
     $script:ExitCode = $Code
     $global:LASTEXITCODE = $Code
-    Write-PupLog ("Log saved to: {0}" -f $script:LogPath)
+    if ([string]::IsNullOrWhiteSpace($Headline)) {
+        if ($Code -eq 0) { $Headline = 'CLEAN' }
+        elseif ($Code -eq 2) { $Headline = 'REMNANTS_PRESENT' }
+        else { $Headline = 'ERROR' }
+    }
+    if ($Found -lt 0) { $Found = $script:Findings.Count }
+    if ($script:LogPath) {
+        Write-PupHost ("Log: {0}" -f $script:LogPath) -Force
+    }
+    $result = Get-PupResultLine -Code $Code -Headline $Headline -Present $Present -Found $Found
+    Write-PupLog $result
+    Write-Host $result
+    $script:ResultPrinted = $true
     if (Test-PupShouldExitProcess) { exit $Code }
 }
 
@@ -1042,21 +1171,30 @@ function Write-PupJsonSummary {
         logPath  = $script:LogPath
         exitCode = $Code
     }
-    $payload | ConvertTo-Json -Depth 6
+    $json = $payload | ConvertTo-Json -Depth 6
+    Write-PupLog $json
+    if ($json.Length -le 800) {
+        Write-PupHost $json
+    }
+    else {
+        Write-PupHost 'JSON summary written to the log.'
+    }
 }
 
 try {
-    Write-PupLog ("PupRemnantCleanup {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
+    Initialize-PupLog
+    Write-PupHost ("PupRemnantCleanup {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
     $catalog = Get-PupCatalog
 
     if ($List) {
-        Write-PupLog 'Catalog:'
+        Write-PupHost 'Catalog:'
         foreach ($key in $catalog.Keys) {
             $d = $catalog[$key]
             Write-PupLog ("  {0}  -  {1}" -f $d.Id, $d.DisplayName)
+            Write-PupHost ("  {0}" -f $d.Id)
         }
         if ($Json) { Write-PupJsonSummary -Code 0 -Defs @($catalog.Values) -Mode 'List' }
-        Complete-PupRun -Code 0
+        Complete-PupRun -Code 0 -Headline 'LIST' -Found 0
         return
     }
 
@@ -1064,42 +1202,39 @@ try {
     $doRemove = ($Remove -or $Remediate) -and -not $CheckOnly
     $mode = $(if ($doRemove) { 'REMOVE' } else { 'DRY RUN (use -Remove to delete)' })
     $scope = $(if ($PSBoundParameters.ContainsKey('Name') -and -not $All -and $Name) { 'named' } else { 'catalog (whatever is present)' })
-    Write-PupLog ("Mode: {0}" -f $mode)
+    Write-PupHost ("Mode: {0}" -f $mode)
     Write-PupLog ("Scope: {0}  -  {1}" -f $scope, (($defs | ForEach-Object { $_.Id }) -join ', '))
+    Write-PupHost ("Scope: {0}" -f $scope)
 
     if (-not (Test-PupIsAdmin)) {
         Write-PupLog 'Not elevated - HKLM / other-user hives may be incomplete. Prefer Backstage / admin.' 'WARN'
+        Write-PupHost 'Not elevated. Prefer Backstage / admin.'
     }
 
     foreach ($def in $defs) { Invoke-PupScan -Def $def }
 
     $present = @($script:Findings | Select-Object -ExpandProperty Pup -Unique)
     $absent = @($defs | ForEach-Object { $_.Id } | Where-Object { $present -notcontains $_ })
-    Write-PupLog ("=== Scan complete. {0} item(s) found. ===" -f $script:Findings.Count)
+    Write-PupHost ("=== Scan complete. {0} item(s) found. ===" -f $script:Findings.Count)
     if ($present.Count -gt 0) {
-        Write-PupLog ("Present: {0}" -f ($present -join ', '))
+        Write-PupHost ("Present: {0}" -f ($present -join ', '))
     }
     if ($absent.Count -gt 0) {
         Write-PupLog ("Not found: {0}" -f ($absent -join ', '))
     }
 
     if ($script:Findings.Count -eq 0) {
-        Write-PupLog 'No matching remnants found. Host appears clean for the selected PUP(s).'
+        Write-PupHost 'No matching remnants found. Host appears clean for the selected PUP(s).'
         if ($Json) { Write-PupJsonSummary -Code 0 -Defs $defs -Mode $mode }
-        Complete-PupRun -Code 0
+        Complete-PupRun -Code 0 -Headline 'CLEAN' -Present 'none' -Found 0
         return
     }
 
-    $script:Findings |
-        Select-Object Pup, Type, Item, Detail |
-        Format-Table -AutoSize |
-        Out-String |
-        ForEach-Object { $_.TrimEnd() } |
-        Where-Object { $_ } |
-        ForEach-Object { Write-PupLog $_ }
+    Write-PupFindingsTableToLog
+    Write-PupFindingPreview
 
     if ($doRemove) {
-        Write-PupLog '--- Removing found items ---'
+        Write-PupHost '--- Removing found items ---'
         $byId = @{}
         foreach ($def in $defs) { $byId[$def.Id] = $def }
         $removeOrder = @{
@@ -1123,37 +1258,46 @@ try {
             }
             catch {
                 Write-PupLog ("FAILED [{0}] {1}: {2}" -f $f.Type, $f.Item, $_.Exception.Message) 'ERROR'
+                Write-PupHost ("FAILED [{0}] {1}" -f $f.Type, $f.Item)
             }
         }
 
         $script:Findings.Clear()
         [void]$script:Seen.Clear()
-        Write-PupLog '--- Re-scan after removal ---'
+        Write-PupHost '--- Re-scan after removal ---'
         foreach ($def in $defs) { Invoke-PupScan -Def $def }
-        Write-PupLog ("=== Re-scan complete. {0} item(s) remain. ===" -f $script:Findings.Count)
+        Write-PupHost ("=== Re-scan complete. {0} item(s) remain. ===" -f $script:Findings.Count)
+        if ($script:Findings.Count -gt 0) {
+            Write-PupFindingsTableToLog
+            Write-PupFindingPreview
+        }
     }
     else {
-        Write-PupLog 'Dry run only - nothing removed. Re-run with -Remove to clean these items.'
+        Write-PupHost 'Dry run only - nothing removed. Re-run with -Remove to clean these items.'
     }
 
     $code = $(if ($script:Findings.Count -gt 0) { 2 } else { 0 })
+    $present = @($script:Findings | Select-Object -ExpandProperty Pup -Unique)
     if ($code -eq 2) {
-        Write-PupLog 'FAIL: remnants still present.' 'ERROR'
+        Write-PupHost 'FAIL: remnants still present.'
     }
     else {
-        Write-PupLog 'PASS: selected PUP remnants removed or not present.'
+        Write-PupHost 'PASS: selected PUP remnants removed or not present.'
     }
     if ($Json) { Write-PupJsonSummary -Code $code -Defs $defs -Mode $mode }
-    Complete-PupRun -Code $code
+    $headline = $(if ($code -eq 2) { 'REMNANTS_PRESENT' } else { 'CLEAN' })
+    Complete-PupRun -Code $code -Headline $headline -Present ($present -join ',') -Found $script:Findings.Count
 }
 catch {
     Write-PupLog $_.Exception.Message 'ERROR'
+    Write-PupHost ("ERROR: {0}" -f $_.Exception.Message)
     if ($Json) {
-        [pscustomobject]@{
+        $errJson = [pscustomobject]@{
             version  = $ScriptVersion
             error    = $_.Exception.Message
             exitCode = 1
         } | ConvertTo-Json -Depth 4
+        Write-PupLog $errJson
     }
-    Complete-PupRun -Code 1
+    Complete-PupRun -Code 1 -Headline 'ERROR' -Found 0
 }

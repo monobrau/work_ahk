@@ -39,6 +39,133 @@ param(
     [switch]$NoExit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'EntraIntuneEvidence'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'OK'; 1 = 'ERROR' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 $ErrorActionPreference = 'Stop'
 
 function Get-AccessReviewFolderName {
@@ -701,7 +828,7 @@ try {
     if (-not $signedIn) {
         $connect = @{ Scopes = $scopes; NoWelcome = $true }
         if (-not [string]::IsNullOrWhiteSpace($TenantId)) { $connect['TenantId'] = $TenantId }
-        Write-Host 'Connecting to Microsoft Graph...'
+        Write-ScHost 'Connecting to Microsoft Graph...'
         Connect-MgGraph @connect
         $script:GraphOpened = $true
     }
@@ -711,7 +838,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($tenantName)) { $tenantName = 'tenant' }
     $primary = @($org.VerifiedDomains | Where-Object { $_.IsDefault }) | Select-Object -First 1
     $primaryDomain = [string]$primary.Name
-    Write-Host ("Connected to: {0} ({1})" -f $tenantName, $primaryDomain)
+    Write-ScHost ("Connected to: {0} ({1})" -f $tenantName, $primaryDomain)
 
     $exoConnected = $false
     if (-not $SkipExchange) {
@@ -721,7 +848,7 @@ try {
         else {
             Import-Module ExchangeOnlineManagement -ErrorAction Stop
             try {
-                Write-Host 'Connecting to Exchange Online...'
+                Write-ScHost 'Connecting to Exchange Online...'
                 try { Connect-ExchangeOnline -ShowBanner:$false -DisableWAM }
                 catch {
                     Write-Warning 'Exchange sign-in with -DisableWAM failed. Trying device code.'
@@ -736,7 +863,7 @@ try {
         }
     }
 
-    Write-Host 'Pulling users...'
+    Write-ScHost 'Pulling users...'
     $userProps = @('Id', 'DisplayName', 'GivenName', 'Surname', 'UserPrincipalName', 'UserType', 'AccountEnabled', 'AssignedLicenses', 'SignInActivity')
     $signInAvailable = $true
     try {
@@ -748,19 +875,19 @@ try {
         $userProps = @($userProps | Where-Object { $_ -ne 'SignInActivity' })
         $users = @(Get-MgUser -All -Property $userProps | Select-Object $userProps)
     }
-    Write-Host ("  {0} users" -f $users.Count)
+    Write-ScHost ("  {0} users" -f $users.Count)
 
     $skuMap = @{}
     Get-MgSubscribedSku -All | ForEach-Object { $skuMap[$_.SkuId.ToString()] = [string]$_.SkuPartNumber }
 
     $mailboxMap = @{}
     if ($exoConnected) {
-        Write-Host 'Pulling mailboxes...'
+        Write-ScHost 'Pulling mailboxes...'
         $mailboxes = @(Get-EXOMailbox -ResultSize Unlimited -Properties ExternalDirectoryObjectId, RecipientTypeDetails)
         $mbIndex = 0
         foreach ($mb in $mailboxes) {
             $mbIndex++
-            if (($mbIndex % 25) -eq 0) { Write-Host ("  mailbox activity {0} / {1}" -f $mbIndex, $mailboxes.Count) }
+            if (($mbIndex % 25) -eq 0) { Write-ScHost ("  mailbox activity {0} / {1}" -f $mbIndex, $mailboxes.Count) }
             $lastAction = $null
             try {
                 $lastAction = (Get-EXOMailboxStatistics -Identity $mb.ExternalDirectoryObjectId -Properties LastUserActionTime).LastUserActionTime
@@ -771,14 +898,14 @@ try {
                 LastAction = $lastAction
             }
         }
-        Write-Host ("  {0} mailboxes" -f $mailboxes.Count)
+        Write-ScHost ("  {0} mailboxes" -f $mailboxes.Count)
     }
     else {
-        Write-Host 'Probing mailboxes...'
+        Write-ScHost 'Probing mailboxes...'
         $mbIndex = 0
         foreach ($u in $users) {
             $mbIndex++
-            if (($mbIndex % 25) -eq 0) { Write-Host ("  mailbox probe {0} / {1}" -f $mbIndex, $users.Count) }
+            if (($mbIndex % 25) -eq 0) { Write-ScHost ("  mailbox probe {0} / {1}" -f $mbIndex, $users.Count) }
             try {
                 Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/users/$($u.Id)/mailboxSettings" | Out-Null
                 $mailboxMap[$u.Id.ToString()] = [pscustomobject]@{ Type = 'Mailbox (type unknown)'; LastAction = $null }
@@ -787,7 +914,7 @@ try {
         }
     }
 
-    Write-Host 'Pulling MFA registration...'
+    Write-ScHost 'Pulling MFA registration...'
     $mfaMap = @{}
     $registrationKnown = $true
     try {
@@ -798,12 +925,12 @@ try {
         $registrationKnown = $false
     }
 
-    Write-Host 'Pulling per-user MFA...'
+    Write-ScHost 'Pulling per-user MFA...'
     $perUserMfa = @{}
     $userIndex = 0
     foreach ($u in $users) {
         $userIndex++
-        if (($userIndex % 25) -eq 0) { Write-Host ("  per-user MFA {0} / {1}" -f $userIndex, $users.Count) }
+        if (($userIndex % 25) -eq 0) { Write-ScHost ("  per-user MFA {0} / {1}" -f $userIndex, $users.Count) }
         try {
             $req = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/beta/users/$($u.Id)/authentication/requirements"
             $perUserMfa[$u.Id.ToString()] = [string]$req.perUserMfaState
@@ -829,11 +956,11 @@ try {
     $script:AccessReviewUserGroups = @{}
     $script:AccessReviewUserRoles = @{}
     if ($enforcingCa.Count -gt 0) {
-        Write-Host 'Pulling group and role membership...'
+        Write-ScHost 'Pulling group and role membership...'
         $userIndex = 0
         foreach ($u in $users) {
             $userIndex++
-            if (($userIndex % 25) -eq 0) { Write-Host ("  membership {0} / {1}" -f $userIndex, $users.Count) }
+            if (($userIndex % 25) -eq 0) { Write-ScHost ("  membership {0} / {1}" -f $userIndex, $users.Count) }
             $groups = New-Object 'System.Collections.Generic.HashSet[string]'
             $roles = New-Object 'System.Collections.Generic.HashSet[string]'
             try {
@@ -852,7 +979,7 @@ try {
         }
     }
 
-    Write-Host 'Building the workbook...'
+    Write-ScHost 'Building the workbook...'
     $now = Get-Date
     $built = foreach ($u in $users) {
         $id = $u.Id.ToString()
@@ -926,19 +1053,19 @@ try {
     })
     Export-AccessReviewWorkbook -Path $xlsxPath -TenantName $tenantName -PrimaryDomain $primaryDomain -Generated $now -Rows $built -IncludeSummary:([bool]$IncludeSummary) -SecurityDefaults $secDefaults -CaPolicies $policyRows -SignInAvailable $signInAvailable -RegistrationKnown $registrationKnown
 
-    Write-Host ("Users: {0}" -f @($built).Count)
+    Write-ScHost ("Users: {0}" -f @($built).Count)
     if ($IncludeSummary) {
         $enabledRows = @($built | Where-Object { $_.AccountEnabled })
-        Write-Host ("Enabled, MFA not enforced: {0}" -f @($enabledRows | Where-Object { -not $_.MfaEnabled }).Count)
+        Write-ScHost ("Enabled, MFA not enforced: {0}" -f @($enabledRows | Where-Object { -not $_.MfaEnabled }).Count)
         if ($registrationKnown) {
-            Write-Host ("Enabled, MFA not registered: {0}" -f @($enabledRows | Where-Object { $null -ne $_.MfaRegistered -and -not $_.MfaRegistered }).Count)
+            Write-ScHost ("Enabled, MFA not registered: {0}" -f @($enabledRows | Where-Object { $null -ne $_.MfaRegistered -and -not $_.MfaRegistered }).Count)
         }
         $defaultsText = 'Unknown'
         if ($secDefaults -eq $true) { $defaultsText = 'Enabled' }
         elseif ($secDefaults -eq $false) { $defaultsText = 'Disabled' }
-        Write-Host ("Security defaults: {0}" -f $defaultsText)
+        Write-ScHost ("Security defaults: {0}" -f $defaultsText)
     }
-    Write-Host ("Exported: {0}" -f $xlsxPath)
+    Write-ScHost ("Exported: {0}" -f $xlsxPath)
 }
 finally {
     if ($script:ExoOpened) {
@@ -948,4 +1075,4 @@ finally {
         try { Disconnect-MgGraph | Out-Null } catch { }
     }
 }
-if ($Exit -and -not $NoExit) { exit 0 }
+if ($Exit -and -not $NoExit) { Write-ScResult -Code 0; exit 0 }

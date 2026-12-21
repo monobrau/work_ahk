@@ -58,6 +58,8 @@
     .\Invoke-ForensicAnalysis.ps1 -ExportXLSX -CombinedWorkbook
 #>
 
+#Requires -RunAsAdministrator
+
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$false)]
@@ -91,9 +93,134 @@ param(
     [switch]$SkipHostArtifacts
 )
 
-#Requires -RunAsAdministrator
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'ForensicInvestigator'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'OK'; 1 = 'ERROR' }
 
-# TLS 1.2 as numeric 3072 — [Net.SecurityProtocolType]::Tls12 is $null on PS 2.0
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
+# TLS 1.2 as numeric 3072 -- [Net.SecurityProtocolType]::Tls12 is $null on PS 2.0
 # and SecurityProtocolManager is not a real type.
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
 
@@ -157,7 +284,7 @@ function Write-ColoredMessage {
         [string]$Message,
         [string]$Color = 'White'
     )
-    Write-Host $Message -ForegroundColor $Color
+    Write-ScHost $Message -ForegroundColor $Color
 }
 
 function Initialize-Environment {
@@ -189,7 +316,7 @@ function Initialize-Environment {
         Write-ColoredMessage "[-] VirusTotal scanning: DISABLED" -Color Yellow
     }
 
-    Write-Host ""
+    Write-ScHost ""
 }
 
 function Get-SysinternalsTools {
@@ -214,7 +341,7 @@ function Get-SysinternalsTools {
 
         if (!(Test-Path $toolPath)) {
             try {
-                Write-Host "[*] Downloading $tool..." -NoNewline
+                Write-ScHost "[*] Downloading $tool..." -NoNewline
                 $response = Invoke-WebRequest -Uri $url -OutFile $toolPath -UseBasicParsing -ErrorAction Stop
                 
                 # Verify we got a valid file (not HTML from web filter)
@@ -270,7 +397,7 @@ function Get-VirusTotalReport {
     $timeSinceLastRequest = (Get-Date) - $script:VTLastRequestTime
     if ($script:VTRequestCount -ge $script:VTRateLimit -and $timeSinceLastRequest.TotalSeconds -lt 60) {
         $sleepTime = 60 - $timeSinceLastRequest.TotalSeconds + 1
-        Write-Host "[*] Rate limit reached, waiting $([math]::Round($sleepTime)) seconds..." -ForegroundColor Yellow
+        Write-ScHost "[*] Rate limit reached, waiting $([math]::Round($sleepTime)) seconds..." -ForegroundColor Yellow
         Start-Sleep -Seconds $sleepTime
         $script:VTRequestCount = 0
     }
@@ -310,7 +437,7 @@ function Get-VirusTotalReport {
             $script:VTCache[$Hash] = $result
             return $result
         }
-        Write-Host "[!] VT API Error for hash $Hash : $_" -ForegroundColor Red
+        Write-ScHost "[!] VT API Error for hash $Hash : $_" -ForegroundColor Red
         return $null
     }
 }
@@ -383,8 +510,8 @@ function Get-AutorunEntries {
         return @()
     }
 
-    Write-Host "[*] Running Autorunsc with real-time monitoring..."
-    Write-Host "[*] Monitoring CPU usage every 5 seconds (Ctrl+C to cancel)..." -ForegroundColor Yellow
+    Write-ScHost "[*] Running Autorunsc with real-time monitoring..."
+    Write-ScHost "[*] Monitoring CPU usage every 5 seconds (Ctrl+C to cancel)..." -ForegroundColor Yellow
 
     try {
         # Accept EULA automatically with -accepteula
@@ -404,7 +531,7 @@ function Get-AutorunEntries {
             -NoNewWindow `
             -PassThru
 
-        Write-Host "[*] Autorunsc process started (PID: $($processInfo.Id))" -ForegroundColor Green
+        Write-ScHost "[*] Autorunsc process started (PID: $($processInfo.Id))" -ForegroundColor Green
 
         # Monitor the process
         $lastCpu = 0
@@ -425,7 +552,7 @@ function Get-AutorunEntries {
                     $status = if ($cpuDelta -gt 0.1) { "WORKING" } else { "IDLE?" }
                     $color = if ($cpuDelta -gt 0.1) { "Green" } else { "Yellow" }
 
-                    Write-Host "`r[$(Get-Date -Format 'HH:mm:ss')] Runtime: $([math]::Round($runtime.TotalMinutes,1))min | CPU: ${cpuTime}s (+${cpuDelta}s) | Memory: ${memoryMB}MB | Status: $status" -ForegroundColor $color -NoNewline
+                    Write-ScHost "`r[$(Get-Date -Format 'HH:mm:ss')] Runtime: $([math]::Round($runtime.TotalMinutes,1))min | CPU: ${cpuTime}s (+${cpuDelta}s) | Memory: ${memoryMB}MB | Status: $status" -ForegroundColor $color -NoNewline
 
                     $lastCpu = $cpuTime
                 }
@@ -434,7 +561,7 @@ function Get-AutorunEntries {
             }
         }
 
-        Write-Host "" # New line after monitoring
+        Write-ScHost "" # New line after monitoring
 
         # Wait for process to complete
         $processInfo.WaitForExit()
@@ -581,7 +708,7 @@ function Get-AutorunEntries {
 function Get-ServiceEntries {
     Write-ColoredMessage "`n=== Analyzing Services ===" -Color Cyan
 
-    Write-Host "[*] Enumerating services..."
+    Write-ScHost "[*] Enumerating services..."
 
     try {
         $services = Get-WmiObject -Class Win32_Service | Where-Object { $_.PathName }
@@ -674,7 +801,7 @@ function Get-ServiceEntries {
 function Get-NetworkConnections {
     Write-ColoredMessage "`n=== Analyzing Network Connections ===" -Color Cyan
 
-    Write-Host "[*] Gathering network connections..."
+    Write-ScHost "[*] Gathering network connections..."
 
     try {
         $connections = Get-NetTCPConnection -State Listen,Established -ErrorAction Stop
@@ -763,7 +890,7 @@ function Get-NetworkConnections {
 function Get-RunningProcesses {
     Write-ColoredMessage "`n=== Analyzing Running Processes ===" -Color Cyan
 
-    Write-Host "[*] Enumerating processes..."
+    Write-ScHost "[*] Enumerating processes..."
 
     try {
         $processes = Get-Process | Where-Object { $_.Path }
@@ -980,17 +1107,17 @@ function Get-UserDownloadEntries {
         return @()
     }
 
-    Write-Host ("[*] Scan roots: {0}" -f (($roots | ForEach-Object { '{0}\{1}' -f $_.User, $_.Location }) -join '; '))
+    Write-ScHost ("[*] Scan roots: {0}" -f (($roots | ForEach-Object { '{0}\{1}' -f $_.User, $_.Location }) -join '; '))
 
     $entries = New-Object System.Collections.Generic.List[object]
     $scanned = 0
     foreach ($root in $roots) {
-        Write-Host ("[*] {0} ({1})" -f $root.Path, $root.User)
+        Write-ScHost ("[*] {0} ({1})" -f $root.Path, $root.User)
         $files = @(Get-ChildItem -LiteralPath $root.Path -File -Force -Recurse -ErrorAction SilentlyContinue)
         foreach ($file in $files) {
             $scanned++
             if ($scanned % 500 -eq 0) {
-                Write-Host ("[*] ... {0} files enumerated" -f $scanned)
+                Write-ScHost ("[*] ... {0} files enumerated" -f $scanned)
             }
 
             $ext = $file.Extension.ToLowerInvariant()
@@ -1661,14 +1788,14 @@ function Export-EventLogs {
             wevtutil epl $log $outFile 2>$null
             if (Test-Path -LiteralPath $outFile) {
                 $exported++
-                Write-Host (" [+] {0}" -f $log)
+                Write-ScHost (" [+] {0}" -f $log)
             }
             else {
-                Write-Host (" [-] {0} (missing or empty)" -f $log)
+                Write-ScHost (" [-] {0} (missing or empty)" -f $log)
             }
         }
         catch {
-            Write-Host (" [-] {0} ({1})" -f $log, $_.Exception.Message)
+            Write-ScHost (" [-] {0} ({1})" -f $log, $_.Exception.Message)
         }
     }
 
@@ -1866,7 +1993,7 @@ function Export-Results {
 
                 if ($data.Count -eq 0) { return }
 
-                Write-Host "[*] Adding $sheetName worksheet..."
+                Write-ScHost "[*] Adding $sheetName worksheet..."
 
                 # Add new worksheet
                 $worksheet = $wb.Worksheets.Add()
@@ -1969,7 +2096,7 @@ function Export-Results {
             }
 
             # Save workbook
-            Write-Host "[*] Saving workbook..."
+            Write-ScHost "[*] Saving workbook..."
             # Excel file format constant: 51 = xlWorkbookDefault (.xlsx)
             $workbook.SaveAs($excelPath, 51)
             $workbook.Close($false)
@@ -2203,22 +2330,22 @@ function Show-Summary {
     $lowRisk = ($allEntries | Where-Object { $_.RiskLevel -eq "Low" }).Count
 
     Write-ColoredMessage "`n=== Analysis Summary ===" -Color Cyan
-    Write-Host "Total Items Analyzed: $($allEntries.Count)"
+    Write-ScHost "Total Items Analyzed: $($allEntries.Count)"
     Write-ColoredMessage "  High Risk (Red):    $highRisk" -Color Red
     Write-ColoredMessage "  Medium Risk (Yellow): $mediumRisk" -Color Yellow
     Write-ColoredMessage "  Low Risk (Green):   $lowRisk" -Color Green
 
     $downloadCount = @($DownloadEntries).Count
-    Write-Host "`nBreakdown by Category:"
-    Write-Host "  Autoruns:           $($AutorunEntries.Count)"
-    Write-Host "  Services:           $($ServiceEntries.Count)"
-    Write-Host "  Network:            $($NetworkEntries.Count)"
-    Write-Host "  Processes:          $($ProcessEntries.Count)"
-    Write-Host "  User Downloads/Desktop: $downloadCount"
+    Write-ScHost "`nBreakdown by Category:"
+    Write-ScHost "  Autoruns:           $($AutorunEntries.Count)"
+    Write-ScHost "  Services:           $($ServiceEntries.Count)"
+    Write-ScHost "  Network:            $($NetworkEntries.Count)"
+    Write-ScHost "  Processes:          $($ProcessEntries.Count)"
+    Write-ScHost "  User Downloads/Desktop: $downloadCount"
 
     if ($script:VTEnabled) {
         $vtScanned = ($allEntries | Where-Object { $_.VT_Detections -ne "N/A" }).Count
-        Write-Host "`nVirusTotal Scans: $vtScanned items"
+        Write-ScHost "`nVirusTotal Scans: $vtScanned items"
     }
 
     if ($highRisk -gt 0) {
@@ -2294,6 +2421,7 @@ try {
 
     Write-ColoredMessage "`n=== Forensic Analysis Complete ===" -Color Cyan
     Write-ColoredMessage "Report(s): $reportPath" -Color Green
+    Write-ScResult -Code 0
 
     # Cleanup Sysinternals tools if requested
     if ($CleanupTools) {
@@ -2325,5 +2453,6 @@ try {
         }
     }
 
+    Write-ScResult -Code 1
     exit 1
 }

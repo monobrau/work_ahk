@@ -29,6 +29,9 @@
     Exit 0: check passed, or the block is armed.
     Exit 1: error.
     Exit 2: disable finished.
+
+    Full program-name lists go to %ProgramData%\PupInstallBlock\Logs\
+    (last 30 logs kept). Stdout stays compact and ends with RESULT:.
 #>
 [CmdletBinding()]
 param(
@@ -49,6 +52,13 @@ $script:Marker = 'PupInstallBlock'
 $script:Root = Join-Path $env:ProgramData 'PupInstallBlock'
 $script:Warner = Join-Path $script:Root 'Show-PupBlock.ps1'
 $script:ListPath = Join-Path $script:Root 'blocklist.csv'
+$script:ConsoleBudget = 3200
+$script:ConsoleUsed = 0
+$script:MaxStdoutLine = 100
+$script:LogKeep = 30
+$script:LogDir = $null
+$script:LogPath = $null
+$script:PreviewLimit = 12
 $script:Deny = @(
     'powershell.exe', 'powershell_ise.exe', 'pwsh.exe', 'cmd.exe', 'msiexec.exe',
     'explorer.exe', 'svchost.exe', 'dllhost.exe', 'rundll32.exe', 'regsvr32.exe',
@@ -56,9 +66,92 @@ $script:Deny = @(
     'update.exe', 'updater.exe', 'runtimebroker.exe'
 )
 
+function Get-PupBlockDataRoot {
+    $root = $env:ProgramData
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = $env:TEMP }
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-PupBlockLog {
+    $root = Get-PupBlockDataRoot
+    if ([string]::IsNullOrWhiteSpace($script:Root)) {
+        $script:Root = Join-Path $root 'PupInstallBlock'
+        $script:Warner = Join-Path $script:Root 'Show-PupBlock.ps1'
+        $script:ListPath = Join-Path $script:Root 'blocklist.csv'
+    }
+    $script:LogDir = Join-Path $root 'PupInstallBlock\Logs'
+    try {
+        if (-not (Test-Path -LiteralPath $script:LogDir)) {
+            New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if ([string]::IsNullOrWhiteSpace($hostName)) { $hostName = 'host' }
+    $script:LogPath = Join-Path $script:LogDir ("PupInstallBlock_{0}_{1}.log" -f $stamp, $hostName)
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:LogDir -Filter 'PupInstallBlock_*.log' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:LogKeep) {
+            $old | Select-Object -Skip $script:LogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-PupBlockLog([string]$Message) {
+    if (-not $script:LogPath) { Initialize-PupBlockLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-PupBlockStdoutLine([string]$Message) {
+    $line = if ($null -eq $Message) { '' } else { [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:MaxStdoutLine) {
+        $keep = $script:MaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
 function Write-Line([string]$Message) {
-    Write-Host $Message
+    $line = Limit-PupBlockStdoutLine $Message
+    Write-PupBlockLog $line
+    $need = $line.Length + 2
+    if (($script:ConsoleUsed + $need) -gt $script:ConsoleBudget) { return }
+    Write-Host $line
     try { [Console]::Out.Flush() } catch { }
+    $script:ConsoleUsed += $need
+}
+
+function Complete-PupBlockRun {
+    param(
+        [Parameter(Mandatory)][int]$Code,
+        [string]$Headline = ''
+    )
+    $script:ExitCode = $Code
+    $global:LASTEXITCODE = $Code
+    if ([string]::IsNullOrWhiteSpace($Headline)) {
+        if ($Code -eq 0) { $Headline = 'OK' }
+        elseif ($Code -eq 2) { $Headline = 'DISABLED' }
+        else { $Headline = 'ERROR' }
+    }
+    if ($script:LogPath) {
+        $logLine = Limit-PupBlockStdoutLine ("Log: {0}" -f $script:LogPath)
+        Write-Host $logLine
+    }
+    $result = ("RESULT: {0} exit={1}" -f $Headline, $Code)
+    Write-PupBlockLog $result
+    Write-Host $result
+    if ($Exit) { exit $Code }
 }
 
 function Test-IsAdmin {
@@ -292,120 +385,134 @@ try {
     $utf8 = New-Object System.Text.UTF8Encoding $false
     [IO.File]::WriteAllText($script:Warner, $scriptText, $utf8)
 }
+try {
+    Initialize-PupBlockLog
+    if ($CheckOnly) { $Enable = $false; $Disable = $false }
+    if (-not $Enable -and -not $Disable) { $CheckOnly = $true }
+    if ($Enable -and $Disable) { throw 'Pass -Enable or -Disable, not both.' }
 
-if ($CheckOnly) { $Enable = $false; $Disable = $false }
-if (-not $Enable -and -not $Disable) { $CheckOnly = $true }
-if ($Enable -and $Disable) { throw 'Pass -Enable or -Disable, not both.' }
+    $catalog = Get-PupCatalogFromText -Text (Get-CleanupScriptText)
+    $images = @(Get-BlockImages -Catalog $catalog -Only $Name)
+    $images = @($images | Where-Object {
+        $leaf = $_.Image.ToLowerInvariant()
+        $script:Deny -notcontains $leaf
+    })
 
-$catalog = Get-PupCatalogFromText -Text (Get-CleanupScriptText)
-$images = @(Get-BlockImages -Catalog $catalog -Only $Name)
-$images = @($images | Where-Object {
-    $leaf = $_.Image.ToLowerInvariant()
-    $script:Deny -notcontains $leaf
-})
-
-Write-Line '=== PUP install block ==='
-Write-Line ("Program names from the catalog: {0}" -f $images.Count)
-foreach ($row in ($images | Sort-Object Id, Image)) {
-    Write-Line ("  {0}  {1}" -f $row.Id, $row.Image)
-}
-if ($images.Count -eq 0) {
-    Write-Line 'Result: the selected families have no literal program names to block.'
-    $script:ExitCode = 1
-    if ($Exit) { exit $script:ExitCode }
-    return
-}
-
-$ifeo = Get-IfeoKey -Writable $false
-$armed = 0
-foreach ($row in $images) {
-    if (-not $ifeo) { break }
-    $sub = $ifeo.OpenSubKey($row.Image)
-    if (-not $sub) { continue }
-    $stamp = $sub.GetValue($script:Marker)
-    $sub.Close()
-    if ([string]$stamp -eq '1') { $armed++ }
-}
-if ($ifeo) { $ifeo.Close() }
-Write-Line "Already blocked by this script: $armed"
-if (-not $CheckOnly -and -not (Test-IsAdmin)) {
-    Write-Line 'Result: Run elevated. Blocking a program name requires an administrator.'
-    $script:ExitCode = 1
-    if ($Exit) { exit $script:ExitCode }
-    return
-}
-
-if ($CheckOnly) {
-    Write-Line 'Result: no changes. -Enable stops these programs and shows the warning.'
-    if ($Exit) { exit 0 }
-    return
-}
-
-if ($Disable) {
-    $onlyThese = $null
-    if ($Name) {
-        $onlyThese = @{}
-        foreach ($row in $images) { $onlyThese[$row.Image.ToLowerInvariant()] = $true }
-    }
-    $ifeoW = Get-IfeoKey -Writable $true
-    $removed = 0
-    foreach ($nameKey in @($ifeoW.GetSubKeyNames())) {
-        if ($onlyThese -and -not $onlyThese.ContainsKey($nameKey.ToLowerInvariant())) { continue }
-        $sub = $ifeoW.OpenSubKey($nameKey)
-        $stamp = $null
-        if ($sub) { $stamp = $sub.GetValue($script:Marker); $sub.Close() }
-        if ([string]$stamp -eq '1') {
-            $ifeoW.DeleteSubKeyTree($nameKey)
-            $removed++
+    Write-Line '=== PUP install block ==='
+    Write-Line ("Program names from the catalog: {0}" -f $images.Count)
+    $shown = 0
+    foreach ($row in ($images | Sort-Object Id, Image)) {
+        Write-PupBlockLog ("  {0}  {1}" -f $row.Id, $row.Image)
+        if ($shown -lt $script:PreviewLimit) {
+            Write-Line ("  {0}  {1}" -f $row.Id, $row.Image)
+            $shown++
         }
     }
-    $left = 0
-    foreach ($nameKey in @($ifeoW.GetSubKeyNames())) {
-        $sub = $ifeoW.OpenSubKey($nameKey)
-        $stamp = $null
-        if ($sub) { $stamp = $sub.GetValue($script:Marker); $sub.Close() }
-        if ([string]$stamp -eq '1') { $left++ }
+    if ($images.Count -gt $shown) {
+        Write-Line ("... {0} more name(s) in the log" -f ($images.Count - $shown))
+    }
+    if ($images.Count -eq 0) {
+        Write-Line 'Result: the selected families have no literal program names to block.'
+        Complete-PupBlockRun -Code 1 -Headline 'ERROR'
+        return
+    }
+
+    $ifeo = Get-IfeoKey -Writable $false
+    $armed = 0
+    foreach ($row in $images) {
+        if (-not $ifeo) { break }
+        $sub = $ifeo.OpenSubKey($row.Image)
+        if (-not $sub) { continue }
+        $stamp = $sub.GetValue($script:Marker)
+        $sub.Close()
+        if ([string]$stamp -eq '1') { $armed++ }    }
+    if ($ifeo) { $ifeo.Close() }
+    Write-Line "Already blocked by this script: $armed"
+    if (-not $CheckOnly -and -not (Test-IsAdmin)) {
+        Write-Line 'Result: Run elevated. Blocking a program name requires an administrator.'
+        Complete-PupBlockRun -Code 1 -Headline 'ERROR'
+        return
+    }
+
+    if ($CheckOnly) {
+        Write-Line 'Result: no changes. -Enable stops these programs and shows the warning.'
+        Complete-PupBlockRun -Code 0 -Headline 'CHECK'
+        return
+    }
+
+    if ($Disable) {
+        $onlyThese = $null
+        if ($Name) {
+            $onlyThese = @{}
+            foreach ($row in $images) { $onlyThese[$row.Image.ToLowerInvariant()] = $true }
+        }
+        $ifeoW = Get-IfeoKey -Writable $true
+        $removed = 0
+        foreach ($nameKey in @($ifeoW.GetSubKeyNames())) {
+            if ($onlyThese -and -not $onlyThese.ContainsKey($nameKey.ToLowerInvariant())) { continue }
+            $sub = $ifeoW.OpenSubKey($nameKey)
+            $stamp = $null
+            if ($sub) { $stamp = $sub.GetValue($script:Marker); $sub.Close() }
+            if ([string]$stamp -eq '1') {
+                $ifeoW.DeleteSubKeyTree($nameKey)
+                $removed++
+            }
+        }
+        $left = 0
+        foreach ($nameKey in @($ifeoW.GetSubKeyNames())) {
+            $sub = $ifeoW.OpenSubKey($nameKey)
+            $stamp = $null
+            if ($sub) { $stamp = $sub.GetValue($script:Marker); $sub.Close() }
+            if ([string]$stamp -eq '1') { $left++ }
+        }
+        $ifeoW.Close()
+        if ($left -eq 0) {
+            if (Test-Path -LiteralPath $script:Warner) { Remove-Item -LiteralPath $script:Warner -Force }
+            if (Test-Path -LiteralPath $script:ListPath) { Remove-Item -LiteralPath $script:ListPath -Force }
+        }
+        Write-Line "Removed $removed block entries. Still blocked: $left."
+        if ($left -eq 0) { Write-Line 'Result: those programs can run again.' }
+        else { Write-Line 'Result: the selected names can run again. Other catalog blocks are still on.' }
+        Complete-PupBlockRun -Code 2 -Headline 'DISABLED'
+        return
+    }
+
+    if (-not (Test-Path -LiteralPath $script:Root)) {
+        New-Item -ItemType Directory -Path $script:Root -Force | Out-Null
+    }
+    Write-Warner
+    $images | Export-Csv -LiteralPath $script:ListPath -NoTypeInformation -Encoding ASCII
+    $cmd = Get-DebuggerCommand
+    $ifeoW = Get-IfeoKey -Writable $true
+    $added = 0
+    $skipped = 0
+    foreach ($row in $images) {
+        $existing = $ifeoW.OpenSubKey($row.Image)
+        if ($existing) {
+            $stamp = [string]$existing.GetValue($script:Marker)
+            $debugger = [string]$existing.GetValue('Debugger')
+            $existing.Close()
+            if ($debugger -and $stamp -ne '1') {
+                Write-PupBlockLog ("Skip {0}: another debugger is already set." -f $row.Image)
+                Write-Line ("Skip {0}: another debugger is already set." -f $row.Image)
+                $skipped++
+                continue
+            }
+        }
+        $sub = $ifeoW.CreateSubKey($row.Image)
+        $sub.SetValue('Debugger', $cmd, [Microsoft.Win32.RegistryValueKind]::String)
+        $sub.SetValue($script:Marker, 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $sub.SetValue('PupFamily', $row.Id, [Microsoft.Win32.RegistryValueKind]::String)
+        $sub.Close()
+        $added++
     }
     $ifeoW.Close()
-    if ($left -eq 0) {
-        if (Test-Path -LiteralPath $script:Warner) { Remove-Item -LiteralPath $script:Warner -Force }
-        if (Test-Path -LiteralPath $script:ListPath) { Remove-Item -LiteralPath $script:ListPath -Force }
-    }
-    Write-Line "Removed $removed block entries. Still blocked: $left."
-    if ($left -eq 0) { Write-Line 'Result: those programs can run again.' }
-    else { Write-Line 'Result: the selected names can run again. Other catalog blocks are still on.' }
-    $script:ExitCode = 2
-    if ($Exit) { exit $script:ExitCode }
-    return
+    Write-Line "Blocked: $added   left alone: $skipped"
+    Write-Line "Warning: $($script:Warner)"
+    Write-Line 'Result: those program names will not start. Re-run -Enable after the catalog changes.'
+    Complete-PupBlockRun -Code 0 -Headline 'ARMED'
 }
-
-Write-Warner
-$images | Export-Csv -LiteralPath $script:ListPath -NoTypeInformation -Encoding ASCII
-$cmd = Get-DebuggerCommand
-$ifeoW = Get-IfeoKey -Writable $true
-$added = 0
-$skipped = 0
-foreach ($row in $images) {
-    $existing = $ifeoW.OpenSubKey($row.Image)
-    if ($existing) {
-        $stamp = [string]$existing.GetValue($script:Marker)
-        $debugger = [string]$existing.GetValue('Debugger')
-        $existing.Close()
-        if ($debugger -and $stamp -ne '1') {
-            Write-Line "Skip $($row.Image): another debugger is already set."
-            $skipped++
-            continue
-        }
-    }
-    $sub = $ifeoW.CreateSubKey($row.Image)
-    $sub.SetValue('Debugger', $cmd, [Microsoft.Win32.RegistryValueKind]::String)
-    $sub.SetValue($script:Marker, 1, [Microsoft.Win32.RegistryValueKind]::DWord)
-    $sub.SetValue('PupFamily', $row.Id, [Microsoft.Win32.RegistryValueKind]::String)
-    $sub.Close()
-    $added++
+catch {
+    Write-Line ("ERROR: {0}" -f $_.Exception.Message)
+    Complete-PupBlockRun -Code 1 -Headline 'ERROR'
 }
-$ifeoW.Close()
-Write-Line "Blocked: $added   left alone: $skipped"
-Write-Line "Warning: $($script:Warner)"
-Write-Line 'Result: those program names will not start. The person who opens one sees a warning. Re-run -Enable after the catalog changes.'
-if ($Exit) { exit 0 }

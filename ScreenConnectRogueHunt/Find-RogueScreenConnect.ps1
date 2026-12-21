@@ -70,6 +70,133 @@ param(
     [switch]$Exit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'ScreenConnectRogueHunt'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'CLEAN'; 1 = 'REVIEW'; 2 = 'ROGUE_PRESENT' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 $AllowedInstanceIds = @($AllowedInstanceIds | ForEach-Object { $_.ToLower() })
@@ -91,9 +218,10 @@ function Test-ScShouldExitProcess {
 
 function Complete-ScHunt {
     param([Parameter(Mandatory)][int]$Code)
+    Write-ScResult -Code $Code
     if ($FromTask) { Clear-ScRemovalTask }
     $global:LASTEXITCODE = $Code
-    if (Test-ScShouldExitProcess) { exit $Code }
+    if (Test-ScShouldExitProcess) { Write-ScResult -Code $Code; exit $Code }
 }
 
 function Get-ScInstanceIds([string]$Text) {
@@ -452,7 +580,7 @@ function Wait-ScProcess {
         try { $Process.Refresh() } catch { break }
     }
     if (-not $Process.HasExited) {
-        Write-Host "Timed out after $Seconds seconds. Stopping pid $($Process.Id)."
+        Write-ScHost "Timed out after $Seconds seconds. Stopping pid $($Process.Id)."
         try { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue } catch { }
         return 1
     }
@@ -464,13 +592,13 @@ function Invoke-ScUninstallCommand {
     if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $null }
     $CommandLine = $CommandLine.Trim()
     if (Test-ScAllowedText $CommandLine) {
-        Write-Host 'Skipped an uninstall command that names an allow-listed instance.'
+        Write-ScHost 'Skipped an uninstall command that names an allow-listed instance.'
         return 1
     }
     if ($CommandLine -match '(?i)msiexec(?:\.exe)?"?\s+/(?:x|i)\s*(\{[0-9a-fA-F-]+\})') {
         $guid = $Matches[1]
         $msiexec = Get-ScNativePath 'msiexec.exe'
-        Write-Host "msiexec /X$guid /qn /norestart"
+        Write-ScHost "msiexec /X$guid /qn /norestart"
         $proc = Start-Process -FilePath $msiexec -ArgumentList @("/X$guid", '/qn', '/norestart') -PassThru -WindowStyle Hidden
         return (Wait-ScProcess -Process $proc -Seconds 180)
     }
@@ -485,15 +613,15 @@ function Invoke-ScUninstallCommand {
         $rest = $Matches[2]
     }
     if (-not $exe) {
-        Write-Host "Unrecognized uninstall command: $CommandLine"
+        Write-ScHost "Unrecognized uninstall command: $CommandLine"
         return 1
     }
     if (-not (Test-Path -LiteralPath $exe)) {
-        Write-Host "Uninstall program is already gone: $exe"
+        Write-ScHost "Uninstall program is already gone: $exe"
         return 1605
     }
     if (Test-ScAllowedText $exe) {
-        Write-Host "Skipped an uninstall program under an allow-listed instance: $exe"
+        Write-ScHost "Skipped an uninstall program under an allow-listed instance: $exe"
         return 1
     }
     $tokens = @()
@@ -507,7 +635,7 @@ function Invoke-ScUninstallCommand {
     if (-not $hasUninstall) { $tokens = @('uninstall') + $tokens }
     $joined = $tokens -join ' '
     if ($joined -notmatch '(?i)(/quiet|/qn|(^|\s)/s(\s|$)|-quiet|--quiet)') { $tokens += '/quiet' }
-    Write-Host ("Running $exe " + ($tokens -join ' '))
+    Write-ScHost ("Running $exe " + ($tokens -join ' '))
     $proc = Start-Process -FilePath $exe -ArgumentList $tokens -PassThru -WindowStyle Hidden
     return (Wait-ScProcess -Process $proc -Seconds 120)
 }
@@ -532,7 +660,7 @@ function Stop-ScRogueProcesses {
         $hit = (Test-ScIdToken $blob $Id) -or $under
         if (-not $hit) { return }
         if ($blob -notmatch $ScPattern -and -not $under) { return }
-        Write-Host "Stopping process $($_.ProcessId) $($_.Name)"
+        Write-ScHost "Stopping process $($_.ProcessId) $($_.Name)"
         $taskkill = Get-ScNativePath 'taskkill.exe'
         & $taskkill /F /PID $_.ProcessId | Out-Null
     }
@@ -542,19 +670,19 @@ function Remove-ScArpKey {
     param($Hit)
     $blob = "$($Hit.DisplayName) $($Hit.UninstallString) $($Hit.SubKey)"
     if (Test-ScAllowedText $blob) {
-        Write-Host "Refusing to delete an uninstall key that names an allow-listed instance."
+        Write-ScHost "Refusing to delete an uninstall key that names an allow-listed instance."
         return
     }
     $hive = [Microsoft.Win32.RegistryHive]::LocalMachine
     if ($Hit.Hive -eq 'Users') { $hive = [Microsoft.Win32.RegistryHive]::Users }
     try {
         $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $Hit.View)
-        Write-Host "Removing stale uninstall key $($Hit.SubKey)"
+        Write-ScHost "Removing stale uninstall key $($Hit.SubKey)"
         $base.DeleteSubKeyTree($Hit.SubKey, $false)
         $base.Close()
     }
     catch {
-        Write-Host "Could not remove uninstall key $($Hit.SubKey): $($_.Exception.Message)"
+        Write-ScHost "Could not remove uninstall key $($Hit.SubKey): $($_.Exception.Message)"
     }
 }
 
@@ -581,8 +709,8 @@ function Remove-ScRunValues {
                     if (Test-ScAllowedText $blob) { continue }
                     if (-not (Test-ScIdToken $blob $Id)) { continue }
                     if ($blob -notmatch $ScPattern) { continue }
-                    Write-Host "Removing Run value $valueName"
-                    try { $k.DeleteValue($valueName, $false) } catch { Write-Host $_.Exception.Message }
+                    Write-ScHost "Removing Run value $valueName"
+                    try { $k.DeleteValue($valueName, $false) } catch { Write-ScHost $_.Exception.Message }
                 }
                 $k.Close()
             }
@@ -606,8 +734,8 @@ function Remove-ScRunValues {
                     if (Test-ScAllowedText $blob) { continue }
                     if (-not (Test-ScIdToken $blob $Id)) { continue }
                     if ($blob -notmatch $ScPattern) { continue }
-                    Write-Host "Removing Run value $valueName"
-                    try { $k.DeleteValue($valueName, $false) } catch { Write-Host $_.Exception.Message }
+                    Write-ScHost "Removing Run value $valueName"
+                    try { $k.DeleteValue($valueName, $false) } catch { Write-ScHost $_.Exception.Message }
                 }
                 $k.Close()
             }
@@ -626,11 +754,11 @@ function Remove-ScTasks {
         if (Test-ScAllowedText $blob) { return }
         if (-not (Test-ScIdToken $blob $Id)) { return }
         if ($blob -notmatch $ScPattern) { return }
-        Write-Host "Removing scheduled task $($_.TaskPath)$($_.TaskName)"
+        Write-ScHost "Removing scheduled task $($_.TaskPath)$($_.TaskName)"
         try {
             Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
         }
-        catch { Write-Host $_.Exception.Message }
+        catch { Write-ScHost $_.Exception.Message }
     }
 }
 
@@ -650,8 +778,8 @@ function Remove-ScEventProviders {
                 if (Test-ScAllowedText $name) { continue }
                 if (-not (Test-ScIdToken $name $Id)) { continue }
                 if ($name -notmatch $ScPattern) { continue }
-                Write-Host "Removing event source $name"
-                try { $hklm.DeleteSubKeyTree("$rel\$name", $false) } catch { Write-Host $_.Exception.Message }
+                Write-ScHost "Removing event source $name"
+                try { $hklm.DeleteSubKeyTree("$rel\$name", $false) } catch { Write-ScHost $_.Exception.Message }
             }
             $root.Close()
         }
@@ -668,8 +796,8 @@ function Remove-ScEventProviders {
                 if (Test-ScAllowedText $blob) { continue }
                 if (-not (Test-ScIdToken $blob $Id)) { continue }
                 if ($blob -notmatch $ScPattern) { continue }
-                Write-Host "Removing event publisher $guid"
-                try { $hklm.DeleteSubKeyTree("$pubRel\$guid", $false) } catch { Write-Host $_.Exception.Message }
+                Write-ScHost "Removing event publisher $guid"
+                try { $hklm.DeleteSubKeyTree("$pubRel\$guid", $false) } catch { Write-ScHost $_.Exception.Message }
             }
             $pubs.Close()
         }
@@ -704,16 +832,16 @@ function Remove-ScRogueInstall {
     param([string]$Id)
     $id = $Id.ToLower()
     if ($AllowedInstanceIds -contains $id) {
-        Write-Host "Refusing to remove allow-listed $id" -ForegroundColor Yellow
+        Write-ScHost "Refusing to remove allow-listed $id" -ForegroundColor Yellow
         return
     }
-    Write-Host ''
-    Write-Host "Removing ROGUE $id" -ForegroundColor Red
+    Write-ScHost ''
+    Write-ScHost "Removing ROGUE $id" -ForegroundColor Red
     $dirs = New-Object 'System.Collections.Generic.HashSet[string]'
     $files = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($dir in @(Get-ScNamedInstallDirs -Id $id)) {
         if (Test-ScDirUsedByAllowed $dir) {
-            Write-Host "Keeping folder $dir because an allow-listed client uses it."
+            Write-ScHost "Keeping folder $dir because an allow-listed client uses it."
             continue
         }
         Add-ScDirTarget -Set $dirs -Dir $dir -Id $id
@@ -724,7 +852,7 @@ function Remove-ScRogueInstall {
         if (-not $exe) { continue }
         $parent = Split-Path -Path $exe -Parent
         if (Test-ScDirUsedByAllowed $parent) {
-            Write-Host "Keeping folder $parent because an allow-listed client uses it."
+            Write-ScHost "Keeping folder $parent because an allow-listed client uses it."
         }
         elseif (Test-ScSafeDeleteDir -Dir $parent -Id $id -ServiceImage) { Add-ScDirTarget -Set $dirs -Dir $parent -Id $id -ServiceImage }
         elseif (Test-ScSafeDeleteFile $exe) {
@@ -750,12 +878,12 @@ function Remove-ScRogueInstall {
     foreach ($file in $files) { [void]$fileList.Add($file) }
     $sc = Get-ScNativePath 'sc.exe'
     foreach ($svc in $services) {
-        Write-Host "Disabling service $($svc.Name)"
+        Write-ScHost "Disabling service $($svc.Name)"
         & $sc @('config', $svc.Name, 'start=', 'disabled') | Out-Null
     }
     Stop-ScRogueProcesses -Id $id -Dirs $dirList -Files $fileList
     foreach ($svc in $services) {
-        Write-Host "Stopping service $($svc.Name)"
+        Write-ScHost "Stopping service $($svc.Name)"
         & $sc @('stop', $svc.Name) | Out-Null
     }
     Start-Sleep -Seconds 2
@@ -766,35 +894,35 @@ function Remove-ScRogueInstall {
         if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
         if (-not $ran.Add($cmd.Trim().ToLower())) { continue }
         $code = Invoke-ScUninstallCommand -CommandLine $cmd
-        Write-Host "Uninstall exit $code ($($hit.DisplayName))"
+        Write-ScHost "Uninstall exit $code ($($hit.DisplayName))"
     }
     Stop-ScRogueProcesses -Id $id -Dirs $dirList -Files $fileList
     foreach ($svc in $services) {
-        Write-Host "Deleting service $($svc.Name)"
+        Write-ScHost "Deleting service $($svc.Name)"
         & $sc @('delete', $svc.Name) | Out-Null
         if ($LASTEXITCODE -eq 1072) {
-            Write-Host "Service $($svc.Name) is marked for deletion and goes away at the next restart."
+            Write-ScHost "Service $($svc.Name) is marked for deletion and goes away at the next restart."
         }
         elseif ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1060) {
-            Write-Host "sc delete $($svc.Name) exited $LASTEXITCODE"
+            Write-ScHost "sc delete $($svc.Name) exited $LASTEXITCODE"
         }
     }
     foreach ($dir in ($dirList | Sort-Object Length -Descending)) {
         if (-not (Test-Path -LiteralPath $dir)) { continue }
         if (-not (Test-ScSafeDeleteDir -Dir $dir -Id $id -ServiceImage)) { continue }
-        Write-Host "Removing folder $dir"
-        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue } catch { Write-Host $_.Exception.Message }
+        Write-ScHost "Removing folder $dir"
+        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue } catch { Write-ScHost $_.Exception.Message }
         if (Test-Path -LiteralPath $dir) {
             $attrib = Get-ScNativePath 'attrib.exe'
             & $attrib -R -S -H "$dir\*" /S /D | Out-Null
-            try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue } catch { Write-Host $_.Exception.Message }
+            try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue } catch { Write-ScHost $_.Exception.Message }
         }
     }
     foreach ($file in $fileList) {
         if (-not (Test-Path -LiteralPath $file)) { continue }
         if (-not (Test-ScSafeDeleteFile $file)) { continue }
-        Write-Host "Removing file $file"
-        try { Remove-Item -LiteralPath $file -Force -ErrorAction Continue } catch { Write-Host $_.Exception.Message }
+        Write-ScHost "Removing file $file"
+        try { Remove-Item -LiteralPath $file -Force -ErrorAction Continue } catch { Write-ScHost $_.Exception.Message }
     }
     Remove-ScRunValues -Id $id
     Remove-ScTasks -Id $id
@@ -885,7 +1013,7 @@ function Start-ScDetachedRemoval {
         return $true
     }
     catch {
-        Write-Host "Detached removal did not start: $($_.Exception.Message)"
+        Write-ScHost "Detached removal did not start: $($_.Exception.Message)"
         Clear-ScRemovalTask
         return $false
     }
@@ -913,7 +1041,7 @@ if (-not $isAdmin) {
     Write-Warning 'Not elevated. Other users'' processes and some profile folders will be missed.'
 }
 
-Write-Host "Scanning $env:COMPUTERNAME for ScreenConnect instance IDs..."
+Write-ScHost "Scanning $env:COMPUTERNAME for ScreenConnect instance IDs..."
 
 # Services (registry, including entries hidden from the SCM)
 try {
@@ -1130,40 +1258,40 @@ $rows = @($rows | Sort-Object @{ e = { $order[$_.Verdict] } }, Id)
 
 $versionSkew = @($rows | Where-Object { @($_.Versions -split ',\s*' | Where-Object { $_ }).Count -gt 1 }).Count
 $noId = $NoIdSet.Count
-Write-Host ''
+Write-ScHost ''
 if ($rows.Count -eq 0 -and $noId -eq 0) {
-    Write-Host 'No ScreenConnect instance IDs found.' -ForegroundColor Green
+    Write-ScHost 'No ScreenConnect instance IDs found.' -ForegroundColor Green
 }
 foreach ($row in $rows) {
     $color = if ($row.Verdict -eq 'ROGUE') { 'Red' } elseif ($row.Verdict -eq 'History') { 'Yellow' } else { 'Green' }
     $suffix = if ($row.Versions) { "  $($row.Versions)" } else { '' }
     if ($row.Verdict -eq 'History' -and -not $suffix) { $suffix = '  (event history only)' }
-    Write-Host ("{0,-12} {1}{2}" -f $row.Verdict, $row.Id, $suffix) -ForegroundColor $color
+    Write-ScHost ("{0,-12} {1}{2}" -f $row.Verdict, $row.Id, $suffix) -ForegroundColor $color
 }
 if ($noId -gt 0) {
-    Write-Host ("{0,-12} (no instance id) x{1}" -f 'Review', $noId) -ForegroundColor Yellow
+    Write-ScHost ("{0,-12} (no instance id) x{1}" -f 'Review', $noId) -ForegroundColor Yellow
 }
 
 $rogue = @($rows | Where-Object Verdict -eq 'ROGUE').Count
 $auth = @($rows | Where-Object Verdict -eq 'Authorized').Count
 $history = @($rows | Where-Object Verdict -eq 'History').Count
-Write-Host ''
-Write-Host "Summary ${env:COMPUTERNAME}: ROGUE=$rogue  Authorized=$auth  History=$history  ReviewNoId=$noId" -ForegroundColor Cyan
+Write-ScHost ''
+Write-ScHost "Summary ${env:COMPUTERNAME}: ROGUE=$rogue  Authorized=$auth  History=$history  ReviewNoId=$noId" -ForegroundColor Cyan
 
 if ($OutCsv) {
     $rows | Select-Object @{ n = 'Computer'; e = { $env:COMPUTERNAME } }, Verdict, Id, Versions |
         Export-Csv -LiteralPath $OutCsv -NoTypeInformation -Encoding UTF8
-    Write-Host "Wrote $OutCsv"
+    Write-ScHost "Wrote $OutCsv"
 }
 
 if ($rogue -gt 0 -and (-not $Remediate -or $CheckOnly)) {
-    Write-Host 'Scan only. Run again with -Remediate to remove rogue installs. Allow-listed IDs are kept.'
+    Write-ScHost 'Scan only. Run again with -Remediate to remove rogue installs. Allow-listed IDs are kept.'
 }
 
 $code = 0
 if ($Remediate -and -not $CheckOnly -and $rogue -gt 0) {
     if (-not $isAdmin) {
-        Write-Host 'Not elevated. Rogue installs were not removed.' -ForegroundColor Yellow
+        Write-ScHost 'Not elevated. Rogue installs were not removed.' -ForegroundColor Yellow
         $code = 2
     }
     else {
@@ -1177,22 +1305,22 @@ if ($Remediate -and -not $CheckOnly -and $rogue -gt 0) {
         if ($hosted) {
             $definition = $MyInvocation.MyCommand.Definition
             if (Start-ScDetachedRemoval -ScriptBody $definition) {
-                Write-Host 'This session is a rogue client. Removal was handed to scheduled task RemoveRogueScClient and continues after this connection drops.'
-                Write-Host 'Log: C:\Windows\Temp\Remove-RogueScClient.log'
+                Write-ScHost 'This session is a rogue client. Removal was handed to scheduled task RemoveRogueScClient and continues after this connection drops.'
+                Write-ScHost 'Log: C:\Windows\Temp\Remove-RogueScClient.log'
                 $code = 0
                 $hosted = $true
             }
             else {
-                Write-Host 'Could not start a detached removal. Removing in this session. The connection may drop.' -ForegroundColor Yellow
+                Write-ScHost 'Could not start a detached removal. Removing in this session. The connection may drop.' -ForegroundColor Yellow
                 $hosted = $false
             }
         }
         if (-not $hosted) {
-            foreach ($allowed in $AllowedInstanceIds) { Write-Host "Keeping allow-listed $allowed" -ForegroundColor Green }
+            foreach ($allowed in $AllowedInstanceIds) { Write-ScHost "Keeping allow-listed $allowed" -ForegroundColor Green }
             $planned = @{}
             foreach ($id in $rogueIds) {
                 if ($AllowedInstanceIds -contains $id) {
-                    Write-Host "Refusing to remove allow-listed $id" -ForegroundColor Yellow
+                    Write-ScHost "Refusing to remove allow-listed $id" -ForegroundColor Yellow
                     continue
                 }
                 $planned[$id] = @(Remove-ScRogueInstall -Id $id)
@@ -1203,10 +1331,10 @@ if ($Remediate -and -not $CheckOnly -and $rogue -gt 0) {
                 $live = @(Get-ScLiveEvidence -Id $id -PlannedDirs @($planned[$id]))
                 if ($live.Count -gt 0) {
                     $left++
-                    Write-Host "Still present ${id}:" -ForegroundColor Red
-                    $live | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+                    Write-ScHost "Still present ${id}:" -ForegroundColor Red
+                    $live | ForEach-Object { Write-ScHost "  $_" -ForegroundColor Red }
                 }
-                else { Write-Host "Removed $id" -ForegroundColor Green }
+                else { Write-ScHost "Removed $id" -ForegroundColor Green }
             }
             if ($left -gt 0) { $code = 2 }
             elseif ($noId -gt 0 -or $versionSkew -gt 0 -or $history -gt 0) { $code = 1 }
@@ -1219,6 +1347,6 @@ elseif ($noId -gt 0 -or $versionSkew -gt 0 -or $history -gt 0) { $code = 1 }
 else { $code = 0 }
 
 if ($Remediate -and -not $CheckOnly -and $rogue -eq 0) {
-    Write-Host 'No rogue installs to remove.'
+    Write-ScHost 'No rogue installs to remove.'
 }
 Complete-ScHunt -Code $code

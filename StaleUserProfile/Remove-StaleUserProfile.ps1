@@ -61,6 +61,133 @@ param(
     [switch]$Exit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'StaleUserProfile'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'CLEAN'; 1 = 'STALE_PROFILES'; 2 = 'ERROR' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -75,8 +202,9 @@ function Test-StaleShouldExit {
 
 function Complete-StaleRun {
     param([Parameter(Mandatory = $true)][int]$Code)
+    Write-ScResult -Code $Code
     $global:LASTEXITCODE = $Code
-    if (Test-StaleShouldExit) { exit $Code }
+    if (Test-StaleShouldExit) { Write-ScResult -Code $Code; exit $Code }
 }
 
 function Test-StaleAdmin {
@@ -259,7 +387,7 @@ try {
         }
     }
     if (-not $cutoff) {
-        Write-Output 'Age must be 1 to 3650 days, 1 to 520 weeks, or 1 to 120 months. Nothing was deleted.'
+        Write-ScHost 'Age must be 1 to 3650 days, 1 to 520 weeks, or 1 to 120 months. Nothing was deleted.'
         Complete-StaleRun -Code 2
         return
     }
@@ -272,12 +400,12 @@ try {
         $adminSids = @(Get-StaleAdminSids)
     } catch {
         $adminKnown = $false
-        Write-Output ("Could not read the local Administrators group: {0}" -f $_.Exception.Message)
+        Write-ScHost ("Could not read the local Administrators group: {0}" -f $_.Exception.Message)
     }
 
-    Write-Output ("Stale user profiles. Last logoff or NTUSER.DAT before {0:yyyy-MM-dd} ({1})." -f $cutoff, $ageLabel)
+    Write-ScHost ("Stale user profiles. Last logoff or NTUSER.DAT before {0:yyyy-MM-dd} ({1})." -f $cutoff, $ageLabel)
     if (-not $elevated) {
-        Write-Output 'This window is not elevated. The list can be incomplete, and nothing will be deleted.'
+        Write-ScHost 'This window is not elevated. The list can be incomplete, and nothing will be deleted.'
     }
 
     $rows = @(Get-StaleRows -Cutoff $cutoff -AdminSids $adminSids -AdminKnown $adminKnown)
@@ -285,25 +413,25 @@ try {
     $keepRows = @($rows | Where-Object { $_.Action -eq 'Keep' })
 
     if ($removeRows.Count -eq 0) {
-        Write-Output 'Would remove: none'
+        Write-ScHost 'Would remove: none'
     } else {
-        Write-Output ("Would remove: {0}" -f $removeRows.Count)
+        Write-ScHost ("Would remove: {0}" -f $removeRows.Count)
         foreach ($row in $rows) {
             if ($row.Action -ne 'Remove') { continue }
             $when = 'unknown'
             if ($row.LastUse) { $when = '{0:yyyy-MM-dd}' -f $row.LastUse }
             $size = Format-StaleSize (Get-StaleFolderBytes $row.Path)
-            Write-Output ("  {0}  {1}  {2} {3}  {4}" -f $row.Name, $row.Path, $row.Source, $when, $size)
+            Write-ScHost ("  {0}  {1}  {2} {3}  {4}" -f $row.Name, $row.Path, $row.Source, $when, $size)
         }
     }
-    Write-Output ("Keep: {0}" -f $keepRows.Count)
+    Write-ScHost ("Keep: {0}" -f $keepRows.Count)
     foreach ($row in $rows) {
         if ($row.Action -ne 'Keep') { continue }
         $when = 'unknown'
         if ($row.LastUse) { $when = '{0:yyyy-MM-dd}' -f $row.LastUse }
-        Write-Output ("  {0}  {1}  {2}  {3} {4}" -f $row.Name, $row.Path, $row.Reason, $row.Source, $when)
+        Write-ScHost ("  {0}  {1}  {2}  {3} {4}" -f $row.Name, $row.Path, $row.Reason, $row.Source, $when)
     }
-    Write-Output 'User accounts are not deleted. A removed profile is created again at the next sign-in.'
+    Write-ScHost 'User accounts are not deleted. A removed profile is created again at the next sign-in.'
 
     if (-not $remove) {
         if ($removeRows.Count -gt 0) { Complete-StaleRun -Code 1; return }
@@ -311,7 +439,7 @@ try {
         return
     }
     if (-not $elevated -or -not $adminKnown) {
-        Write-Output 'Nothing was deleted.'
+        Write-ScHost 'Nothing was deleted.'
         Complete-StaleRun -Code 2
         return
     }
@@ -321,27 +449,27 @@ try {
     foreach ($row in $removeRows) {
         $live = Get-CimInstance -ClassName Win32_UserProfile -Filter ("SID='{0}'" -f ($row.Sid -replace "'", "''")) -ErrorAction SilentlyContinue
         if (-not $live) {
-            Write-Output ("Already gone: {0}" -f $row.Path)
+            Write-ScHost ("Already gone: {0}" -f $row.Path)
             continue
         }
         if ($live.Loaded) {
-            Write-Output ("Skipped, signed in now: {0}" -f $row.Path)
+            Write-ScHost ("Skipped, signed in now: {0}" -f $row.Path)
             $failed++
             continue
         }
         try {
             Remove-CimInstance -InputObject $live
-            Write-Output ("Removed: {0}" -f $row.Path)
+            Write-ScHost ("Removed: {0}" -f $row.Path)
             $removed++
         } catch {
-            Write-Output ("Failed: {0}  {1}" -f $row.Path, $_.Exception.Message)
+            Write-ScHost ("Failed: {0}  {1}" -f $row.Path, $_.Exception.Message)
             $failed++
         }
     }
-    Write-Output ("Removed {0}. Failed {1}." -f $removed, $failed)
+    Write-ScHost ("Removed {0}. Failed {1}." -f $removed, $failed)
     if ($failed -gt 0) { Complete-StaleRun -Code 2; return }
     Complete-StaleRun -Code 0
 } catch {
-    Write-Output ("Stale profile cleanup failed: {0}" -f $_.Exception.Message)
+    Write-ScHost ("Stale profile cleanup failed: {0}" -f $_.Exception.Message)
     Complete-StaleRun -Code 2
 }

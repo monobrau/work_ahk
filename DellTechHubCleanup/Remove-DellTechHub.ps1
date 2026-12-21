@@ -24,6 +24,133 @@ param(
     [switch]$Exit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'DellTechHubCleanup'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'CLEAN'; 1 = 'PRESENT'; 2 = 'REMNANTS_PRESENT' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 Set-StrictMode -Off
 $ErrorActionPreference = 'SilentlyContinue'
 $script:ExitCode = 0
@@ -111,14 +238,14 @@ function Invoke-ArpUninstall {
     $raw = [string]$Entry.QuietUninstallString
     if (-not $raw) { $raw = [string]$Entry.UninstallString }
     if (-not $raw) {
-        Write-Output ("No uninstall string: " + $name)
+        Write-ScHost ("No uninstall string: " + $name)
         return
     }
-    Write-Output ("Uninstalling " + $name)
+    Write-ScHost ("Uninstalling " + $name)
     if ($raw -match '(?i)msiexec' -and $raw -match '\{[0-9A-Fa-f-]{36}\}') {
         $guid = $Matches[0]
         $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/x $guid /qn /norestart" -Wait -PassThru
-        Write-Output ("msiexec /x $guid exit " + [string]$p.ExitCode)
+        Write-ScHost ("msiexec /x $guid exit " + [string]$p.ExitCode)
         return
     }
     $exe = $null
@@ -135,20 +262,20 @@ function Invoke-ArpUninstall {
         $arg = ($arg + ' /S /quiet /norestart').Trim()
     }
     if (-not (Test-Path -LiteralPath $exe)) {
-        Write-Output ("Uninstall exe missing: " + $exe)
+        Write-ScHost ("Uninstall exe missing: " + $exe)
         return
     }
     $p = Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru -ErrorAction SilentlyContinue
-    if ($p) { Write-Output ("Uninstall exit " + [string]$p.ExitCode + " " + $name) }
+    if ($p) { Write-ScHost ("Uninstall exit " + [string]$p.ExitCode + " " + $name) }
 }
 
 function Stop-RemovalHolders {
     foreach ($s in @(Get-RemovalServices)) {
-        Write-Output ("Stop-Service " + $s.Name)
+        Write-ScHost ("Stop-Service " + $s.Name)
         Stop-Service -Name $s.Name -Force -ErrorAction SilentlyContinue
     }
     foreach ($p in @(Get-RemovalProcesses)) {
-        Write-Output ("taskkill PID " + [string]$p.ProcessId + " " + $p.Name)
+        Write-ScHost ("taskkill PID " + [string]$p.ProcessId + " " + $p.Name)
         & "$env:SystemRoot\System32\taskkill.exe" /F /T /PID $p.ProcessId 2>$null | Out-Null
     }
     foreach ($im in @(
@@ -166,9 +293,9 @@ function Stop-RemovalHolders {
     }
 }
 
-Write-Output '=== Dell TechHub / SupportAssist ==='
+Write-ScHost '=== Dell TechHub / SupportAssist ==='
 if (-not (Test-IsAdmin)) {
-    Write-Output 'WARNING: Not elevated. Scan may be incomplete; Apply needs elevated PowerShell/SYSTEM.'
+    Write-ScHost 'WARNING: Not elevated. Scan may be incomplete; Apply needs elevated PowerShell/SYSTEM.'
 }
 
 $svcList = @(Get-RemovalServices)
@@ -179,70 +306,72 @@ $kept = @(Get-KeptDellArp)
 $procs = @(Get-RemovalProcesses)
 
 if ($svcList.Count -eq 0) {
-    Write-Output 'Target services: none'
+    Write-ScHost 'Target services: none'
 } else {
-    Write-Output ("Target services: " + [string]$svcList.Count)
+    Write-ScHost ("Target services: " + [string]$svcList.Count)
     foreach ($s in $svcList) {
-        Write-Output ("  " + $s.Name + " " + [string]$s.Status)
+        Write-ScHost ("  " + $s.Name + " " + [string]$s.Status)
     }
 }
 
-Write-Output ("ARP TechHub/Core Services: " + [string]$arpTh.Count)
+Write-ScHost ("ARP TechHub/Core Services: " + [string]$arpTh.Count)
 foreach ($e in $arpTh) {
-    Write-Output ("  " + $e.DisplayName + " " + [string]$e.DisplayVersion)
+    Write-ScHost ("  " + $e.DisplayName + " " + [string]$e.DisplayVersion)
 }
 
-Write-Output ("ARP SupportAssist (will uninstall): " + [string]$arpSa.Count)
+Write-ScHost ("ARP SupportAssist (will uninstall): " + [string]$arpSa.Count)
 foreach ($e in $arpSa) {
-    Write-Output ("  " + $e.DisplayName + " " + [string]$e.DisplayVersion)
+    Write-ScHost ("  " + $e.DisplayName + " " + [string]$e.DisplayVersion)
 }
 
-Write-Output ("Dell Update / OS Recovery (kept): " + [string]$kept.Count)
+Write-ScHost ("Dell Update / OS Recovery (kept): " + [string]$kept.Count)
 foreach ($e in $kept) {
-    Write-Output ("  " + $e.DisplayName + " " + [string]$e.DisplayVersion)
+    Write-ScHost ("  " + $e.DisplayName + " " + [string]$e.DisplayVersion)
 }
 
-Write-Output ("Target folders: " + [string]$folders.Count)
-foreach ($d in $folders) { Write-Output ("  " + $d) }
+Write-ScHost ("Target folders: " + [string]$folders.Count)
+foreach ($d in $folders) { Write-ScHost ("  " + $d) }
 
 if ($procs.Count -gt 0) {
-    Write-Output ("Processes: " + [string]$procs.Count)
-    $procs | ForEach-Object { Write-Output ("  " + $_.Name + " PID " + [string]$_.ProcessId) }
+    Write-ScHost ("Processes: " + [string]$procs.Count)
+    $procs | ForEach-Object { Write-ScHost ("  " + $_.Name + " PID " + [string]$_.ProcessId) }
 }
 
 $present = [bool]($svcList.Count -gt 0 -or $folders.Count -gt 0 -or $arpTh.Count -gt 0 -or $arpSa.Count -gt 0)
 if (-not $present) {
-    Write-Output 'TechHub, DTP, and SupportAssist not found.'
+    Write-ScHost 'TechHub, DTP, and SupportAssist not found.'
+    Write-ScResult -Code 0
     if ($Exit) { exit 0 }
     return
 }
 
 if ($CheckOnly -or -not $Remediate) {
-    Write-Output 'Re-run with -Remediate to remove TechHub, DTP, and SupportAssist. Dell Update stays.'
+    Write-ScHost 'Re-run with -Remediate to remove TechHub, DTP, and SupportAssist. Dell Update stays.'
     $script:ExitCode = 1
+    Write-ScResult -Code $script:ExitCode
     if ($Exit) { exit $script:ExitCode }
     return
 }
 
-Write-Output '=== Removing TechHub / DTP / SupportAssist ==='
+Write-ScHost '=== Removing TechHub / DTP / SupportAssist ==='
 Stop-RemovalHolders
 foreach ($e in @($arpTh + $arpSa)) { Invoke-ArpUninstall -Entry $e }
 Stop-RemovalHolders
 
 foreach ($s in @(Get-RemovalServices)) {
-    Write-Output ("sc.exe delete " + $s.Name)
+    Write-ScHost ("sc.exe delete " + $s.Name)
     & "$env:SystemRoot\System32\sc.exe" delete $s.Name | Out-Null
 }
 
 foreach ($d in @(Get-RemovalFolders)) {
-    Write-Output ("Remove " + $d)
+    Write-ScHost ("Remove " + $d)
     Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $d) {
         $left = @(Get-RemovalProcesses | Where-Object { Test-UnderRemovalRoot $_.ExecutablePath })
-        Write-Output ("LOCKED " + $d)
+        Write-ScHost ("LOCKED " + $d)
         if ($left.Count -gt 0) {
-            $left | ForEach-Object { Write-Output ("  still running " + $_.Name + " PID " + [string]$_.ProcessId) }
-            Write-Output 'Reboot, then Apply again.'
+            $left | ForEach-Object { Write-ScHost ("  still running " + $_.Name + " PID " + [string]$_.ProcessId) }
+            Write-ScHost 'Reboot, then Apply again.'
         }
     }
 }
@@ -251,17 +380,18 @@ $svc3 = @(Get-RemovalServices)
 $folders2 = @(Get-RemovalFolders)
 $arpTh2 = @(Get-TechHubArp)
 $arpSa2 = @(Get-SupportAssistArp)
-Write-Output ("Services left: " + [string]$svc3.Count)
-Write-Output ("Folders left: " + [string]$folders2.Count)
-foreach ($d in $folders2) { Write-Output ("  " + $d) }
-Write-Output ("ARP TechHub left: " + [string]$arpTh2.Count)
-Write-Output ("ARP SupportAssist left: " + [string]$arpSa2.Count)
+Write-ScHost ("Services left: " + [string]$svc3.Count)
+Write-ScHost ("Folders left: " + [string]$folders2.Count)
+foreach ($d in $folders2) { Write-ScHost ("  " + $d) }
+Write-ScHost ("ARP TechHub left: " + [string]$arpTh2.Count)
+Write-ScHost ("ARP SupportAssist left: " + [string]$arpSa2.Count)
 
 if ($svc3.Count -gt 0 -or $folders2.Count -gt 0 -or $arpTh2.Count -gt 0 -or $arpSa2.Count -gt 0) {
     $script:ExitCode = 2
 } else {
     $script:ExitCode = 0
-    Write-Output 'TechHub, DTP, and SupportAssist removed. Dell Update was left installed.'
+    Write-ScHost 'TechHub, DTP, and SupportAssist removed. Dell Update was left installed.'
 }
 
+Write-ScResult -Code $script:ExitCode
 if ($Exit) { exit $script:ExitCode }

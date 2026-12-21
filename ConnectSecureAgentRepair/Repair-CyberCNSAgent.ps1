@@ -53,6 +53,8 @@ $script:ExitCode = 0
 $script:ModeLabel = 'check-only'
 $script:LogDir = Join-Path $env:ProgramData 'ConnectSecureAgentRepair\Logs'
 $script:LogFile = $null
+$script:ConsoleBudget = 3200
+$script:ConsoleUsed = 0
 
 # Known v2 + v4 + monitor names, plus leftover dissolvable agent.
 # Discovery also picks up any CyberCNS* / ConnectSecure* service.
@@ -72,16 +74,63 @@ function Write-RepairLog([string]$Message) {
                 New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
             }
             $script:LogFile = Join-Path $script:LogDir ("repair-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+            try {
+                $old = @(Get-ChildItem -LiteralPath $script:LogDir -ErrorAction SilentlyContinue |
+                    Where-Object { -not $_.PSIsContainer -and $_.Name -like 'repair-*.log' } |
+                    Sort-Object LastWriteTime -Descending)
+                if ($old.Count -gt 30) {
+                    $old | Select-Object -Skip 30 | ForEach-Object {
+                        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+            catch { }
         }
         Add-Content -LiteralPath $script:LogFile -Value $Message -Encoding ASCII -ErrorAction SilentlyContinue
     }
     catch { }
 }
 
+function Limit-RepairStdoutLine([string]$Message) {
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt 100) { $line = $line.Substring(0, 97) + '...' }
+    return $line
+}
+
+function Write-RepairHost([string]$Message) {
+    Write-RepairLog $Message
+    $line = Limit-RepairStdoutLine $Message
+    $need = $line.Length + 2
+    if (($script:ConsoleUsed + $need) -gt $script:ConsoleBudget) { return }
+    Write-Output $line
+    $script:ConsoleUsed += $need
+}
+
 function Write-Section([string]$Message) {
     $line = "=== $Message ==="
-    Write-Output $line
-    Write-RepairLog $line
+    Write-RepairHost $line
+}
+
+function Write-CyberCnsServicePreview {
+    param($Services)
+    foreach ($svcRow in @($Services)) {
+        if (-not $svcRow) { continue }
+        $full = ("svc {0} state={1} start={2} path={3}" -f $svcRow.Name, $svcRow.State, $svcRow.StartMode, $svcRow.PathName)
+        Write-RepairLog $full
+        Write-RepairHost ("svc {0} {1} {2}" -f $svcRow.Name, $svcRow.State, $svcRow.StartMode)
+    }
+}
+
+function Write-CyberCnsProcessPreview {
+    param($Processes)
+    foreach ($procRow in @($Processes)) {
+        if (-not $procRow) { continue }
+        $full = ("proc {0} {1} {2}" -f $procRow.Id, $procRow.ProcessName, $procRow.Path)
+        Write-RepairLog $full
+        Write-RepairHost ("proc {0} {1}" -f $procRow.Id, $procRow.ProcessName)
+    }
 }
 
 function Write-RepairResult {
@@ -150,8 +199,7 @@ function Write-ToolOutput([string]$Text) {
     if ([string]::IsNullOrWhiteSpace($Text)) { return }
     $skip = '(does not exist as an installed service|OpenService FAILED 1060|ControlService FAILED 106[12]|DeleteService FAILED 1060|has not been started|unable to find the specified registry key|The process .* not found|not found\.)'
     if ($Text -match $skip) { return }
-    Write-Output $Text
-    Write-RepairLog $Text
+    Write-RepairHost $Text
 }
 
 function Invoke-Sc([string[]]$ScArgs) {
@@ -205,7 +253,7 @@ function Test-CyberCnsServiceRegistry {
 function Remove-RegistryKeyForced([string]$RegPath) {
     if (-not (Test-Path -LiteralPath $RegPath)) { return }
     $winPath = ($RegPath -replace '^HKLM:\\', 'HKLM\')
-    Write-Output ("reg delete /f {0}" -f $winPath)
+    Write-RepairHost ("reg delete /f {0}" -f $winPath)
     Write-RepairLog ("reg delete /f {0}" -f $winPath)
     $out = & reg.exe delete $winPath /f 2>&1 | Out-String
     Write-ToolOutput $out.Trim()
@@ -221,7 +269,7 @@ function Remove-RegistryKeyForced([string]$RegPath) {
         Set-Acl -LiteralPath $RegPath -AclObject $acl
     }
     catch {
-        Write-Output ("ACL/owner {0}: {1}" -f $RegPath, $_.Exception.Message)
+        Write-RepairHost ("ACL/owner {0}: {1}" -f $RegPath, $_.Exception.Message)
     }
     Remove-Item -LiteralPath $RegPath -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $RegPath) {
@@ -229,7 +277,7 @@ function Remove-RegistryKeyForced([string]$RegPath) {
         Write-ToolOutput $out2.Trim()
     }
     if (Test-Path -LiteralPath $RegPath) {
-        Write-Output ("ERROR: still present {0}" -f $RegPath)
+        Write-RepairHost ("ERROR: still present {0}" -f $RegPath)
     }
 }
 
@@ -244,7 +292,7 @@ function Wait-CyberCnsServiceStopped([string]$Name, [int]$TimeoutSeconds = 10) {
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $svc) { return $true }
     if ($svc.Status -eq 'Stopped') { return $true }
-    Write-Output ("WARNING: {0} still {1} after {2}s stop wait" -f $Name, $svc.Status, $TimeoutSeconds)
+    Write-RepairHost ("WARNING: {0} still {1} after {2}s stop wait" -f $Name, $svc.Status, $TimeoutSeconds)
     return $false
 }
 
@@ -272,12 +320,12 @@ function Stop-CyberCnsProcessesForce([int]$TimeoutSeconds = 15) {
         if ($procs.Count -eq 0) { return $true }
 
         foreach ($p in $procs) {
-            Write-Output ("Stop-Process -Force Id={0} Name={1}" -f $p.Id, $p.ProcessName)
+            Write-RepairHost ("Stop-Process -Force Id={0} Name={1}" -f $p.Id, $p.ProcessName)
             try {
                 Stop-Process -Id $p.Id -Force -ErrorAction Stop
             }
             catch {
-                Write-Output ("Stop-Process {0}: {1}" -f $p.Id, $_.Exception.Message)
+                Write-RepairHost ("Stop-Process {0}: {1}" -f $p.Id, $_.Exception.Message)
             }
             $tkPid = & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-String
             Write-ToolOutput $tkPid.Trim()
@@ -312,32 +360,32 @@ function Get-CyberCnsLegacyArpEntries {
 
 function Invoke-CyberCnsMsiUninstall([string]$ProductCode, [int]$TimeoutSeconds = 60) {
     if ($ProductCode -notmatch '^\{[0-9A-Fa-f\-]{36}\}$') { return }
-    Write-Output ("msiexec /x {0} /qn /norestart (timeout={1}s)" -f $ProductCode, $TimeoutSeconds)
+    Write-RepairHost ("msiexec /x {0} /qn /norestart (timeout={1}s)" -f $ProductCode, $TimeoutSeconds)
     Write-RepairLog ("msiexec /x {0} /qn /norestart" -f $ProductCode)
     $msi = Join-Path $env:SystemRoot 'System32\msiexec.exe'
     $p = Start-Process -FilePath $msi -ArgumentList @('/x', $ProductCode, '/qn', '/norestart') -PassThru -NoNewWindow
     if (-not $p) {
-        Write-Output 'WARNING: msiexec Start-Process returned nothing'
+        Write-RepairHost 'WARNING: msiexec Start-Process returned nothing'
         return
     }
     if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
         try { $p.Kill() } catch { }
-        Write-Output ("WARNING: msiexec timed out after {0}s for {1}" -f $TimeoutSeconds, $ProductCode)
+        Write-RepairHost ("WARNING: msiexec timed out after {0}s for {1}" -f $TimeoutSeconds, $ProductCode)
         return
     }
-    Write-Output ("msiexec exit={0}" -f $p.ExitCode)
+    Write-RepairHost ("msiexec exit={0}" -f $p.ExitCode)
 }
 
 function Remove-CyberCnsLegacyArp {
     Write-Section 'Legacy CyberCNS ARP / MSI uninstall'
     $entries = @(Get-CyberCnsLegacyArpEntries)
     if ($entries.Count -eq 0) {
-        Write-Output 'No CyberCNS ARP entries found'
+        Write-RepairHost 'No CyberCNS ARP entries found'
         return
     }
     foreach ($e in $entries) {
         $dn = [string]$e.DisplayName
-        Write-Output ("ARP entry: {0}" -f $dn)
+        Write-RepairHost ("ARP entry: {0}" -f $dn)
         $guid = $null
         if ([string]$e.PSChildName -match '^\{[0-9A-Fa-f\-]{36}\}$') {
             $guid = [string]$e.PSChildName
@@ -349,7 +397,7 @@ function Remove-CyberCnsLegacyArp {
             Invoke-CyberCnsMsiUninstall -ProductCode $guid -TimeoutSeconds 60
         }
         else {
-            Write-Output ("No MSI ProductCode for {0}; will remove orphan key after folder wipe if needed" -f $dn)
+            Write-RepairHost ("No MSI ProductCode for {0}; will remove orphan key after folder wipe if needed" -f $dn)
         }
     }
 }
@@ -373,16 +421,16 @@ function Remove-CyberCnsOrphanArp {
         $psPath = [string]$e.PSPath
         if ($psPath -match 'HKEY_LOCAL_MACHINE\\(.+)$') {
             $reg = "HKLM:\$($Matches[1])"
-            Write-Output ("Orphan ARP -> remove {0}" -f $reg)
+            Write-RepairHost ("Orphan ARP -> remove {0}" -f $reg)
             Remove-RegistryKeyForced $reg
         }
         else {
             try {
                 Remove-Item -LiteralPath $psPath -Recurse -Force -ErrorAction Stop
-                Write-Output ("Orphan ARP removed via PSPath: {0}" -f $e.PSChildName)
+                Write-RepairHost ("Orphan ARP removed via PSPath: {0}" -f $e.PSChildName)
             }
             catch {
-                Write-Output ("Orphan ARP remove failed {0}: {1}" -f $e.PSChildName, $_.Exception.Message)
+                Write-RepairHost ("Orphan ARP remove failed {0}: {1}" -f $e.PSChildName, $_.Exception.Message)
             }
         }
     }
@@ -418,7 +466,7 @@ function Remove-CyberCnsInstallFolders {
     $deadline = (Get-Date).AddSeconds(15)
     foreach ($folder in $folders) {
         if (-not (Test-Path -LiteralPath $folder)) { continue }
-        Write-Output ("Removing folder {0}" -f $folder)
+        Write-RepairHost ("Removing folder {0}" -f $folder)
         while ((Test-Path -LiteralPath $folder) -and ((Get-Date) -lt $deadline)) {
             Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $folder) {
@@ -426,10 +474,10 @@ function Remove-CyberCnsInstallFolders {
             }
         }
         if (Test-Path -LiteralPath $folder) {
-            Write-Output ("ERROR: folder still present {0}" -f $folder)
+            Write-RepairHost ("ERROR: folder still present {0}" -f $folder)
         }
         else {
-            Write-Output ("Folder removed: {0}" -f $folder)
+            Write-RepairHost ("Folder removed: {0}" -f $folder)
         }
     }
 
@@ -445,7 +493,7 @@ function Remove-CyberCnsGhostServices {
 
     # 1072 "marked for deletion" completes when the last SC_HANDLE is closed.
     # services.msc / Event Viewer (mmc.exe) is the usual holder - not a reboot.
-    Write-Output 'Closing MMC (services.msc / Event Viewer) so SCM can finish the delete'
+    Write-RepairHost 'Closing MMC (services.msc / Event Viewer) so SCM can finish the delete'
     $tk = & taskkill.exe /F /IM mmc.exe 2>&1 | Out-String
     Write-ToolOutput $tk.Trim()
     Start-Sleep -Seconds 2
@@ -471,7 +519,7 @@ function Invoke-CyberCnsUninstallBat {
     Write-Section 'Local CyberCNS wipe (no portal uninstallservice)'
 
     $stopNames = Get-CyberCnsServiceNames
-    Write-Output ("Services targeted: {0}" -f ($stopNames -join ', '))
+    Write-RepairHost ("Services targeted: {0}" -f ($stopNames -join ', '))
 
     # 1) Disable auto-start and clear SCM failure recovery before stop/kill.
     foreach ($n in $stopNames) {
@@ -494,7 +542,7 @@ function Invoke-CyberCnsUninstallBat {
 
     $killed = Stop-CyberCnsProcessesForce -TimeoutSeconds 15
     if (-not $killed) {
-        Write-Output 'WARNING: cybercns* process still present after kill retries'
+        Write-RepairHost 'WARNING: cybercns* process still present after kill retries'
     }
 
     # 3) Delete services from SCM.
@@ -510,7 +558,7 @@ function Invoke-CyberCnsUninstallBat {
 
     $gone = Remove-CyberCnsInstallFolders
     if (-not $gone) {
-        Write-Output 'ERROR: one or more CyberCNS install folders remain after wipe'
+        Write-RepairHost 'ERROR: one or more CyberCNS install folders remain after wipe'
     }
 
     # Orphaned ARP keys that still point at deleted CyberCNSAgentV2 paths.
@@ -522,7 +570,7 @@ function Invoke-CyberCnsUninstallBat {
 function Ensure-CyberCnsServiceRunning([string]$Name, [int]$TimeoutSeconds = 15) {
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $svc) {
-        Write-Output ("{0} not installed; skipping" -f $Name)
+        Write-RepairHost ("{0} not installed; skipping" -f $Name)
         return
     }
 
@@ -533,20 +581,20 @@ function Ensure-CyberCnsServiceRunning([string]$Name, [int]$TimeoutSeconds = 15)
     while ((Get-Date) -lt $deadline) {
         $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
         if (-not $svc) {
-            Write-Output ("{0} disappeared during wait" -f $Name)
+            Write-RepairHost ("{0} disappeared during wait" -f $Name)
             return
         }
         if ($svc.Status -eq 'Running') {
-            Write-Output ("{0} is Running" -f $Name)
+            Write-RepairHost ("{0} is Running" -f $Name)
             return
         }
         if ($svc.Status -eq 'Stopped' -and -not $startedOnce) {
-            Write-Output ("Start-Service {0}" -f $Name)
+            Write-RepairHost ("Start-Service {0}" -f $Name)
             try {
                 Start-Service -Name $Name -ErrorAction Stop
             }
             catch {
-                Write-Output ("Start-Service {0}: {1}" -f $Name, $_.Exception.Message)
+                Write-RepairHost ("Start-Service {0}: {1}" -f $Name, $_.Exception.Message)
             }
             $startedOnce = $true
         }
@@ -555,7 +603,7 @@ function Ensure-CyberCnsServiceRunning([string]$Name, [int]$TimeoutSeconds = 15)
 
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if ($svc) {
-        Write-Output ("WARNING: {0} status after {1}s: {2}" -f $Name, $TimeoutSeconds, $svc.Status)
+        Write-RepairHost ("WARNING: {0} status after {1}s: {2}" -f $Name, $TimeoutSeconds, $svc.Status)
     }
 }
 
@@ -566,7 +614,7 @@ $installerPath = 'C:\cybercnsagent.exe'
 
 Write-Section 'Checking current CyberCNS service state'
 $existingSvc = @(Get-CyberCnsServices)
-$existingSvc | Format-Table Name, State, StartMode, PathName -AutoSize | Out-String | Write-Output
+Write-CyberCnsServicePreview -Services $existingSvc
 
 if ($SkipIfRunning -and (Test-CyberCnsLooksRunning)) {
     Write-Section 'CyberCNSAgent is Running. -SkipIfRunning: no wipe/reinstall.'
@@ -580,11 +628,11 @@ if ($CheckOnly -or -not $Remediate) {
     Write-Section 'Services not both healthy (CheckOnly / dry-run - no changes)'
     $procs = @(Get-CyberCnsProcesses)
     if ($procs.Count -gt 0) {
-        Write-Output 'Processes:'
-        $procs | Format-Table Id, ProcessName, Path -AutoSize | Out-String | Write-Output
+        Write-RepairHost 'Processes:'
+        Write-CyberCnsProcessPreview -Processes $procs
     }
-    Write-Output ("Install folder present: {0}" -f (Test-Path -LiteralPath $installFolder))
-    Write-Output 'Re-run with -Remediate -CompanyId ... -EnvironmentId ... -InstallToken ... to repair/reinstall.'
+    Write-RepairHost ("Install folder present: {0}" -f (Test-Path -LiteralPath $installFolder))
+    Write-RepairHost 'Re-run with -Remediate -CompanyId ... -EnvironmentId ... -InstallToken ... to repair/reinstall.'
     $script:ModeLabel = 'check-only'
     $script:ExitCode = 1
     Complete-Repair
@@ -594,7 +642,7 @@ if ($CheckOnly -or -not $Remediate) {
 if ([string]::IsNullOrWhiteSpace($CompanyId) -or
     [string]::IsNullOrWhiteSpace($EnvironmentId) -or
     [string]::IsNullOrWhiteSpace($InstallToken)) {
-    Write-Output 'ERROR: -Remediate requires -CompanyId, -EnvironmentId, and -InstallToken.'
+    Write-RepairHost 'ERROR: -Remediate requires -CompanyId, -EnvironmentId, and -InstallToken.'
     $script:ModeLabel = 'full-repair'
     $script:ExitCode = 2
     Complete-Repair
@@ -616,7 +664,7 @@ if (-not $foldersGone) {
 $proc = @(Get-CyberCnsProcesses)
 if ($proc.Count -gt 0) {
     Write-Section 'CyberCNS process still running after wipe. Kill failed; not installing.'
-    $proc | Format-Table Id, ProcessName, Path -AutoSize | Out-String | Write-Output
+    Write-CyberCnsProcessPreview -Processes $proc
     $script:ExitCode = 3
     Complete-Repair
     return
@@ -631,8 +679,8 @@ if (Test-CyberCnsServiceRegistry) {
 
 $svc = @(Get-CyberCnsServices)
 if ($svc.Count -gt 0) {
-    Write-Output 'SCM may still list a 1072 ghost after registry delete. Proceeding to reinstall.'
-    $svc | Format-Table Name, State, PathName -AutoSize | Out-String | Write-Output
+    Write-RepairHost 'SCM may still list a 1072 ghost after registry delete. Proceeding to reinstall.'
+    Write-CyberCnsServicePreview -Services $svc
 }
 
 Write-Section 'Downloading fresh agent installer'
@@ -651,7 +699,7 @@ try {
     $source = Invoke-RestMethod -Method Get -Uri 'https://configuration.myconnectsecure.com/api/v4/configuration/agentlink?ostype=windows'
     Invoke-WebRequest -Uri $source -OutFile $installerPath -UseBasicParsing
 } catch {
-    Write-Output ("ERROR: download failed: {0}" -f $_.Exception.Message)
+    Write-RepairHost ("ERROR: download failed: {0}" -f $_.Exception.Message)
     $script:ExitCode = 4
     Complete-Repair
     return
@@ -668,7 +716,7 @@ Ensure-CyberCnsServiceRunning -Name 'CyberCNSAgent' -TimeoutSeconds 15
 Ensure-CyberCnsServiceRunning -Name 'CyberCNSAgentMonitor' -TimeoutSeconds 15
 
 Write-Section 'Done. Verifying service state'
-Get-CyberCnsServices | Format-Table Name, State, StartMode, PathName -AutoSize | Out-String | Write-Output
+Write-CyberCnsServicePreview -Services @(Get-CyberCnsServices)
 
 if ($installExit -and $installExit -ne 0) {
     $script:ExitCode = $installExit

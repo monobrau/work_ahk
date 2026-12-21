@@ -120,13 +120,13 @@ function Set-CheckExtraSwitchFlags {
             '(?i)^-?MinUriLength$' { $name = 'MinUriLength'; $needsValue = $true }
             '(?i)^-?MaxUriLength$' { $name = 'MaxUriLength'; $needsValue = $true }
             default {
-                Write-Host ("Ignoring unknown ExtraSwitches token: {0}" -f $tok)
+                Write-CheckHost ("Ignoring unknown ExtraSwitches token: {0}" -f $tok)
             }
         }
         if ($name) {
             if ($needsValue) {
                 if (($i + 1) -ge $tokens.Count -or $tokens[$i + 1] -match '^-') {
-                    Write-Host ("ExtraSwitches {0} requires a value; ignoring." -f $tok)
+                    Write-CheckHost ("ExtraSwitches {0} requires a value; ignoring." -f $tok)
                 }
                 else {
                     $val = $tokens[$i + 1]
@@ -136,7 +136,7 @@ function Set-CheckExtraSwitchFlags {
                             Set-Variable -Name $name -Value $asInt -Scope Script
                         }
                         else {
-                            Write-Host ("ExtraSwitches {0} value '{1}' is not an integer; ignoring." -f $tok, $val)
+                            Write-CheckHost ("ExtraSwitches {0} value '{1}' is not an integer; ignoring." -f $tok, $val)
                         }
                     }
                     else {
@@ -166,6 +166,31 @@ function Write-CheckLog {
         }
         catch { }
     }
+}
+
+$script:CheckConsoleBudget = 3200
+$script:CheckConsoleUsed = 0
+
+function Write-CheckHost {
+    param(
+        [Parameter(Position = 0)]
+        [string]$Message,
+        $ForegroundColor
+    )
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt 100) { $line = $line.Substring(0, 97) + '...' }
+    Write-CheckLog $line
+    $need = $line.Length + 2
+    if (($script:CheckConsoleUsed + $need) -gt $script:CheckConsoleBudget) { return }
+    if ($PSBoundParameters.ContainsKey('ForegroundColor')) {
+        Write-Host $line -ForegroundColor $ForegroundColor
+    }
+    else {
+        Write-Host $line
+    }
+    $script:CheckConsoleUsed += $need
 }
 
 function Initialize-CheckLog {
@@ -263,9 +288,22 @@ function Complete-NemesIISRun {
 }
 
 # #Requires is not enforced when the script is downloaded and run as a script block.
-$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Host 'Run this check from an elevated PowerShell (Run as administrator). The Security log and Defender settings need admin rights.' -ForegroundColor Red
+try {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+catch {
+    $isAdmin = $false
+}
+if (-not $isAdmin) {
+    Write-CheckHost 'Run this check from an elevated PowerShell (Run as administrator). The Security log and Defender settings need admin rights.' -ForegroundColor Red
+    Write-CheckAutomateFooter -ResultLine 'RESULT: INCOMPLETE - not elevated' -LogPath $null -Summary ([ordered]@{
+            Timestamp = (Get-Date).ToString('o')
+            Computer  = $env:COMPUTERNAME
+            Script    = 'Check-NemesIIS'
+            Result    = 'INCOMPLETE'
+            ExitCode  = 2
+        })
     Complete-NemesIISRun 2
     return
 }
@@ -303,7 +341,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     }
     if ($Exit -and -not $PSBoundParameters.ContainsKey('NoPause')) { $cmd += ' -NoPause' }
     $cmd += '; exit $LASTEXITCODE'
-    # -File, not -EncodedCommand: an encoded command writes Write-Host output a second time as CLIXML on stderr.
+    # -File, not -EncodedCommand: an encoded command writes Write-CheckHost output a second time as CLIXML on stderr.
     $wrapper = Join-Path $stageDir "Check-NemesIIS-run-$id.ps1"
     [IO.File]::WriteAllText($wrapper, $cmd, (New-Object System.Text.UTF8Encoding $true))
     $tmp += $wrapper
@@ -325,7 +363,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 # --------------------------------------------------------------------------------------
 $ExecExt  = '.exe','.dll','.scr','.com','.ps1','.psm1','.bat','.cmd','.vbs','.vbe','.js','.jse','.hta','.msi'
 $WebExt   = '.aspx','.ashx','.asmx'
-$MaxShown = 25    # findings printed per check on screen; the CSV has all of them
+$MaxShown = 3     # findings printed per check on screen; the CSV and log have all of them
 
 $Windows = @()
 foreach ($w in $DeploymentWindow) {
@@ -343,7 +381,7 @@ $Results = New-Object System.Collections.Generic.List[object]
 # --------------------------------------------------------------------------------------
 function Invoke-Check {
     param([string]$Name, [scriptblock]$Body)
-    Write-Host ("Checking: {0} ..." -f $Name) -ForegroundColor Cyan
+    Write-CheckHost ("Checking: {0} ..." -f $Name) -ForegroundColor Cyan
     $ctx = [pscustomobject]@{
         Findings = New-Object System.Collections.Generic.List[string]
         Gaps     = New-Object System.Collections.Generic.List[string]
@@ -602,13 +640,13 @@ $Iis = Get-IisInfo
 $logFolder = Join-Path $env:ProgramData 'NemesIIS-Repair\Logs'
 $logPath = Initialize-CheckLog -LogFolder $logFolder
 if ($logPath) {
-    Write-Host "Full log: $logPath"
+    Write-CheckHost "Full log: $logPath"
     Write-CheckLog "NemesIIS check starting on $env:COMPUTERNAME, since $Since"
 }
 
-Write-Host ''
-Write-Host "NemesIIS check on $env:COMPUTERNAME, looking at activity since $Since" -ForegroundColor White
-Write-Host ''
+Write-CheckHost ''
+Write-CheckHost "NemesIIS check on $env:COMPUTERNAME, looking at activity since $Since" -ForegroundColor White
+Write-CheckHost ''
 
 # --------------------------------------------------------------------------------------
 # 0. Event logs cleared (other checks depend on these logs)
@@ -1705,64 +1743,101 @@ Invoke-Check 'CVE-2026-142748 .NET Framework patch installed' {
 # --------------------------------------------------------------------------------------
 $colors = @{ NO_EVIDENCE_FOUND = 'Green'; REVIEW = 'Red'; INCOMPLETE = 'Yellow' }
 
-Write-Host ''
-Write-Host '==================================== DETAILS ====================================' -ForegroundColor White
+Write-CheckHost ''
+Write-CheckHost '==================================== DETAILS ====================================' -ForegroundColor White
 foreach ($r in $Results) {
-    Write-Host ''
-    Write-Host ("[{0}] {1}" -f $r.Status, $r.Check) -ForegroundColor $colors[$r.Status]
+    Write-CheckLog ("[{0}] {1}" -f $r.Status, $r.Check)
+    $head = ("[{0}] {1} findings={2} gaps={3}" -f $r.Status, $r.Check, @($r.Findings).Count, @($r.Gaps).Count)
+    if ($head.Length -gt 100) { $head = $head.Substring(0, 97) + '...' }
+    Write-CheckHost $head -ForegroundColor $colors[$r.Status]
     $shown = 0
     foreach ($f in $r.Findings) {
-        if ($shown -ge $MaxShown) { Write-Host ("    ... and {0} more (see the CSV report)" -f ($r.Findings.Count - $MaxShown)) -ForegroundColor Red; break }
-        Write-Host "    FOUND: $f" -ForegroundColor Red
+        Write-CheckLog ("FOUND: {0}" -f $f)
+        if ($shown -ge $MaxShown) { continue }
+        $foundLine = "    FOUND: $f"
+        if ($foundLine.Length -gt 100) { $foundLine = $foundLine.Substring(0, 97) + '...' }
+        Write-CheckHost $foundLine -ForegroundColor Red
         $shown++
     }
-    foreach ($g in $r.Gaps) { Write-Host "    GAP:   $g" -ForegroundColor Yellow }
-    foreach ($i in $r.Info) { Write-Host "    info:  $i" -ForegroundColor DarkGray }
+    if (@($r.Findings).Count -gt $MaxShown) {
+        Write-CheckHost ("    ... and {0} more (see the CSV report)" -f (@($r.Findings).Count - $MaxShown)) -ForegroundColor Red
+    }
+    $gapShown = 0
+    foreach ($g in $r.Gaps) {
+        Write-CheckLog ("GAP: {0}" -f $g)
+        if ($gapShown -ge $MaxShown) { continue }
+        $gapLine = "    GAP:   $g"
+        if ($gapLine.Length -gt 100) { $gapLine = $gapLine.Substring(0, 97) + '...' }
+        Write-CheckHost $gapLine -ForegroundColor Yellow
+        $gapShown++
+    }
+    $infoShown = 0
+    foreach ($i in $r.Info) {
+        Write-CheckLog ("info: {0}" -f $i)
+        if ($infoShown -ge $MaxShown) { continue }
+        $infoLine = "    info:  $i"
+        if ($infoLine.Length -gt 100) { $infoLine = $infoLine.Substring(0, 97) + '...' }
+        Write-CheckHost $infoLine -ForegroundColor DarkGray
+        $infoShown++
+    }
 }
 
-Write-Host ''
-Write-Host '==================================== SUMMARY ====================================' -ForegroundColor White
+Write-CheckHost ''
+Write-CheckHost '==================================== SUMMARY ====================================' -ForegroundColor White
 foreach ($r in $Results) {
-    Write-Host ("  {0,-18} {1}" -f $r.Status, $r.Check) -ForegroundColor $colors[$r.Status]
+    $sumLine = ("  {0,-18} {1}" -f $r.Status, $r.Check)
+    if ($sumLine.Length -gt 100) { $sumLine = $sumLine.Substring(0, 97) + '...' }
+    Write-CheckHost $sumLine -ForegroundColor $colors[$r.Status]
 }
 
 $reviewCount = @($Results | Where-Object { $_.Status -eq 'REVIEW' }).Count
 $gapCount    = @($Results | Where-Object { $_.Status -eq 'INCOMPLETE' }).Count
 $allGaps     = @($Results | ForEach-Object { $_.Gaps } | Where-Object { $_ } | Select-Object -Unique)
-Write-Host ''
+Write-CheckHost ''
 if ($reviewCount) {
     $overall = 'REVIEW'; $exitCode = 1
     $resultLine = "RESULT: REVIEW - $reviewCount check(s) found items to look at. These are leads, not proof of compromise."
-    Write-Host "  $resultLine" -ForegroundColor Red
+    Write-CheckHost "  $resultLine" -ForegroundColor Red
 } elseif ($gapCount) {
     $overall = 'INCOMPLETE'; $exitCode = 2
     $resultLine = "RESULT: INCOMPLETE - nothing found, but $gapCount check(s) were missing data (see GAP lines). Machine-key theft spawns no process to observe."
-    Write-Host "  $resultLine" -ForegroundColor Yellow
+    Write-CheckHost "  $resultLine" -ForegroundColor Yellow
 } else {
     $overall = 'NO_EVIDENCE_FOUND'; $exitCode = 0
     $resultLine = "RESULT: NO_EVIDENCE_FOUND - no NemesIIS indicators found since $Since. Note: machine-key theft spawns no process; absence of process evidence is not proof the server was never compromised."
-    Write-Host "  $resultLine" -ForegroundColor Green
+    Write-CheckHost "  $resultLine" -ForegroundColor Green
 }
 
 # Telemetry gaps for NO_EVIDENCE_FOUND / INCOMPLETE (IIS logging, unreadable paths, Event Log, ...)
 if ($overall -eq 'NO_EVIDENCE_FOUND' -or $overall -eq 'INCOMPLETE') {
-    Write-Host ''
-    Write-Host '  Telemetry gaps / coverage notes:' -ForegroundColor Yellow
+    Write-CheckHost ''
+    Write-CheckHost '  Telemetry gaps / coverage notes:' -ForegroundColor Yellow
     if ($allGaps.Count) {
-        foreach ($g in $allGaps) { Write-Host "    - $g" -ForegroundColor Yellow }
+        $gapShown = 0
+        foreach ($g in $allGaps) {
+            Write-CheckLog ("gap: {0}" -f $g)
+            if ($gapShown -ge 8) { continue }
+            $gapLine = "    - $g"
+            if ($gapLine.Length -gt 100) { $gapLine = $gapLine.Substring(0, 97) + '...' }
+            Write-CheckHost $gapLine -ForegroundColor Yellow
+            $gapShown++
+        }
+        if ($allGaps.Count -gt 8) {
+            Write-CheckHost ("    ... and {0} more gap(s) in the CSV report" -f ($allGaps.Count - 8)) -ForegroundColor Yellow
+        }
     } else {
-        Write-Host '    - No data-source gaps reported by individual checks (IIS logs, Event Logs, and paths that were probed were readable).' -ForegroundColor DarkGray
+        Write-CheckHost '    - No data-source gaps reported by individual checks (IIS logs, Event Logs, and paths that were probed were readable).' -ForegroundColor DarkGray
     }
     # Highlight common categories even when phrased inside longer gap strings
     $gapBlob = ($allGaps -join ' | ')
     if ($gapBlob -match '(?i)log' -and $gapBlob -match '(?i)IIS') {
-        Write-Host '    - Category: IIS logging disabled, rolled over, or unreadable.' -ForegroundColor Yellow
+        Write-CheckHost '    - Category: IIS logging disabled, rolled over, or unreadable.' -ForegroundColor Yellow
     }
     if ($gapBlob -match '(?i)not reachable|Could not read|Could not list') {
-        Write-Host '    - Category: unreadable paths or files.' -ForegroundColor Yellow
+        Write-CheckHost '    - Category: unreadable paths or files.' -ForegroundColor Yellow
     }
     if ($gapBlob -match '(?i)Event|Security log|Application log|System log') {
-        Write-Host '    - Category: Event Log unavailable or incomplete.' -ForegroundColor Yellow
+        Write-CheckHost '    - Category: Event Log unavailable or incomplete.' -ForegroundColor Yellow
     }
 }
 
@@ -1771,7 +1846,9 @@ $iis2 = @($Results | Where-Object { $_.Check -like '*145705*' -or $_.Check -like
 if ($iis2) {
     $iis2info = @($iis2.Info | Select-Object -First 2)
     foreach ($line in $iis2info) {
-        Write-Host "  iis2bleed: $line" -ForegroundColor DarkGray
+        $iisLine = "  iis2bleed: $line"
+        if ($iisLine.Length -gt 100) { $iisLine = $iisLine.Substring(0, 97) + '...' }
+        Write-CheckHost $iisLine -ForegroundColor DarkGray
     }
 }
 
@@ -1787,12 +1864,14 @@ try {
         if (-not $any)              { [pscustomobject]@{ Computer = $env:COMPUTERNAME; Check = $r.Check; Status = $r.Status; Type = '';        Detail = '' } }
     }
     $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
-    Write-Host "  Report saved to $csv" -ForegroundColor White
+    $csvLine = "  Report saved to $csv"
+    if ($csvLine.Length -gt 100) { $csvLine = $csvLine.Substring(0, 97) + '...' }
+    Write-CheckHost $csvLine -ForegroundColor White
     Write-CheckLog "Report saved to $csv"
 } catch {
-    Write-Host "  Could not save the report: $($_.Exception.Message)" -ForegroundColor Yellow
+    Write-CheckHost "  Could not save the report: $($_.Exception.Message)" -ForegroundColor Yellow
 }
-Write-Host ''
+Write-CheckHost ''
 
 # Keep the window open when run by a person (e.g. right-click > Run with PowerShell).
 # Skipped for RMM/scheduled runs, which are non-interactive, or when -NoPause, -Exit or -NoExit is given.
