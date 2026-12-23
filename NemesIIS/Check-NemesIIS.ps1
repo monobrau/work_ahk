@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.11).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.12).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -81,7 +81,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$script:CheckSuiteVersion = '1.3.11'
+$script:CheckSuiteVersion = '1.3.12'
 $script:CheckLogFile = $null
 $script:CheckLogWriter = $null
 $script:CheckLastResultLine = $null
@@ -361,18 +361,34 @@ function Invoke-Check {
 
 function Get-Events {
     # Returns an object so that "no events" and "could not read the log" stay distinct.
-    param([string]$LogName, [int[]]$Id, [datetime]$Start, [int]$Max = 0)
+    # Optional -ProviderName keeps Event ID collisions (for example System 104 from Group Policy)
+    # from matching a different provider than the one the check intends.
+    param([string]$LogName, [int[]]$Id, [datetime]$Start, [int]$Max = 0, [string]$ProviderName)
     $filter = @{ LogName = $LogName; Id = $Id; StartTime = $Start }
+    if ($ProviderName) { $filter['ProviderName'] = $ProviderName }
     try {
         if ($Max -gt 0) { $ev = Get-WinEvent -FilterHashtable $filter -MaxEvents $Max -ErrorAction Stop }
         else            { $ev = Get-WinEvent -FilterHashtable $filter -ErrorAction Stop }
-        return [pscustomobject]@{ Ok = $true; Events = @($ev); Error = $null }
+        $list = @($ev)
+        if ($ProviderName) {
+            $list = @($list | Where-Object { [string]$_.ProviderName -eq $ProviderName })
+        }
+        return [pscustomobject]@{ Ok = $true; Events = $list; Error = $null }
     } catch {
         if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
             return [pscustomobject]@{ Ok = $true; Events = @(); Error = $null }
         }
         return [pscustomobject]@{ Ok = $false; Events = @(); Error = $_.Exception.Message }
     }
+}
+
+function Test-IsEventLogClearedEvent {
+    # True only for Microsoft-Windows-Eventlog "log cleared" events.
+    # System Event ID 104 is reused by other providers (for example Application Management
+    # Group Policy failing to remove software). Those must never count as a cleared log.
+    param($Event, [string]$ExpectedProvider = 'Microsoft-Windows-Eventlog')
+    if (-not $Event) { return $false }
+    return ([string]$Event.ProviderName -eq $ExpectedProvider)
 }
 
 function Get-EvData {
@@ -615,16 +631,19 @@ Write-Host ''
 # --------------------------------------------------------------------------------------
 Invoke-Check 'Event logs not cleared' {
     param($c)
-    $r = Get-Events -LogName 'Security' -Id 1102 -Start $Since
+    # Security 1102 and System 104 are log-cleared only when the Eventlog provider wrote them.
+    $r = Get-Events -LogName 'Security' -Id 1102 -Start $Since -ProviderName 'Microsoft-Windows-Eventlog'
     if (-not $r.Ok) { $c.Gaps.Add("Security log: $($r.Error)") }
     foreach ($e in $r.Events) {
+        if (-not (Test-IsEventLogClearedEvent -Event $e)) { continue }
         $who = ''
         try { $who = [string]$e.Properties[1].Value } catch { }
         $c.Findings.Add("$($e.TimeCreated): the Security log was cleared (by $who).")
     }
-    $r = Get-Events -LogName 'System' -Id 104 -Start $Since
+    $r = Get-Events -LogName 'System' -Id 104 -Start $Since -ProviderName 'Microsoft-Windows-Eventlog'
     if (-not $r.Ok) { $c.Gaps.Add("System log: $($r.Error)") }
     foreach ($e in $r.Events) {
+        if (-not (Test-IsEventLogClearedEvent -Event $e)) { continue }
         $c.Findings.Add("$($e.TimeCreated): $(Get-Short (($e.Message -split "`r?`n")[0]) 200)")
     }
 }

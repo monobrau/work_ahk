@@ -428,8 +428,8 @@ Describe 'Run summary and script safety' {
         }
     }
 
-    It 'is version 1.4.0, exposes -SkipHosting, -RemoveStale, -Major, and -RemoveMajor, and stays 7-bit ASCII' {
-        $ScriptVersion | Should -Be '1.4.0'
+    It 'is version 1.4.1, exposes -SkipHosting, -RemoveStale, -Major, and -RemoveMajor, and stays 7-bit ASCII' {
+        $ScriptVersion | Should -Be '1.4.1'
         $raw = Get-Content -LiteralPath $script:DotNetScript -Raw
         $raw | Should -Match '\[switch\]\$SkipHosting'
         $raw | Should -Match '\[switch\]\$RemoveStale'
