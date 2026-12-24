@@ -3,12 +3,13 @@ import tempfile
 import threading
 import types
 from multiprocessing import AuthenticationError
+from pathlib import Path
 from unittest import mock
 
 from workshortcuts import keeperservice
 from workshortcuts.keeperservice import KeeperService, NotifyHooks, _is_security_prompt, note_chord_window
 from workshortcuts.keeperui import KeeperUI
-from workshortcuts.keeper_win import CommandServer, load_key, make_dispatch, send_command
+from workshortcuts.keeper_win import CommandServer, _split_command, load_key, make_dispatch, send_command
 from workshortcuts.keeperfill import VaultRecord, WindowInfo
 
 
@@ -93,6 +94,40 @@ def test_every_hotkey_command_is_wired():
     dispatch = make_dispatch(keeper, object())
     for command in ("search", "open", "username", "password", "totp", "url", "paste", "toggle", "ctrlaltdel"):
         assert dispatch(command) == "ok"
+
+
+def test_a_missing_or_zero_window_id_is_treated_as_no_chord_window():
+    assert _split_command("search") == ("search", None)
+    assert _split_command("search ") == ("search", None)
+    assert _split_command("search 0") == ("search", None)
+    assert _split_command("password 42") == ("password", 42)
+    assert _split_command("totp 0x2a") == ("totp", 42)
+    assert _split_command("url not-a-window") == ("url", None)
+
+
+def test_keeper_fill_reads_the_active_window_without_throwing_when_none_is_focused():
+    source = (Path(__file__).resolve().parents[2] / "lib" / "keeper_fill.ahk").read_text(encoding="utf-8")
+    command = source.split("static Command(", 1)[1].split("\n    static ", 1)[0]
+    assert 'WinGetID("A")' not in command
+    assert 'WinExist("A")' in command
+    assert "workshortcuts.keeper_win send" in command
+
+
+def test_dispatch_still_runs_when_the_hotkey_had_no_active_window():
+    keeper = mock.Mock()
+    handler = object()
+    done = threading.Event()
+    seen = []
+
+    def fill(h, which):
+        seen.append((h, which, keeperservice.chord_window()))
+        done.set()
+
+    keeper.fill_field.side_effect = fill
+    dispatch = make_dispatch(keeper, handler)
+    assert dispatch("password 0") == "ok"
+    assert done.wait(2)
+    assert seen == [(handler, "password", None)]
 
 
 def test_the_start_menu_command_opens_search():
