@@ -275,3 +275,6 @@ def test_v1312_hardening_contracts():
     assert "BeginDownload" in repair
     assert "BeginInstall" in repair
     assert "Event ID" in repair
+    assert "ProgressUrl" in repair
+    assert "SC_BATCH_PROGRESS_TOKEN" in repair
+    assert "SkipForensics" in repair

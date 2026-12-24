@@ -89,6 +89,8 @@ If **high-confidence NemesIIS compromise indicators** are found (`markerHits > 0
 
 v1.3.12 does **not** treat these as strong IOCs: Microsoft-signed IIS Application Request Routing (`requestRouter.dll` under `Program Files\IIS`), and RFC1918 / internal scanner long-path hits (for example Qualys from `192.168.1.1`). After a human has triaged and cleared a strong alert, pass `-ForceRemediate` or `-IgnoreCompromiseGate` to allow reboot and key rotation.
 
+`-SkipForensics` (alias `-UpdateAndRotateOnly`) skips the compromise check, IIS log hunting, and `-SaveEvidence` snapshot so sc-batch can run fast status scans and patch / key-rotation remediations.
+
 Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is still needed, `2` a fix is missing or not published for this Windows version, `1` error or not elevated.
 
 Each run ends with a single machine-readable **`RESULT: ...`** summary line for ScreenConnect / RMM parsing.
@@ -169,7 +171,7 @@ Hands-off repair across Windows Server 2016 through 2025:
 - Reboot uses `Invoke-CimMethod Win32_Process Create` with `shutdown.exe /r /t <delay> /f`, then verifies System Event ID 1074. Idle `TiWorker.exe` after `RebootPending` still does not block `-Reboot`.
 - Post-reboot verification prefers tick-count uptime, CBS `Package_for_RollupFix` `CurrentState` (`96` pending, `112` installed), and Setup Event IDs 1/2/4. `Get-HotFix` is treated as lagging immediately after boot.
 - Server 2016 DISM installs wait for `poqexec` (often 5-10 minutes) and note that 1-2 follow-up TrustedInstaller reboots may be required before Setup logs the KB as Installed.
-- Live progress lines use `PHASE: <phase> | <detail>` for download, hash, expand, DPX, CBS planning, staging, commit, reboot, and key rotation.
+- Live progress lines use `PHASE: <phase> | <detail>` for download, hash, expand, DPX, CBS planning, staging, commit, reboot, and key rotation. When `-ProgressUrl` / `-ProgressToken` (or `SC_BATCH_PROGRESS_URL` / `SC_BATCH_PROGRESS_TOKEN`) are set, each PHASE also POSTs `{"phase","message"}` to sc-batch with a 5s timeout. The token is never logged.
 - Successful installs clean staged `.msu` / expanded `.cab` folders and keep logs, scripts, and `KeyBackups-*` (SYSTEM + Administrators only).
 
 See [CVE_VERIFICATION.md](CVE_VERIFICATION.md) for official Microsoft sources confirming both CVEs require separate updates.
@@ -203,6 +205,6 @@ Live-verified with suite **v1.3.6** on a patched Windows Server 2019 IIS test VM
 
 | Suite | Result |
 | --- | --- |
-| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **206/206 passed** |
+| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **211/211 passed** |
 | Strict 7-bit ASCII check (`linux/tests/test_nemesiis_ascii.py`) | **26/26 passed** |
 | Smoke test (`NemesIIS/smoke-test.ps1`) | **PASSED** |

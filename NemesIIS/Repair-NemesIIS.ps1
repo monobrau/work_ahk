@@ -93,6 +93,21 @@
 .PARAMETER IgnoreCompromiseGate
     Same as -ForceRemediate.
 
+.PARAMETER SkipForensics
+    Skip the compromise check, IIS log hunting, and -SaveEvidence snapshot. Use for
+    fast status scans and patch / ASP.NET key-rotation runs. Alias: -UpdateAndRotateOnly.
+
+.PARAMETER UpdateAndRotateOnly
+    Same as -SkipForensics.
+
+.PARAMETER ProgressUrl
+    Optional sc-batch live progress callback URL. Falls back to $env:SC_BATCH_PROGRESS_URL.
+    Query parameters are stripped. Never logged.
+
+.PARAMETER ProgressToken
+    Optional sc-batch Bearer token for -ProgressUrl. Falls back to
+    $env:SC_BATCH_PROGRESS_TOKEN. Never logged or printed.
+
 .PARAMETER IgnoreSharePoint
     Allow automatic restart / key rotation even when SharePoint is detected.
 
@@ -141,6 +156,10 @@ param(
     [switch]$ConvertExplicitKeysToAutoGen,
     [switch]$ForceRemediate,
     [switch]$IgnoreCompromiseGate,
+    [switch]$SkipForensics,
+    [switch]$UpdateAndRotateOnly,
+    [string]$ProgressUrl = '',
+    [string]$ProgressToken = '',
     [switch]$NoExit,
     [switch]$Exit,
     # Automate-friendly bag of extra switch tokens (e.g. "-Reboot -SaveEvidence").
@@ -207,6 +226,8 @@ function Set-NrExtraSwitchFlags {
             '(?i)^-?ConvertExplicitKeysToAutoGen$' { $name = 'ConvertExplicitKeysToAutoGen' }
             '(?i)^-?ForceRemediate$' { $name = 'ForceRemediate' }
             '(?i)^-?IgnoreCompromiseGate$' { $name = 'IgnoreCompromiseGate' }
+            '(?i)^-?SkipForensics$' { $name = 'SkipForensics' }
+            '(?i)^-?UpdateAndRotateOnly$' { $name = 'UpdateAndRotateOnly' }
             '(?i)^-?IgnoreExchange$' { $name = 'IgnoreExchange' }
             '(?i)^-?IgnoreRds$' { $name = 'IgnoreRds' }
             '(?i)^-?IgnoreCluster$' { $name = 'IgnoreCluster' }
@@ -259,6 +280,16 @@ if ($AuditAspKeysOnly) { $AspKeysOnly = $true; $AuditAspKeys = $true }
 if ($RotateAspKeysOnly) { $AspKeysOnly = $true; $RotateAspKeys = $true }
 if ($IgnoreCompromiseGate) { $ForceRemediate = $true }
 if ($ForceRemediate) { $IgnoreCompromiseGate = $true }
+if ($UpdateAndRotateOnly) { $SkipForensics = $true }
+if ($SkipForensics) { $UpdateAndRotateOnly = $true }
+if ([string]::IsNullOrWhiteSpace($ProgressUrl) -and $env:SC_BATCH_PROGRESS_URL) {
+    $ProgressUrl = [string]$env:SC_BATCH_PROGRESS_URL
+}
+if ([string]::IsNullOrWhiteSpace($ProgressToken) -and $env:SC_BATCH_PROGRESS_TOKEN) {
+    $ProgressToken = [string]$env:SC_BATCH_PROGRESS_TOKEN
+}
+$script:NrProgressUrl = [string]$ProgressUrl
+$script:NrProgressToken = [string]$ProgressToken
 
 function Write-NrLog {
     param(
@@ -286,6 +317,83 @@ function Write-NrLog {
     }
 }
 
+function Test-NrProgressPhaseName {
+    param([string]$Phase)
+    return [bool]($Phase -match '^[A-Za-z][A-Za-z0-9._-]{0,39}$')
+}
+
+function ConvertTo-NrProgressMessage {
+    param([string]$Message)
+    $raw = [string]$Message
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $raw.ToCharArray()) {
+        $code = [int][char]$ch
+        if ($code -lt 32 -or $code -gt 126) { continue }
+        if ($ch -eq [char]'<' -or $ch -eq [char]'>' -or $ch -eq [char]'&') { continue }
+        [void]$sb.Append($ch)
+    }
+    $out = $sb.ToString()
+    if ($out.Length -gt 240) { $out = $out.Substring(0, 240) }
+    return $out
+}
+
+function Get-NrProgressCallbackUrl {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    try {
+        $uri = [Uri]$Url
+        return $uri.GetLeftPart([UriPartial]::Path)
+    }
+    catch { return '' }
+}
+
+function ConvertTo-NrJsonAsciiString {
+    param([string]$Value)
+    $s = [string]$Value
+    $s = $s.Replace('\', '\\').Replace('"', '\"')
+    return $s
+}
+
+function Send-NrScBatchProgress {
+    # Best-effort sc-batch callback. Never throw; never log the token or URL.
+    param(
+        [string]$Phase,
+        [string]$Message
+    )
+    $url = [string]$script:NrProgressUrl
+    $token = [string]$script:NrProgressToken
+    if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) { return }
+    if (-not (Test-NrProgressPhaseName -Phase $Phase)) { return }
+    $postUrl = Get-NrProgressCallbackUrl -Url $url
+    if (-not $postUrl) { return }
+    $safeMessage = ConvertTo-NrProgressMessage -Message $Message
+    $json = '{{"phase":"{0}","message":"{1}"}}' -f (ConvertTo-NrJsonAsciiString -Value $Phase), (ConvertTo-NrJsonAsciiString -Value $safeMessage)
+    $resp = $null
+    $reqStream = $null
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($postUrl)
+        $req.Method = 'POST'
+        $req.Timeout = 5000
+        $req.ReadWriteTimeout = 5000
+        $req.ContentType = 'application/json'
+        $req.KeepAlive = $false
+        try { $req.Headers.Add('Authorization', ('Bearer {0}' -f $token)) }
+        catch { $req.Headers['Authorization'] = ('Bearer {0}' -f $token) }
+        $bytes = [Text.Encoding]::ASCII.GetBytes($json)
+        $req.ContentLength = $bytes.Length
+        $reqStream = $req.GetRequestStream()
+        $reqStream.Write($bytes, 0, $bytes.Length)
+        $reqStream.Close()
+        $reqStream = $null
+        $resp = $req.GetResponse()
+    }
+    catch { }
+    finally {
+        if ($reqStream) { try { $reqStream.Close() } catch { } }
+        if ($resp) { try { $resp.Close() } catch { } }
+    }
+}
+
 function Write-NrPhase {
     # Machine-parseable progress for ScreenConnect / sc-batch during long installs.
     param(
@@ -294,6 +402,12 @@ function Write-NrPhase {
     )
     $line = 'PHASE: {0} | {1}' -f $Phase, $Detail
     Write-NrLog $line
+    try {
+        if (Get-Command Send-NrScBatchProgress -ErrorAction SilentlyContinue) {
+            Send-NrScBatchProgress -Phase $Phase -Message $Detail
+        }
+    }
+    catch { }
     return $line
 }
 
@@ -448,10 +562,13 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
         [IO.File]::WriteAllText($self, $MyInvocation.MyCommand.ScriptBlock.ToString(), (New-Object System.Text.UTF8Encoding $true))
         $tmp += $self
     }
+    # Keep sc-batch callback secrets off the wrapper command line / process list.
+    if (-not [string]::IsNullOrWhiteSpace($ProgressUrl)) { $env:SC_BATCH_PROGRESS_URL = [string]$ProgressUrl }
+    if (-not [string]::IsNullOrWhiteSpace($ProgressToken)) { $env:SC_BATCH_PROGRESS_TOKEN = [string]$ProgressToken }
     $quote = { param($s) "'" + ([string]$s -replace "'", "''") + "'" }
     $cmd = '$global:LASTEXITCODE = 1; & ' + (& $quote $self)
     foreach ($k in @($PSBoundParameters.Keys)) {
-        if ($k -in 'Exit', 'NoExit') { continue }
+        if ($k -in 'Exit', 'NoExit', 'ProgressUrl', 'ProgressToken') { continue }
         $v = $PSBoundParameters[$k]
         if ($v -is [switch]) { $cmd += " -${k}:`$$([bool]$v)" }
         else { $cmd += " -$k " + (& $quote $v) }
@@ -4370,8 +4487,8 @@ try {
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
 Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
-Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8} ForceRemediate={9}" -f `
-    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen, $ForceRemediate)
+Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8} ForceRemediate={9} SkipForensics={10}" -f `
+    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen, $ForceRemediate, $SkipForensics)
 if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
 $iis = Get-NrIisState
@@ -4436,7 +4553,12 @@ if ($AspKeysOnly) {
     Write-Host '================================================================================'
     Write-NrLog 'ASP.NET keys-only mode: skipping Windows Update / .NET patching and reboot scheduling.'
     Write-Host '================================================================================'
-    if ($iis.Installed) {
+    if ($SkipForensics) {
+        Write-NrLog 'Skipping forensics / compromise log hunting (-SkipForensics / -UpdateAndRotateOnly).'
+        $script:NrCompromiseSummary = 'skipped (-SkipForensics)'
+        $script:NrStrongCompromise = $false
+    }
+    elseif ($iis.Installed) {
         Write-NrLog 'Step: Compromise preflight / evidence (before key changes).'
         if ($SaveEvidence) { Save-NrEvidence }
         else { $null = Invoke-NrCompromisePreflight }
@@ -4552,7 +4674,12 @@ if ($AspKeysOnly) {
 }
 
 # Compromise check BEFORE patching/rebooting on IIS hosts (always); full snapshot when -SaveEvidence
-if ($iis.Installed -or $SaveEvidence) {
+if ($SkipForensics) {
+    Write-NrLog 'Skipping forensics / compromise log hunting (-SkipForensics / -UpdateAndRotateOnly).'
+    $script:NrCompromiseSummary = 'skipped (-SkipForensics)'
+    $script:NrStrongCompromise = $false
+}
+elseif ($iis.Installed -or $SaveEvidence) {
     Write-Host ''
     Write-Host '================================================================================'
     Write-NrLog $(if ($SaveEvidence) {
@@ -4574,7 +4701,7 @@ $dotnetKbInstalled = $false
 $installTimedOut = $false
 
 # Compute step numbers (fix: (if ...) is invalid syntax, needs plain assignment)
-$didPreflight = ($iis.Installed -or $SaveEvidence)
+$didPreflight = ((-not $SkipForensics) -and ($iis.Installed -or $SaveEvidence))
 $stepTotal = if ($didPreflight) { 4 } else { 3 }
 $stepOob = if ($didPreflight) { 2 } else { 1 }
 $stepDotnet = if ($didPreflight) { 3 } else { 2 }

@@ -2862,3 +2862,129 @@ Describe 'Suite v1.3.12 production hardening (ERPWEB / HIJUMP)' {
     }
 }
 
+Describe 'sc-batch progress callback and SkipForensics' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        foreach ($fnName in @(
+                'Test-NrProgressPhaseName',
+                'ConvertTo-NrProgressMessage',
+                'Get-NrProgressCallbackUrl',
+                'ConvertTo-NrJsonAsciiString',
+                'Send-NrScBatchProgress',
+                'Write-NrPhase'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        function Write-NrLog { param($Message, $Level) }
+    }
+
+    It 'Declares ProgressUrl/ProgressToken with SC_BATCH env fallback and never logs the token' {
+        $script:RepairContent | Should -Match '\[string\]\$ProgressUrl'
+        $script:RepairContent | Should -Match '\[string\]\$ProgressToken'
+        $script:RepairContent | Should -Match 'SC_BATCH_PROGRESS_URL'
+        $script:RepairContent | Should -Match 'SC_BATCH_PROGRESS_TOKEN'
+        $script:RepairContent | Should -Match 'ProgressUrl'
+        $script:RepairContent | Should -Match 'ProgressToken'
+        $script:RepairContent | Should -Not -Match 'Write-NrLog[^\r\n]*ProgressToken'
+        $script:RepairContent | Should -Not -Match 'Write-Host[^\r\n]*ProgressToken'
+        $script:RepairContent | Should -Match "ProgressUrl', 'ProgressToken'|ProgressToken.*sysnative|SC_BATCH_PROGRESS_TOKEN"
+    }
+
+    It 'Sysnative relaunch forwards progress secrets through the environment, not the wrapper command line' {
+        $relaunch = [regex]::Match($script:RepairContent, '(?ms)if \(\[Environment\]::Is64BitOperatingSystem -and -not \[Environment\]::Is64BitProcess\).*?Complete-NemesIISRepair \$code').Value
+        $relaunch | Should -Match 'SC_BATCH_PROGRESS_URL'
+        $relaunch | Should -Match 'SC_BATCH_PROGRESS_TOKEN'
+        $relaunch | Should -Match "ProgressUrl|ProgressToken"
+        $relaunch | Should -Match "continue|not in|exclude"
+    }
+
+    It 'Sanitizes callback phase names and ASCII messages' {
+        Test-NrProgressPhaseName -Phase 'download' | Should -Be $true
+        Test-NrProgressPhaseName -Phase 'cbs-plan' | Should -Be $true
+        Test-NrProgressPhaseName -Phase '1bad' | Should -Be $false
+        Test-NrProgressPhaseName -Phase 'has space' | Should -Be $false
+        ConvertTo-NrProgressMessage -Message 'KB5143581 hash ok' | Should -Be 'KB5143581 hash ok'
+        ConvertTo-NrProgressMessage -Message 'bad <tag> & more' | Should -Be 'bad tag  more'
+        $long = 'x' * 300
+        (ConvertTo-NrProgressMessage -Message $long).Length | Should -Be 240
+        Get-NrProgressCallbackUrl -Url 'https://sc-batch.example/progress?x=1&y=2' | Should -Be 'https://sc-batch.example/progress'
+        ConvertTo-NrJsonAsciiString -Value 'a"b\c' | Should -Be 'a\"b\\c'
+    }
+
+    It 'Write-NrPhase POSTs best-effort JSON to ProgressUrl with a Bearer token' {
+        $prefix = 'http://127.0.0.1:18765/'
+        $listener = $null
+        try {
+            $listener = [System.Net.HttpListener]::new()
+            $listener.Prefixes.Add($prefix)
+            $listener.Start()
+        }
+        catch {
+            Set-ItResult -Skipped -Because ("HttpListener unavailable: {0}" -f $_.Exception.Message)
+            return
+        }
+        try {
+            $async = $listener.BeginGetContext($null, $null)
+            $job = Start-Job -ArgumentList $script:ScriptPath -ScriptBlock {
+                param($Path)
+                $content = Get-Content -LiteralPath $Path -Raw
+                foreach ($fnName in @(
+                        'Test-NrProgressPhaseName',
+                        'ConvertTo-NrProgressMessage',
+                        'Get-NrProgressCallbackUrl',
+                        'ConvertTo-NrJsonAsciiString',
+                        'Send-NrScBatchProgress',
+                        'Write-NrPhase'
+                    )) {
+                    $block = [regex]::Match($content, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+                    . ([scriptblock]::Create($block))
+                }
+                function Write-NrLog { param($Message, $Level) }
+                $script:NrProgressUrl = 'http://127.0.0.1:18765/progress?drop=1'
+                $script:NrProgressToken = 'test-token-not-for-logs'
+                Write-NrPhase -Phase 'download' -Detail 'KB5143581 hash ok'
+            }
+            if (-not $async.AsyncWaitHandle.WaitOne(8000)) { throw 'callback was not received' }
+            $ctx = $listener.EndGetContext($async)
+            $req = $ctx.Request
+            $req.HttpMethod | Should -Be 'POST'
+            $req.Url.Query | Should -BeNullOrEmpty
+            $req.Headers['Authorization'] | Should -Be 'Bearer test-token-not-for-logs'
+            $reader = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::ASCII)
+            $body = $reader.ReadToEnd()
+            $reader.Dispose()
+            $buf = [Text.Encoding]::ASCII.GetBytes('{"ok":true}')
+            $ctx.Response.StatusCode = 200
+            $ctx.Response.ContentLength64 = $buf.Length
+            $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+            $ctx.Response.Close()
+            $null = Wait-Job -Job $job -Timeout 10
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+            $body | Should -Match '"phase"\s*:\s*"download"'
+            $body | Should -Match '"message"\s*:\s*"KB5143581 hash ok"'
+        }
+        finally {
+            if ($listener) { $listener.Stop(); $listener.Close() }
+            $script:NrProgressUrl = ''
+            $script:NrProgressToken = ''
+        }
+        $script:RepairContent | Should -Match 'Timeout\s*=\s*5000|Timeout = 5'
+        $script:RepairContent | Should -Match 'Authorization'
+        $script:RepairContent | Should -Match 'Bearer'
+    }
+
+    It 'Declares -SkipForensics / -UpdateAndRotateOnly and skips compromise log hunting' {
+        $script:RepairContent | Should -Match '\[switch\]\$SkipForensics'
+        $script:RepairContent | Should -Match '\[switch\]\$UpdateAndRotateOnly'
+        $script:RepairContent | Should -Match 'SkipForensics'
+        $script:RepairContent | Should -Match '(?s)if \(\$SkipForensics.*?Invoke-NrCompromisePreflight|SkipForensics.*?skip'
+        $script:RepairContent | Should -Match 'SkipForensics'
+        $script:RepairContent | Should -Match 'Skipping forensics'
+        $readme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Raw
+        $readme | Should -Match 'SkipForensics|UpdateAndRotateOnly'
+        $readme | Should -Match 'ProgressUrl|SC_BATCH_PROGRESS_URL'
+    }
+}
+
