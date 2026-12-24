@@ -8,8 +8,8 @@
       1. Out-of-band Windows update of 2026-12-10 (CVE-2026-105519, IIS access-restriction
          bypass). Patched when the build's UBR is at the fixed level, the KB (or its Hotpatch
          KB) is installed, or a later month's cumulative update is installed. Installs from
-         Windows Update, then from the Microsoft Update Catalog (wusa, or DISM when the package
-         comes with a checkpoint update).
+         Windows Update, then from the Microsoft Update Catalog (wusa, with a 64-bit DISM
+         /Add-Package fallback when wuauserv/wusa fails or stalls).
       2. .NET Framework security update of 2026-12-08 (CVE-2026-142748). Runs DotNetUpdate
          with -FrameworkOnly, so .NET 6+ and the IIS hosting bundle are left alone.
     The out-of-band update goes first: on Server 2016 / Windows 10 1607 it also carries the
@@ -85,6 +85,29 @@
     AutoGenerate,IsolateApps so secrets are not on disk. Refused on farms / Exchange /
     SharePoint. Signs users out and may make encrypted data unreadable.
 
+.PARAMETER ForceRemediate
+    Operator override: continue reboot and ASP.NET key rotation even when the compromise
+    preflight reported high-confidence indicators. Use only after a human has triaged and
+    cleared the alert. Alias: -IgnoreCompromiseGate.
+
+.PARAMETER IgnoreCompromiseGate
+    Same as -ForceRemediate.
+
+.PARAMETER SkipForensics
+    Skip the compromise check, IIS log hunting, and -SaveEvidence snapshot. Use for
+    fast status scans and patch / ASP.NET key-rotation runs. Alias: -UpdateAndRotateOnly.
+
+.PARAMETER UpdateAndRotateOnly
+    Same as -SkipForensics.
+
+.PARAMETER ProgressUrl
+    Optional sc-batch live progress callback URL. Falls back to $env:SC_BATCH_PROGRESS_URL.
+    Query parameters are stripped. Never logged.
+
+.PARAMETER ProgressToken
+    Optional sc-batch Bearer token for -ProgressUrl. Falls back to
+    $env:SC_BATCH_PROGRESS_TOKEN. Never logged or printed.
+
 .PARAMETER IgnoreSharePoint
     Allow automatic restart / key rotation even when SharePoint is detected.
 
@@ -131,6 +154,12 @@ param(
     [switch]$RotateAspKeysOnly,
     [switch]$InterimMitigate,
     [switch]$ConvertExplicitKeysToAutoGen,
+    [switch]$ForceRemediate,
+    [switch]$IgnoreCompromiseGate,
+    [switch]$SkipForensics,
+    [switch]$UpdateAndRotateOnly,
+    [string]$ProgressUrl = '',
+    [string]$ProgressToken = '',
     [switch]$NoExit,
     [switch]$Exit,
     # Automate-friendly bag of extra switch tokens (e.g. "-Reboot -SaveEvidence").
@@ -143,7 +172,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.11'
+$ScriptVersion = '1.3.12'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -195,6 +224,10 @@ function Set-NrExtraSwitchFlags {
             '(?i)^-?AspKeysOnly$' { $name = 'AspKeysOnly' }
             '(?i)^-?InterimMitigate$' { $name = 'InterimMitigate' }
             '(?i)^-?ConvertExplicitKeysToAutoGen$' { $name = 'ConvertExplicitKeysToAutoGen' }
+            '(?i)^-?ForceRemediate$' { $name = 'ForceRemediate' }
+            '(?i)^-?IgnoreCompromiseGate$' { $name = 'IgnoreCompromiseGate' }
+            '(?i)^-?SkipForensics$' { $name = 'SkipForensics' }
+            '(?i)^-?UpdateAndRotateOnly$' { $name = 'UpdateAndRotateOnly' }
             '(?i)^-?IgnoreExchange$' { $name = 'IgnoreExchange' }
             '(?i)^-?IgnoreRds$' { $name = 'IgnoreRds' }
             '(?i)^-?IgnoreCluster$' { $name = 'IgnoreCluster' }
@@ -245,6 +278,18 @@ $ConfirmHost = Resolve-NrAutomateText -Value $ConfirmHost -Default ''
 # Convenience aliases for keys-only modes
 if ($AuditAspKeysOnly) { $AspKeysOnly = $true; $AuditAspKeys = $true }
 if ($RotateAspKeysOnly) { $AspKeysOnly = $true; $RotateAspKeys = $true }
+if ($IgnoreCompromiseGate) { $ForceRemediate = $true }
+if ($ForceRemediate) { $IgnoreCompromiseGate = $true }
+if ($UpdateAndRotateOnly) { $SkipForensics = $true }
+if ($SkipForensics) { $UpdateAndRotateOnly = $true }
+if ([string]::IsNullOrWhiteSpace($ProgressUrl) -and $env:SC_BATCH_PROGRESS_URL) {
+    $ProgressUrl = [string]$env:SC_BATCH_PROGRESS_URL
+}
+if ([string]::IsNullOrWhiteSpace($ProgressToken) -and $env:SC_BATCH_PROGRESS_TOKEN) {
+    $ProgressToken = [string]$env:SC_BATCH_PROGRESS_TOKEN
+}
+$script:NrProgressUrl = [string]$ProgressUrl
+$script:NrProgressToken = [string]$ProgressToken
 
 function Write-NrLog {
     param(
@@ -270,6 +315,100 @@ function Write-NrLog {
     if ($shouldWriteConsole) {
         Write-Host $line
     }
+}
+
+function Test-NrProgressPhaseName {
+    param([string]$Phase)
+    return [bool]($Phase -match '^[A-Za-z][A-Za-z0-9._-]{0,39}$')
+}
+
+function ConvertTo-NrProgressMessage {
+    param([string]$Message)
+    $raw = [string]$Message
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $raw.ToCharArray()) {
+        $code = [int][char]$ch
+        if ($code -lt 32 -or $code -gt 126) { continue }
+        if ($ch -eq [char]'<' -or $ch -eq [char]'>' -or $ch -eq [char]'&') { continue }
+        [void]$sb.Append($ch)
+    }
+    $out = $sb.ToString()
+    if ($out.Length -gt 240) { $out = $out.Substring(0, 240) }
+    return $out
+}
+
+function Get-NrProgressCallbackUrl {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    try {
+        $uri = [Uri]$Url
+        return $uri.GetLeftPart([UriPartial]::Path)
+    }
+    catch { return '' }
+}
+
+function ConvertTo-NrJsonAsciiString {
+    param([string]$Value)
+    $s = [string]$Value
+    $s = $s.Replace('\', '\\').Replace('"', '\"')
+    return $s
+}
+
+function Send-NrScBatchProgress {
+    # Best-effort sc-batch callback. Never throw; never log the token or URL.
+    param(
+        [string]$Phase,
+        [string]$Message
+    )
+    $url = [string]$script:NrProgressUrl
+    $token = [string]$script:NrProgressToken
+    if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) { return }
+    if (-not (Test-NrProgressPhaseName -Phase $Phase)) { return }
+    $postUrl = Get-NrProgressCallbackUrl -Url $url
+    if (-not $postUrl) { return }
+    $safeMessage = ConvertTo-NrProgressMessage -Message $Message
+    $json = '{{"phase":"{0}","message":"{1}"}}' -f (ConvertTo-NrJsonAsciiString -Value $Phase), (ConvertTo-NrJsonAsciiString -Value $safeMessage)
+    $resp = $null
+    $reqStream = $null
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($postUrl)
+        $req.Method = 'POST'
+        $req.Timeout = 5000
+        $req.ReadWriteTimeout = 5000
+        $req.ContentType = 'application/json'
+        $req.KeepAlive = $false
+        try { $req.Headers.Add('Authorization', ('Bearer {0}' -f $token)) }
+        catch { $req.Headers['Authorization'] = ('Bearer {0}' -f $token) }
+        $bytes = [Text.Encoding]::ASCII.GetBytes($json)
+        $req.ContentLength = $bytes.Length
+        $reqStream = $req.GetRequestStream()
+        $reqStream.Write($bytes, 0, $bytes.Length)
+        $reqStream.Close()
+        $reqStream = $null
+        $resp = $req.GetResponse()
+    }
+    catch { }
+    finally {
+        if ($reqStream) { try { $reqStream.Close() } catch { } }
+        if ($resp) { try { $resp.Close() } catch { } }
+    }
+}
+
+function Write-NrPhase {
+    # Machine-parseable progress for ScreenConnect / sc-batch during long installs.
+    param(
+        [Parameter(Mandatory)][string]$Phase,
+        [string]$Detail = ''
+    )
+    $line = 'PHASE: {0} | {1}' -f $Phase, $Detail
+    Write-NrLog $line
+    try {
+        if (Get-Command Send-NrScBatchProgress -ErrorAction SilentlyContinue) {
+            Send-NrScBatchProgress -Phase $Phase -Message $Detail
+        }
+    }
+    catch { }
+    return $line
 }
 
 function Initialize-NrLog {
@@ -423,10 +562,13 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
         [IO.File]::WriteAllText($self, $MyInvocation.MyCommand.ScriptBlock.ToString(), (New-Object System.Text.UTF8Encoding $true))
         $tmp += $self
     }
+    # Keep sc-batch callback secrets off the wrapper command line / process list.
+    if (-not [string]::IsNullOrWhiteSpace($ProgressUrl)) { $env:SC_BATCH_PROGRESS_URL = [string]$ProgressUrl }
+    if (-not [string]::IsNullOrWhiteSpace($ProgressToken)) { $env:SC_BATCH_PROGRESS_TOKEN = [string]$ProgressToken }
     $quote = { param($s) "'" + ([string]$s -replace "'", "''") + "'" }
     $cmd = '$global:LASTEXITCODE = 1; & ' + (& $quote $self)
     foreach ($k in @($PSBoundParameters.Keys)) {
-        if ($k -in 'Exit', 'NoExit') { continue }
+        if ($k -in 'Exit', 'NoExit', 'ProgressUrl', 'ProgressToken') { continue }
         $v = $PSBoundParameters[$k]
         if ($v -is [switch]) { $cmd += " -${k}:`$$([bool]$v)" }
         else { $cmd += " -$k " + (& $quote $v) }
@@ -495,6 +637,79 @@ $Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msd
 # --------------------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------------------
+function Get-NrHttpTimeoutSec {
+    param([int]$TimeoutSec = 60)
+    if ($TimeoutSec -lt 5) { return 5 }
+    if ($TimeoutSec -gt 600) { return 600 }
+    return $TimeoutSec
+}
+
+function Get-NrHttpString {
+    # Bounded GET so a stalled GitHub/catalog fetch cannot hang the run.
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [int]$TimeoutSec = 60,
+        [string]$UserAgent = ''
+    )
+    $TimeoutSec = Get-NrHttpTimeoutSec -TimeoutSec $TimeoutSec
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = 'GET'
+    $req.Timeout = $TimeoutSec * 1000
+    $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $req.AllowAutoRedirect = $true
+    $req.KeepAlive = $false
+    if ($UserAgent) { $req.UserAgent = $UserAgent }
+    $resp = $null
+    $stream = $null
+    $reader = $null
+    try {
+        $resp = $req.GetResponse()
+        $stream = $resp.GetResponseStream()
+        $reader = New-Object System.IO.StreamReader($stream, [Text.Encoding]::UTF8)
+        return $reader.ReadToEnd()
+    }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        elseif ($stream) { $stream.Dispose() }
+        if ($resp) { $resp.Close() }
+    }
+}
+
+function Save-NrHttpFile {
+    # Bounded file download (catalog .msu). Timeout applies to connect and read.
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$OutFile,
+        [int]$TimeoutSec = 180,
+        [string]$UserAgent = ''
+    )
+    $TimeoutSec = Get-NrHttpTimeoutSec -TimeoutSec $TimeoutSec
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = 'GET'
+    $req.Timeout = $TimeoutSec * 1000
+    $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $req.AllowAutoRedirect = $true
+    $req.KeepAlive = $false
+    if ($UserAgent) { $req.UserAgent = $UserAgent }
+    $resp = $null
+    $stream = $null
+    $fs = $null
+    try {
+        $resp = $req.GetResponse()
+        $stream = $resp.GetResponseStream()
+        $fs = [IO.File]::Create($OutFile)
+        $buf = New-Object byte[] 81920
+        while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+            $fs.Write($buf, 0, $n)
+        }
+    }
+    finally {
+        if ($fs) { $fs.Dispose() }
+        if ($stream) { $stream.Dispose() }
+        if ($resp) { $resp.Close() }
+    }
+}
+
 function Get-NrRepoScript {
     param([string]$RelPath)
     if ($PSScriptRoot) {
@@ -504,15 +719,293 @@ function Get-NrRepoScript {
     # Use raw.githubusercontent.com (no rate limit) instead of api.github.com (fix issue #8)
     $url = '{0}/{1}/{2}' -f $GitHubRawBase, $GitHubRef, $RelPath
     Write-NrLog ("Fetching from GitHub: {0}" -f $url)
-    $wc = New-Object Net.WebClient
-    $wc.Encoding = [Text.Encoding]::UTF8
-    $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
-    $content = $wc.DownloadString($url)
+    Write-NrPhase -Phase 'download' -Detail $RelPath
+    $content = Get-NrHttpString -Url $url -TimeoutSec 60 -UserAgent ("NemesIIS-Repair/{0}" -f $ScriptVersion)
     # Fail closed (fix issue #8)
     if ([string]::IsNullOrWhiteSpace($content)) {
         throw "Downloaded script is empty from $url"
     }
     return $content
+}
+
+function Get-NrNativeBinPath {
+    # 64-bit System32 binary. Sysnative is required when a 32-bit host has not relaunched yet.
+    param([Parameter(Mandatory)][string]$Leaf)
+    $windir = $env:windir
+    if (-not $windir) { $windir = $env:SystemRoot }
+    if ($windir) {
+        $sysnative = Join-Path $windir ('Sysnative\' + $Leaf)
+        if (Test-Path -LiteralPath $sysnative) { return $sysnative }
+        $system32 = Join-Path $windir ('System32\' + $Leaf)
+        if (Test-Path -LiteralPath $system32) { return $system32 }
+        return $system32
+    }
+    return $Leaf
+}
+
+function Get-NrCatalogSha1FromFileName {
+    param([string]$Name)
+    if ($Name -match '_([0-9a-fA-F]{40})\.msu$') { return $Matches[1].ToUpperInvariant() }
+    return $null
+}
+
+function Test-NrMsuPackageFile {
+    # Catalog cache / download validation: size, SHA1 from file name, Authenticode.
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [int64]$MinBytes = 65536,
+        [string]$ExpectedSha1 = '',
+        [switch]$SkipAuthenticode,
+        [switch]$RequireMicrosoftSignature
+    )
+    $result = [pscustomobject]@{
+        Ok = $false
+        Reason = ''
+        Sha1 = ''
+        Size = [int64]0
+        SignatureStatus = ''
+        Signer = ''
+    }
+    if (-not (Test-Path -LiteralPath $Path)) {
+        $result.Reason = 'file missing'
+        return $result
+    }
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if (-not $item) {
+        $result.Reason = 'file missing'
+        return $result
+    }
+    $result.Size = [int64]$item.Length
+    if ($result.Size -lt $MinBytes) {
+        $result.Reason = ('undersize ({0} bytes; need >= {1})' -f $result.Size, $MinBytes)
+        return $result
+    }
+    $want = $ExpectedSha1
+    if (-not $want) { $want = Get-NrCatalogSha1FromFileName -Name $item.Name }
+    try {
+        $got = (Get-FileHash -LiteralPath $Path -Algorithm SHA1 -ErrorAction Stop).Hash
+        $result.Sha1 = [string]$got
+    }
+    catch {
+        $result.Reason = ('SHA1 hash failed: {0}' -f $_.Exception.Message)
+        return $result
+    }
+    if ($want -and ($result.Sha1.ToUpperInvariant() -ne $want.ToUpperInvariant())) {
+        $result.Reason = ('SHA1 mismatch (expected {0}, got {1})' -f $want, $result.Sha1)
+        return $result
+    }
+    if (-not $SkipAuthenticode) {
+        $sigCmd = Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue
+        if (-not $sigCmd) {
+            if ($RequireMicrosoftSignature) {
+                $result.Reason = 'Authenticode check unavailable'
+                return $result
+            }
+        }
+        else {
+            try {
+                $sig = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+                $result.SignatureStatus = [string]$sig.Status
+                if ($sig.SignerCertificate) { $result.Signer = [string]$sig.SignerCertificate.Subject }
+                if ($sig.Status -ne 'Valid') {
+                    $result.Reason = ('Authenticode {0}' -f $sig.Status)
+                    return $result
+                }
+                if ($RequireMicrosoftSignature -or $true) {
+                    if ($result.Signer -notmatch '(?i)Microsoft') {
+                        $result.Reason = ('Authenticode signer is not Microsoft ({0})' -f $result.Signer)
+                        return $result
+                    }
+                }
+            }
+            catch {
+                $result.Reason = ('Authenticode check failed: {0}' -f $_.Exception.Message)
+                return $result
+            }
+        }
+    }
+    $result.Ok = $true
+    $result.Reason = 'ok'
+    return $result
+}
+
+function Test-NrInstallerShouldFallbackToDism {
+    param(
+        [int64]$ExitCode = 0,
+        [bool]$TimedOut = $false,
+        [bool]$StartFailed = $false,
+        [string]$ErrorText = ''
+    )
+    if ($TimedOut -or $StartFailed) { return $true }
+    $code = [int64]$ExitCode -band 0xFFFFFFFFL
+    if ($code -eq 0 -or $code -eq 3010 -or $code -eq 0x00000BC2L -or $code -eq 0x80070BC2L -or $code -eq 0x00240006L) {
+        return $false
+    }
+    if ($code -eq 0x80080005L) { return $true }
+    if ($code -eq 0x8024001EL) { return $true }
+    if ($code -eq 0x80240016L) { return $true }
+    if ($ErrorText -match '(?i)0x80080005|CO_E_SERVER_EXEC_FAILURE|wuauserv|80080005') { return $true }
+    # Any other wusa/WU failure: try standalone DISM rather than stopping.
+    if ($code -ne 0) { return $true }
+    return $false
+}
+
+function Select-NrExpandedCab {
+    param([string[]]$FileNames = @())
+    $cabs = @($FileNames | Where-Object { $_ -and ($_ -match '(?i)\.cab$') -and ($_ -notmatch '(?i)^WSUSSCAN\.cab$') })
+    if ($cabs.Count -eq 0) { return $null }
+    $kb = @($cabs | Where-Object { $_ -match '(?i)kb\d+' })
+    if ($kb.Count -gt 0) { return [string]$kb[0] }
+    return [string]$cabs[0]
+}
+
+function Test-NrPrivateOrInternalClient {
+    param([string]$Ip)
+    if ([string]::IsNullOrWhiteSpace($Ip) -or $Ip -eq '?' -or $Ip -eq '-') { return $false }
+    if ($Ip -match '^(10\.|192\.168\.|127\.|169\.254\.)') { return $true }
+    if ($Ip -match '^172\.(1[6-9]|2[0-9]|3[0-1])\.') { return $true }
+    if ($Ip -eq '::1' -or $Ip -match '(?i)^fe80:' -or $Ip -match '(?i)^f[cd][0-9a-f]{2}:') { return $true }
+    return $false
+}
+
+function Test-NrLogFindingIsInternalNoise {
+    param([string]$Check, [string]$Detail)
+    if ($Check -notmatch '(?i)long paths and no User-Agent') { return $false }
+    if ($Detail -match '(?i)client\s+(\S+)') {
+        return (Test-NrPrivateOrInternalClient -Ip $Matches[1])
+    }
+    return $false
+}
+
+function Test-NrMicrosoftSignedIisAddonModule {
+    param(
+        [string]$Name,
+        [string]$Image,
+        [string]$Signer = '',
+        [string]$SignatureStatus = ''
+    )
+    $img = [string]$Image
+    $nm = [string]$Name
+    $arrPath = $img -match '(?i)\\Program Files( \(x86\))?\\IIS\\' -or $img -match '(?i)Application Request Routing\\requestRouter\.dll'
+    $arrName = $nm -match '(?i)ApplicationRequestRouting|RequestRouter'
+    if (-not ($arrPath -or $arrName)) { return $false }
+    if ($SignatureStatus -and $SignatureStatus -ne 'Valid') { return $false }
+    if ($Signer -and $Signer -notmatch '(?i)Microsoft') { return $false }
+    return $true
+}
+
+function ConvertFrom-NrCbsCurrentState {
+    param([int]$State)
+    switch ($State) {
+        0 { return 'Absent' }
+        5 { return 'UninstallPending' }
+        32 { return 'Superseded' }
+        64 { return 'Staged' }
+        80 { return 'Staging' }
+        96 { return 'InstallPending' }
+        112 { return 'Installed' }
+        default { return ('State{0}' -f $State) }
+    }
+}
+
+function Get-NrCbsRollupFixStateFromPackages {
+    param(
+        [object[]]$Packages = @(),
+        [int]$Ubr = 0
+    )
+    $installed = $false
+    $pending = $false
+    $matched = @()
+    foreach ($pkg in @($Packages)) {
+        if (-not $pkg) { continue }
+        $name = [string]$pkg.Name
+        if ($name -notmatch 'Package_for_RollupFix') { continue }
+        if ($Ubr -gt 0 -and $name -notmatch ('\.{0}\.' -f $Ubr) -and $name -notmatch ('~~10\.0\.\d+\.{0}' -f $Ubr)) {
+            # Keep packages that do not embed UBR; still consider CurrentState.
+        }
+        $state = 0
+        try { $state = [int]$pkg.CurrentState } catch { $state = 0 }
+        $label = ConvertFrom-NrCbsCurrentState -State $state
+        $matched += [pscustomobject]@{ Name = $name; CurrentState = $state; Label = $label }
+        if ($state -eq 112) { $installed = $true }
+        if ($state -eq 96) { $pending = $true }
+    }
+    return [pscustomobject]@{
+        Installed = $installed
+        Pending = $pending
+        Packages = $matched
+    }
+}
+
+function Test-NrRebootOccurredByUptime {
+    param(
+        [int64]$UptimeSecondsBefore,
+        [int64]$UptimeSecondsAfter,
+        [int]$MinDropSeconds = 30
+    )
+    if ($UptimeSecondsBefore -le 0) { return $false }
+    return (($UptimeSecondsBefore - $UptimeSecondsAfter) -ge $MinDropSeconds)
+}
+
+function Test-NrSetupLogIndicatesInstalled {
+    param(
+        [string[]]$Lines = @(),
+        [string]$Kb
+    )
+    $kbNum = ($Kb -replace '(?i)^KB', '')
+    $kbToken = ('KB{0}' -f $kbNum)
+    $sawKb = $false
+    $failed = $false
+    $installed = $false
+    $lastEventId = $null
+    foreach ($line in @($Lines)) {
+        if (-not $line) { continue }
+        $eventId = $null
+        if ($line -match '(?i)Event ID\s*:?\s*(\d+)\b') {
+            $eventId = [int]$Matches[1]
+            $lastEventId = $eventId
+        }
+        if ($line -notmatch [regex]::Escape($kbToken) -and $line -notmatch [regex]::Escape($kbNum)) { continue }
+        $sawKb = $true
+        $id = $eventId
+        if ($null -eq $id) { $id = $lastEventId }
+        if ($id -eq 2 -or $line -match '(?i)\bfailed\b') { $failed = $true }
+        if ($id -eq 4 -or $line -match '(?i)Installed successfully|successfully installed') { $installed = $true }
+        if ($id -eq 1) { $sawKb = $true }
+    }
+    if ($failed -and -not $installed) { return $false }
+    return [bool]($sawKb -and $installed)
+}
+
+function Get-NrRebootCommandLine {
+    param(
+        [int]$DelaySeconds = 10,
+        [string]$Comment = 'NemesIIS repair'
+    )
+    if ($DelaySeconds -lt 0) { $DelaySeconds = 0 }
+    $safe = ($Comment -replace '"', "'")
+    return ('shutdown.exe /r /t {0} /f /d p:2:18 /c "{1}"' -f $DelaySeconds, $safe)
+}
+
+function Test-NrShouldPreserveWorkItem {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $true }
+    if ($Name -in @('Logs', 'Staging', 'last-result.json', 'pending-reboot.json')) { return $true }
+    if ($Name -like 'KeyBackups-*') { return $true }
+    if ($Name -like 'KeyBackup-*') { return $true }
+    if ($Name -like 'Evidence-*') { return $true }
+    if ($Name -like '*.ps1') { return $true }
+    if ($Name -like '*.log') { return $true }
+    return $false
+}
+
+function Test-NrIsStagedPackageFolder {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    if (Test-NrShouldPreserveWorkItem -Name $Name) { return $false }
+    if ($Name -match '(?i)^KB\d{6,8}(-expand|-cab)?$') { return $true }
+    if ($Name -match '(?i)\.(msu|cab)$') { return $true }
+    return $false
 }
 
 function Get-NrOsState {
@@ -552,6 +1045,75 @@ function Get-NrOsState {
     }
 }
 
+function Get-NrTickCountUptimeSeconds {
+    # Tick-count uptime is immune to clock corrections that skew LastBootUpTime.
+    try {
+        $perf = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_System -ErrorAction Stop
+        if ($perf -and $null -ne $perf.SystemUpTime) { return [int64]$perf.SystemUpTime }
+    } catch { }
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        if ($os -and $os.LastBootUpTime) {
+            return [int64]((Get-Date) - [datetime]$os.LastBootUpTime).TotalSeconds
+        }
+    } catch { }
+    try {
+        return [int64]([Environment]::TickCount / 1000)
+    } catch { return [int64]0 }
+}
+
+function Get-NrCbsPackageEntries {
+    $list = @()
+    $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+    if (-not (Test-Path -LiteralPath $cbs)) { return $list }
+    try {
+        foreach ($pkg in @(Get-ChildItem -LiteralPath $cbs -ErrorAction SilentlyContinue)) {
+            $state = 0
+            try { $state = [int](Get-ItemProperty -LiteralPath $pkg.PSPath -Name CurrentState -ErrorAction Stop).CurrentState } catch { $state = 0 }
+            $list += [pscustomobject]@{ Name = [string]$pkg.PSChildName; CurrentState = $state }
+        }
+    } catch { }
+    return $list
+}
+
+function ConvertFrom-NrSetupEventText {
+    # wevtutil /f:text puts Event ID and the KB on different lines. Collapse each event.
+    param([string]$Text)
+    $out = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $blocks = [regex]::Split($Text, '(?m)(?=^Event\[\d+\])')
+    foreach ($block in @($blocks)) {
+        if ([string]::IsNullOrWhiteSpace($block)) { continue }
+        $id = ''
+        if ($block -match '(?im)Event ID\s*:?\s*(\d+)') { $id = [string]$Matches[1] }
+        $desc = (($block -replace '\s+', ' ').Trim())
+        if ($id) { [void]$out.Add(('Event ID {0} {1}' -f $id, $desc)) }
+        else { [void]$out.Add($desc) }
+    }
+    if ($out.Count -eq 0) {
+        foreach ($row in @($Text -split '\r?\n')) { if ($row) { [void]$out.Add([string]$row) } }
+    }
+    return @($out)
+}
+
+function Get-NrSetupLogLines {
+    param([int]$MaxEvents = 80)
+    $lines = New-Object System.Collections.Generic.List[string]
+    try {
+        $ev = @(Get-WinEvent -LogName Setup -MaxEvents $MaxEvents -ErrorAction Stop)
+        foreach ($e in $ev) {
+            [void]$lines.Add(('Event ID {0} {1}' -f $e.Id, [string]$e.Message))
+        }
+        if ($lines.Count -gt 0) { return @($lines) }
+    } catch { }
+    try {
+        $raw = & wevtutil.exe qe Setup /c:$MaxEvents /rd:true /f:text 2>$null
+        $text = (@($raw) | ForEach-Object { [string]$_ }) -join "`n"
+        foreach ($row in @(ConvertFrom-NrSetupEventText -Text $text)) { if ($row) { [void]$lines.Add([string]$row) } }
+    } catch { }
+    return @($lines)
+}
+
 function Get-NrUpdateRecord {
     $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     try { foreach ($h in @(Get-HotFix -ErrorAction Stop)) { [void]$kbs.Add((([string]$h.HotFixID) -replace '(?i)^KB', '')) } } catch { }
@@ -570,15 +1132,48 @@ function Get-NrUpdateRecord {
             }
         }
     }
-    catch { Write-NrLog ("Could not read Windows Update history: {0}" -f $_.Exception.Message) 'WARN' }
+    catch {
+        $msg = [string]$_.Exception.Message
+        Write-NrLog ("Could not read Windows Update history: {0}" -f $msg) 'WARN'
+        if ($msg -match '(?i)0x80080005|CO_E_SERVER_EXEC_FAILURE|80080005') {
+            Write-NrLog 'Windows Update COM failed with 0x80080005 (CO_E_SERVER_EXEC_FAILURE). Continuing with CBS / Setup / Get-HotFix.' 'WARN'
+        }
+    }
+    # CBS Package_for_RollupFix CurrentState is authoritative immediately after boot, when Get-HotFix lags.
+    try {
+        foreach ($pkg in @(Get-NrCbsPackageEntries)) {
+            if ($pkg.Name -match 'KB(\d{6,8})' -and [int]$pkg.CurrentState -in 96, 112) {
+                [void]$kbs.Add($Matches[1])
+            }
+        }
+    } catch { }
+    try {
+        $setup = Get-NrSetupLogLines -MaxEvents 60
+        foreach ($line in $setup) {
+            foreach ($m in [regex]::Matches([string]$line, 'KB(\d{6,8})')) {
+                if (Test-NrSetupLogIndicatesInstalled -Lines $setup -Kb $m.Groups[1].Value) {
+                    [void]$kbs.Add($m.Groups[1].Value)
+                }
+            }
+        }
+    } catch { }
     [pscustomobject]@{ Kbs = $kbs; LatestCuMonth = $latestCuMonth }
 }
 
 function Test-NrOobInstalled {
     param($Row, $Os, $Record)
     if ($Os.Ubr -ge $Row.Ubr) { return 'Active' }
+    try {
+        $rollup = Get-NrCbsRollupFixStateFromPackages -Packages @(Get-NrCbsPackageEntries) -Ubr ([int]$Row.Ubr)
+        if ($rollup.Installed -and $Os.Ubr -ge $Row.Ubr) { return 'Active' }
+        if ($rollup.Pending) { return 'PendingRestart' }
+        if ($rollup.Installed) { return 'PendingRestart' }
+    } catch { }
     if ($Record.Kbs.Contains($Row.Kb) -or ($Record.LatestCuMonth -and $Record.LatestCuMonth -gt $OobFixMonth)) { return 'PendingRestart' }
     if ($Row.HotpatchKb -and $Record.Kbs.Contains($Row.HotpatchKb)) { return 'Active' }
+    try {
+        if (Test-NrSetupLogIndicatesInstalled -Lines @(Get-NrSetupLogLines) -Kb $Row.Kb) { return 'PendingRestart' }
+    } catch { }
     return 'Missing'
 }
 
@@ -1102,6 +1697,59 @@ function Test-NrWuOobOfferAcceptable {
     return [pscustomobject]@{ Accept = $true; SkipLog = $null }
 }
 
+function Wait-NrWuAsyncResult {
+    # Bound WUA COM async calls so Server 2016 Express stalls cannot hang the run.
+    param(
+        $AsyncResult,
+        [int]$TimeoutSeconds = 480,
+        [string]$What = 'Windows Update'
+    )
+    $deadline = (Get-Date).AddSeconds([Math]::Max(1, $TimeoutSeconds))
+    while ($AsyncResult -and -not [bool]$AsyncResult.IsCompleted) {
+        if ((Get-Date) -ge $deadline) {
+            Write-NrLog ("{0} timed out after {1}s (WU Express stall)." -f $What, $TimeoutSeconds) 'WARN'
+            return $false
+        }
+        Start-Sleep -Seconds 2
+    }
+    return $true
+}
+
+function Invoke-NrWuSearchWithTimeout {
+    # Probe WU COM in a job so a Server 2016 Express stall / 0x80080005 cannot hang the run.
+    param([int]$TimeoutSec = 480)
+    $job = $null
+    try {
+        $job = Start-Job -ScriptBlock {
+            try {
+                $session = New-Object -ComObject Microsoft.Update.Session
+                $session.ClientApplicationID = 'NemesIIS-Repair-probe'
+                $null = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+                return @{ Ok = $true; Error = '' }
+            }
+            catch {
+                return @{ Ok = $false; Error = [string]$_.Exception.Message }
+            }
+        }
+        if (-not (Wait-Job -Job $job -Timeout $TimeoutSec)) {
+            Write-NrLog ("Windows Update search probe timed out after {0}s (WU Express stall). Falling back to Catalog/DISM." -f $TimeoutSec) 'WARN'
+            try { Stop-Job -Job $job -Force } catch { }
+            return [pscustomobject]@{ Ok = $false; TimedOut = $true; Error = 'WuSearchTimeout' }
+        }
+        $out = Receive-Job -Job $job
+        if ($out -and $out.Ok) { return [pscustomobject]@{ Ok = $true; TimedOut = $false; Error = '' } }
+        $err = ''
+        if ($out) { $err = [string]$out.Error }
+        return [pscustomobject]@{ Ok = $false; TimedOut = $false; Error = $err }
+    }
+    catch {
+        return [pscustomobject]@{ Ok = $false; TimedOut = $false; Error = [string]$_.Exception.Message }
+    }
+    finally {
+        if ($job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Find-NrOobWuUpdates {
     param([string[]]$Kbs)
     $disableAccess = $null
@@ -1111,10 +1759,59 @@ function Find-NrOobWuUpdates {
         return $null
     }
     try {
+        $wuSvc = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
+        if ($wuSvc -and $wuSvc.Status -ne 'Running' -and $wuSvc.StartType -ne 'Disabled') {
+            Write-NrLog 'Windows Update: starting wuauserv...' 'WARN'
+            try { Start-Service -Name 'wuauserv' -ErrorAction Stop } catch {
+                Write-NrLog ("Windows Update: could not start wuauserv: {0}" -f $_.Exception.Message) 'WARN'
+            }
+        }
+    } catch { }
+    $probe = Invoke-NrWuSearchWithTimeout -TimeoutSec 480
+    if (-not $probe.Ok) {
+        $err = [string]$probe.Error
+        Write-NrLog ("Windows Update search skipped: {0}" -f $err) 'WARN'
+        if ($err -match '(?i)0x80080005|CO_E_SERVER_EXEC_FAILURE|80080005|WuSearchTimeout') {
+            Write-NrLog 'Windows Update COM 0x80080005 / stall. Falling back to Catalog and DISM.' 'WARN'
+        }
+        return $null
+    }
+    try {
         $session = New-Object -ComObject Microsoft.Update.Session
         $session.ClientApplicationID = 'NemesIIS-Repair'
         Write-NrLog 'Windows Update: searching for the out-of-band update...'
-        $result = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+        $searcher = $session.CreateUpdateSearcher()
+        $query = "IsInstalled=0 and IsHidden=0 and Type='Software'"
+        $result = $null
+        try {
+            $asyncSearch = $searcher.BeginSearch($query, $null, $null)
+            if (-not (Wait-NrWuAsyncResult -AsyncResult $asyncSearch -TimeoutSeconds 480 -What 'Windows Update search')) {
+                try { $null = $searcher.EndSearch($asyncSearch) } catch { }
+                Write-NrLog 'Windows Update search stalled. Falling back to Catalog and DISM.' 'WARN'
+                return $null
+            }
+            $result = $searcher.EndSearch($asyncSearch)
+        }
+        catch {
+            Write-NrLog ("Windows Update BeginSearch unavailable ({0}); using a timed job." -f $_.Exception.Message) 'WARN'
+            $job = Start-Job -ScriptBlock {
+                param($Q)
+                $s = New-Object -ComObject Microsoft.Update.Session
+                return $s.CreateUpdateSearcher().Search($Q)
+            } -ArgumentList $query
+            if (-not (Wait-Job -Job $job -Timeout 480)) {
+                try { Stop-Job -Job $job -Force } catch { }
+                Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+                Write-NrLog 'Windows Update search job timed out. Falling back to Catalog and DISM.' 'WARN'
+                return $null
+            }
+            $result = Receive-Job -Job $job
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $result) {
+            Write-NrLog 'Windows Update search returned no result. Falling back to Catalog and DISM.' 'WARN'
+            return $null
+        }
         $picked = New-Object System.Collections.Generic.List[object]
         for ($i = 0; $i -lt $result.Updates.Count; $i++) {
             $u = $result.Updates.Item($i)
@@ -1129,41 +1826,71 @@ function Find-NrOobWuUpdates {
         return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
     }
     catch {
-        Write-NrLog ("Windows Update search failed: {0}" -f $_.Exception.Message) 'WARN'
+        $msg = [string]$_.Exception.Message
+        Write-NrLog ("Windows Update search failed: {0}" -f $msg) 'WARN'
+        if ($msg -match '(?i)0x80080005|CO_E_SERVER_EXEC_FAILURE|80080005') {
+            Write-NrLog 'Windows Update COM failed with 0x80080005 (CO_E_SERVER_EXEC_FAILURE). Falling back to Catalog/DISM.' 'WARN'
+        }
         return $null
     }
 }
 
 function Install-NrWuUpdates {
-    param($Session, [object[]]$Updates)
-    $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-    foreach ($u in $Updates) {
-        try { if (-not $u.EulaAccepted) { $u.AcceptEula() } } catch { }
-        [void]$coll.Add($u)
+    param($Session, [object[]]$Updates, [int]$TimeoutSeconds = 3000)
+    try {
+        $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+        foreach ($u in $Updates) {
+            try { if (-not $u.EulaAccepted) { $u.AcceptEula() } } catch { }
+            [void]$coll.Add($u)
+        }
+        Write-NrPhase -Phase 'download' -Detail ("Windows Update {0} package(s)" -f $coll.Count)
+        Write-NrLog ("Windows Update: downloading {0} update(s)..." -f $coll.Count) -Verbose
+        $downloader = $Session.CreateUpdateDownloader()
+        $downloader.Updates = $coll
+        $dlAsync = $downloader.BeginDownload($null, $null)
+        if (-not (Wait-NrWuAsyncResult -AsyncResult $dlAsync -TimeoutSeconds $TimeoutSeconds -What 'Windows Update download')) {
+            try { $null = $downloader.EndDownload($dlAsync) } catch { }
+            return [pscustomobject]@{ Failed = $true; Succeeded = $false; RebootRequired = $false; Completed = $false }
+        }
+        $dl = $downloader.EndDownload($dlAsync)
+        Write-NrLog ("Windows Update: download ResultCode={0} (2=Succeeded 3=SucceededWithErrors 4=Failed)" -f $dl.ResultCode) -Verbose
+        $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+        foreach ($u in $coll) {
+            if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-NrLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
+        }
+        if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; Succeeded = $false; RebootRequired = $false; Completed = $true } }
+        Write-NrPhase -Phase 'stage' -Detail 'Windows Update install'
+        Write-NrLog 'Windows Update: installing (a cumulative update can take 30 minutes or more)...'
+        $installer = $Session.CreateUpdateInstaller()
+        $installer.Updates = $ready
+        $instAsync = $installer.BeginInstall($null, $null)
+        if (-not (Wait-NrWuAsyncResult -AsyncResult $instAsync -TimeoutSeconds $TimeoutSeconds -What 'Windows Update install')) {
+            try { $null = $installer.EndInstall($instAsync) } catch { }
+            return [pscustomobject]@{ Failed = $true; Succeeded = $false; RebootRequired = $false; Completed = $false }
+        }
+        $inst = $installer.EndInstall($instAsync)
+        $failed = $false
+        $succeeded = $false
+        for ($i = 0; $i -lt $ready.Count; $i++) {
+            $one = $inst.GetUpdateResult($i)
+            $ok = $one.ResultCode -in 2, 3
+            $hr = ([int64]$one.HResult -band 0xFFFFFFFFL)
+            if ($ok) { $succeeded = $true } else { $failed = $true }
+            Write-NrLog ("{0}: ResultCode={1} HResult=0x{2:X8}" -f $ready.Item($i).Title, $one.ResultCode, $hr) $(if ($ok) { 'INFO' } else { 'ERROR' })
+            if ($hr -eq 0x80080005L) {
+                Write-NrLog 'Windows Update install COM 0x80080005 (CO_E_SERVER_EXEC_FAILURE). Catalog/DISM fallback will run.' 'WARN'
+            }
+        }
+        return [pscustomobject]@{ Failed = $failed; Succeeded = $succeeded; RebootRequired = [bool]$inst.RebootRequired; Completed = $true }
     }
-    Write-NrLog ("Windows Update: downloading {0} update(s)..." -f $coll.Count) -Verbose
-    $downloader = $Session.CreateUpdateDownloader()
-    $downloader.Updates = $coll
-    $dl = $downloader.Download()
-    Write-NrLog ("Windows Update: download ResultCode={0} (2=Succeeded 3=SucceededWithErrors 4=Failed)" -f $dl.ResultCode) -Verbose
-    $ready = New-Object -ComObject Microsoft.Update.UpdateColl
-    foreach ($u in $coll) {
-        if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-NrLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
+    catch {
+        $msg = [string]$_.Exception.Message
+        Write-NrLog ("Windows Update install failed: {0}" -f $msg) 'ERROR'
+        if ($msg -match '(?i)0x80080005|CO_E_SERVER_EXEC_FAILURE|80080005') {
+            Write-NrLog 'Windows Update COM 0x80080005 during install. Falling back to Catalog/DISM.' 'WARN'
+        }
+        return [pscustomobject]@{ Failed = $true; Succeeded = $false; RebootRequired = $false; Completed = $true }
     }
-    if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; RebootRequired = $false; Completed = $true } }
-    Write-NrLog 'Windows Update: installing (a cumulative update can take 30 minutes or more)...'
-    $installer = $Session.CreateUpdateInstaller()
-    $installer.Updates = $ready
-    $inst = $installer.Install()
-    $failed = $false
-    $succeeded = $false
-    for ($i = 0; $i -lt $ready.Count; $i++) {
-        $one = $inst.GetUpdateResult($i)
-        $ok = $one.ResultCode -in 2, 3
-        if ($ok) { $succeeded = $true } else { $failed = $true }
-        Write-NrLog ("{0}: ResultCode={1} HResult=0x{2:X8}" -f $ready.Item($i).Title, $one.ResultCode, ([int64]$one.HResult -band 0xFFFFFFFFL)) $(if ($ok) { 'INFO' } else { 'ERROR' })
-    }
-    [pscustomobject]@{ Failed = $failed; Succeeded = $succeeded; RebootRequired = [bool]$inst.RebootRequired; Completed = $true }
 }
 
 function ConvertFrom-NrCatalogSearch {
@@ -1274,11 +2001,53 @@ function Wait-NrServicingSettle {
     }
 }
 
+function Write-NrCbsProgressFromLog {
+    param(
+        [string]$LogPath,
+        [ref]$LastLength
+    )
+    if (-not $LogPath -or -not (Test-Path -LiteralPath $LogPath)) { return }
+    try {
+        $fs = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite')
+        try {
+            if ($LastLength.Value -gt $fs.Length) { $LastLength.Value = 0 }
+            if ($fs.Length -le $LastLength.Value) { return }
+            $null = $fs.Seek($LastLength.Value, 'Begin')
+            $sr = New-Object IO.StreamReader($fs)
+            $chunk = $sr.ReadToEnd()
+            $LastLength.Value = $fs.Length
+            $sr.Dispose()
+        }
+        finally { $fs.Dispose() }
+        foreach ($line in @($chunk -split '\r?\n')) {
+            if (-not $line) { continue }
+            if ($line -match '(?i)Plan:|Planning') { Write-NrPhase -Phase 'cbs-plan' -Detail (Get-NrShortLogLine $line); continue }
+            if ($line -match '(?i)applicab') { Write-NrPhase -Phase 'cbs-plan' -Detail (Get-NrShortLogLine $line); continue }
+            if ($line -match '(?i)DPX|delta') { Write-NrPhase -Phase 'dpx' -Detail (Get-NrShortLogLine $line); continue }
+            if ($line -match '(?i)stag(e|ing)') { Write-NrPhase -Phase 'stage' -Detail (Get-NrShortLogLine $line); continue }
+            if ($line -match '(?i)Exec:|commit|poqexec') { Write-NrPhase -Phase 'commit' -Detail (Get-NrShortLogLine $line); continue }
+        }
+    } catch { }
+}
+
+function Get-NrShortLogLine {
+    param([string]$Text, [int]$Len = 140)
+    if (-not $Text) { return '' }
+    $t = ($Text -replace '\s+', ' ').Trim()
+    if ($t.Length -gt $Len) { return $t.Substring(0, $Len) }
+    return $t
+}
+
 function Start-NrProcessWithTimeout {
     # Install with timeout to prevent hangs (fix issue #9, requirement b).
     # PS 5.1: -NoNewWindow and -WindowStyle are mutually exclusive parameter sets;
     # combining them makes Start-Process fail and return $null.
-    param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 3600)
+    param(
+        [string]$FilePath,
+        [string[]]$ArgumentList,
+        [int]$TimeoutSeconds = 3600,
+        [switch]$WatchCbsLog
+    )
 
     $p = $null
     try {
@@ -1294,7 +2063,24 @@ function Start-NrProcessWithTimeout {
     # PS 5.1: cache Handle immediately so ExitCode is populated after WaitForExit
     # (otherwise ExitCode can stay $null and coerce to 0).
     $null = $p.Handle
-    $completed = $p.WaitForExit($TimeoutSeconds * 1000)
+    $completed = $false
+    if ($WatchCbsLog) {
+        $cbsLog = Join-Path $env:windir 'Logs\CBS\CBS.log'
+        $lastLen = [int64]0
+        if (Test-Path -LiteralPath $cbsLog) {
+            try { $lastLen = [int64](Get-Item -LiteralPath $cbsLog).Length } catch { $lastLen = [int64]0 }
+        }
+        $deadline = (Get-Date).AddSeconds([Math]::Max(1, $TimeoutSeconds))
+        while ((Get-Date) -lt $deadline) {
+            if ($p.HasExited) { $completed = $true; break }
+            Write-NrCbsProgressFromLog -LogPath $cbsLog -LastLength ([ref]$lastLen)
+            Start-Sleep -Seconds 8
+        }
+        if (-not $completed -and $p.HasExited) { $completed = $true }
+    }
+    else {
+        $completed = $p.WaitForExit($TimeoutSeconds * 1000)
+    }
 
     if (-not $completed) {
         Write-NrLog ("Process timed out after {0} seconds. Terminating." -f $TimeoutSeconds) 'ERROR'
@@ -1326,6 +2112,176 @@ function Write-NrServer2016LcuPrerequisiteHint {
     Write-NrLog $msg 'WARN'
 }
 
+function Save-NrCatalogMsu {
+    param(
+        [string]$Url,
+        [string]$DestPath,
+        [string]$Name
+    )
+    Write-NrPhase -Phase 'download' -Detail $Name
+    Save-NrHttpFile -Url $Url -OutFile $DestPath -TimeoutSec 180 -UserAgent ("NemesIIS-Repair/{0}" -f $ScriptVersion)
+    Write-NrPhase -Phase 'hash' -Detail $Name
+    $check = Test-NrMsuPackageFile -Path $DestPath -RequireMicrosoftSignature
+    if (-not $check.Ok) {
+        Write-NrLog ("Catalog: {0} failed validation ({1})." -f $Name, $check.Reason) 'ERROR'
+        try { Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue } catch { }
+        return $check
+    }
+    Write-NrLog ("Catalog: {0} SHA1/Authenticode OK ({1} bytes)." -f $Name, $check.Size)
+    return $check
+}
+
+function Get-NrValidatedCatalogMsu {
+    # Reuse a cached .msu only when size, SHA1, and Authenticode all pass; otherwise re-download.
+    param(
+        [string]$Dir,
+        [string]$Name,
+        [string]$Url
+    )
+    $dest = Join-Path $Dir $Name
+    if (Test-Path -LiteralPath $dest) {
+        Write-NrPhase -Phase 'hash' -Detail ("cached {0}" -f $Name)
+        $cached = Test-NrMsuPackageFile -Path $dest -RequireMicrosoftSignature
+        if ($cached.Ok) {
+            Write-NrLog ("Catalog: reusing validated cached {0}." -f $Name)
+            return $dest
+        }
+        Write-NrLog ("Removing invalid cached MSU {0} ({1}); re-downloading." -f $Name, $cached.Reason) 'WARN'
+        try { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    $null = Save-NrCatalogMsu -Url $Url -DestPath $dest -Name $Name
+    if (-not (Test-Path -LiteralPath $dest)) { return $null }
+    $again = Test-NrMsuPackageFile -Path $dest -RequireMicrosoftSignature
+    if (-not $again.Ok) { return $null }
+    return $dest
+}
+
+function Expand-NrMsuToCab {
+    param(
+        [string]$MsuPath,
+        [string]$Kb
+    )
+    $expandDir = Join-Path $WorkDir ("KB{0}-expand" -f $Kb)
+    if (Test-Path -LiteralPath $expandDir) {
+        Remove-Item -LiteralPath $expandDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -ItemType Directory -Path $expandDir -Force | Out-Null
+    Write-NrPhase -Phase 'expand' -Detail ("KB{0} expand.exe" -f $Kb)
+    $expand = Get-NrNativeBinPath -Leaf 'expand.exe'
+    $result = Start-NrProcessWithTimeout -FilePath $expand `
+        -ArgumentList '-F:*', ('"{0}"' -f $MsuPath), ('"{0}"' -f $expandDir) `
+        -TimeoutSeconds 600
+    if ($result.TimedOut -or -not $result.Completed -or ([int]$result.ExitCode -ne 0)) {
+        Write-NrLog ("expand.exe failed for KB{0} (exit {1})." -f $Kb, $result.ExitCode) 'ERROR'
+        return $null
+    }
+    $names = @(Get-ChildItem -LiteralPath $expandDir -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    $cabName = Select-NrExpandedCab -FileNames $names
+    if (-not $cabName) {
+        Write-NrLog ("No payload CAB found after expanding KB{0}." -f $Kb) 'ERROR'
+        return $null
+    }
+    Write-NrPhase -Phase 'dpx' -Detail $cabName
+    return (Join-Path $expandDir $cabName)
+}
+
+function Convert-NrInstallerSuccess {
+    param([int64]$Code)
+    $code = [int64]$Code -band 0xFFFFFFFFL
+    if ($code -eq 0) { return [pscustomobject]@{ Success = $true; RebootRequired = $false } }
+    if ($code -eq 3010 -or $code -eq 0x00000BC2L -or $code -eq 0x80070BC2L) {
+        # ERROR_SUCCESS_REBOOT_REQUIRED as HRESULT (-2147021886); same as 3010
+        return [pscustomobject]@{ Success = $true; RebootRequired = $true }
+    }
+    if ($code -eq 0x00240006L) { return [pscustomobject]@{ Success = $true; RebootRequired = $false } }
+    return [pscustomobject]@{ Success = $false; RebootRequired = $false }
+}
+
+function Install-NrDismPackage {
+    param(
+        [string]$Kb,
+        [string]$MsuPath,
+        $Os
+    )
+    Write-NrLog ("Installing KB{0} with 64-bit DISM /Online /Add-Package (wuauserv/wusa fallback)..." -f $Kb)
+    Write-NrPhase -Phase 'stage' -Detail ("DISM KB{0}" -f $Kb)
+    $pkg = $MsuPath
+    $cab = Expand-NrMsuToCab -MsuPath $MsuPath -Kb $Kb
+    if ($cab) { $pkg = $cab }
+    else { Write-NrLog ("KB{0}: expand to CAB failed; trying DISM against the .msu directly." -f $Kb) 'WARN' }
+    $dism = Get-NrNativeBinPath -Leaf 'dism.exe'
+    $result = Start-NrProcessWithTimeout -FilePath $dism `
+        -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $pkg), '/Quiet', '/NoRestart' `
+        -TimeoutSeconds 3600 -WatchCbsLog
+    if ($result.TimedOut -or -not $result.Completed) {
+        Write-NrLog ("DISM timed out or was killed for KB{0}." -f $Kb) 'ERROR'
+        return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $false }
+    }
+    $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
+    Write-NrLog ("DISM exit code: 0x{0:X8}" -f $code)
+    Write-NrPhase -Phase 'commit' -Detail ("DISM KB{0} exit 0x{1:X8}" -f $Kb, $code)
+    $ok = Convert-NrInstallerSuccess -Code $code
+    if (-not $ok.Success) {
+        if ($code -eq 0x80240017L -and (Test-NrIsSsuPrerequisiteKb -Kb $Kb)) {
+            Write-NrLog ("SSU KB{0} DISM returned WU_E_NOT_APPLICABLE; treating as already installed or superseded." -f $Kb) 'WARN'
+            return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
+        }
+        Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
+        Write-NrLog ("DISM install of KB{0} failed. See %windir%\Logs\CBS\CBS.log and %windir%\Logs\DISM\dism.log." -f $Kb) 'ERROR'
+        return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $true }
+    }
+    if ($Os -and [int]$Os.Build -eq 14393) {
+        Wait-NrPoqexecSettle -MaxSeconds 600
+        Write-NrLog 'Server 2016: DISM may need a 5-10 minute poqexec servicing delay and 1-2 follow-up TrustedInstaller upgrade reboots before Setup logs the KB as Installed.' 'WARN'
+    }
+    # Online DISM package installs need a reboot before the LCU/SSU is active.
+    return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false; Completed = $true }
+}
+
+function Wait-NrPoqexecSettle {
+    param([int]$MaxSeconds = 600)
+    $deadline = (Get-Date).AddSeconds([Math]::Max(0, $MaxSeconds))
+    $seen = $false
+    $waited = 0
+    while ((Get-Date) -lt $deadline) {
+        $p = @(Get-Process -Name 'poqexec' -ErrorAction SilentlyContinue)
+        if ($p.Count -gt 0) {
+            $seen = $true
+            if ($waited -eq 0) {
+                Write-NrPhase -Phase 'commit' -Detail 'poqexec servicing'
+                Write-NrLog 'Waiting for poqexec.exe servicing to finish (Server 2016 can take 5-10 minutes before reboot).' 'WARN'
+            }
+        }
+        elseif ($seen) {
+            Write-NrLog ("poqexec settled after {0}s." -f $waited)
+            return $true
+        }
+        elseif ($waited -ge 30) {
+            return $true
+        }
+        Start-Sleep -Seconds 5
+        $waited += 5
+    }
+    Write-NrLog ("poqexec still present or did not appear within {0}s; continuing." -f $MaxSeconds) 'WARN'
+    return $false
+}
+
+function Clear-NrStagedPackageFolders {
+    # After a successful install, drop staged .msu / expanded CAB folders. Keep logs, scripts, KeyBackups.
+    if (-not $WorkDir -or -not (Test-Path -LiteralPath $WorkDir)) { return }
+    foreach ($item in @(Get-ChildItem -LiteralPath $WorkDir -Force -ErrorAction SilentlyContinue)) {
+        if (Test-NrShouldPreserveWorkItem -Name $item.Name) { continue }
+        if (-not (Test-NrIsStagedPackageFolder -Name $item.Name)) { continue }
+        try {
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+            Write-NrLog ("Cleaned staged package path: {0}" -f $item.Name)
+        }
+        catch {
+            Write-NrLog ("Could not clean staged path {0}: {1}" -f $item.Name, $_.Exception.Message) 'WARN'
+        }
+    }
+}
+
 function Install-NrCatalogFix {
     param([string]$Kb, $Os, [string]$FallbackUrl)
     $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $true }
@@ -1338,33 +2294,25 @@ function Install-NrCatalogFix {
             $urls = @{ (($FallbackUrl -split '/')[-1]) = $FallbackUrl }
         }
         else {
-            Write-NrLog ("Install KB{0} by hand: on a PC with internet open {1}/Search.aspx?q=KB{0} , download the {2} .msu that matches this OS, copy it here, run: wusa.exe <file>.msu /quiet /norestart , then run this script again." -f $Kb, $CatalogBase, $Os.Arch) 'ERROR'
+            Write-NrLog ("Install KB{0} by hand: on a PC with internet open {1}/Search.aspx?q=KB{0} , download the {2} .msu that matches this OS, copy it here, run: dism.exe /Online /Add-Package /PackagePath:<cab> /Quiet /NoRestart , then run this script again." -f $Kb, $CatalogBase, $Os.Arch) 'ERROR'
             return $fail
         }
     }
     $wu = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
-    if ($wu -and $wu.StartType -eq 'Disabled') {
-        Write-NrLog 'Installing an .msu needs the Windows Update service (wuauserv), and it is disabled.' 'ERROR'
-        return $fail
+    $wuDisabled = ($wu -and $wu.StartType -eq 'Disabled')
+    if ($wuDisabled) {
+        Write-NrLog 'wuauserv is disabled. Skipping wusa and using 64-bit DISM /Add-Package.' 'WARN'
     }
     $dir = Join-Path $WorkDir "KB$Kb"
     try {
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
         foreach ($name in $urls.Keys) {
-            Write-NrLog ("Catalog: downloading {0}" -f $urls[$name]) -Verbose
-            $wc = New-Object Net.WebClient
-            $wc.Headers.Add('User-Agent', "NemesIIS-Repair/$ScriptVersion")
-            $wc.DownloadFile($urls[$name], (Join-Path $dir $name))
-            # Catalog file names end in the file's SHA1. Refuse a file that does not match.
-            if ($name -match '_([0-9a-fA-F]{40})\.msu$') {
-                $want = $Matches[1]
-                $got = $null
-                try { $got = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA1 -ErrorAction Stop).Hash } catch { Write-NrLog ("Could not hash {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
-                if ($got -and $got -ne $want) {
-                    Write-NrLog ("Catalog: {0} failed the SHA1 check (expected {1}, got {2}). Not installing it." -f $name, $want, $got) 'ERROR'
-                    return $fail
-                }
+            $got = Get-NrValidatedCatalogMsu -Dir $dir -Name $name -Url $urls[$name]
+            if (-not $got) {
+                Write-NrLog ("Catalog: {0} is missing or failed SHA1/Authenticode validation." -f $name) 'ERROR'
+                return $fail
             }
         }
         $target = @(Get-ChildItem -LiteralPath $dir -Filter '*.msu' | Where-Object { $_.Name -match "(?i)-kb$Kb-" })[0]
@@ -1372,127 +2320,94 @@ function Install-NrCatalogFix {
             Write-NrLog ("Catalog: the download has no KB{0} package." -f $Kb) 'ERROR'
             return $fail
         }
-        
-        # Bounded wait so TiWorker from a prior update does not collide with wusa.
+
         $null = Wait-NrServicingSettle -MaxSeconds 120
 
-        # Install with timeout (fix issue #9, requirement b)
+        $useDismFirst = $wuDisabled -or ($urls.Count -gt 1)
+        $result = $null
         $installer = 'wusa'
-        if ($urls.Count -gt 1) {
+        if ($useDismFirst) {
             $installer = 'dism'
-            Write-NrLog ("Installing KB{0} with DISM ({1} packages, checkpoint update)..." -f $Kb, $urls.Count)
-            $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\Dism.exe') `
-                -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $target.FullName), '/Quiet', '/NoRestart' `
-                -TimeoutSeconds 3600
+            $dismRes = Install-NrDismPackage -Kb $Kb -MsuPath $target.FullName -Os $Os
+            if ($dismRes.Installed -or $dismRes.NotApplicable) {
+                if ($dismRes.Installed) { Clear-NrStagedPackageFolders }
+                return $dismRes
+            }
+            if (-not $dismRes.Completed) { return $dismRes }
+            Write-NrLog ("DISM did not install KB{0}; trying wusa as a secondary path." -f $Kb) 'WARN'
         }
-        else {
+
+        if (-not $wuDisabled) {
             Write-NrLog ("Installing KB{0} with wusa /quiet /norestart..." -f $Kb)
-            $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\wusa.exe') `
+            Write-NrPhase -Phase 'stage' -Detail ("wusa KB{0}" -f $Kb)
+            $result = Start-NrProcessWithTimeout -FilePath (Get-NrNativeBinPath -Leaf 'wusa.exe') `
                 -ArgumentList ('"{0}"' -f $target.FullName), '/quiet', '/norestart' `
                 -TimeoutSeconds 3600
         }
-        
-        # Requirement b: timeout or killed = NOT installed
-        if ($result.TimedOut -or -not $result.Completed) {
-            Write-NrLog ("Installer timed out or was killed for KB{0}." -f $Kb) 'ERROR'
-            return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $false }
+        else {
+            $result = [pscustomobject]@{ ExitCode = 0x80080005; TimedOut = $false; Completed = $true; StartFailed = $true }
         }
-        
-        $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
-        $codeNote = ''
-        if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $codeNote = ' (3010, reboot required)' }
-        elseif ($code -eq 0x80070BC2L) { $codeNote = ' (0x80070BC2, reboot required)' }
-        Write-NrLog ("Exit code: 0x{0:X8}{1}" -f $code, $codeNote)
-        
-        # Requirement c: verify KB landed
-        $success = $false
-        $rebootReq = $false
-        switch ($code) {
-            0 { $success = $true; $rebootReq = $false }
-            3010 { $success = $true; $rebootReq = $true }
-            0x80070BC2L {
-                # ERROR_SUCCESS_REBOOT_REQUIRED as HRESULT (-2147021886); same as 3010
-                Write-NrLog ("KB{0}: installer returned 0x80070BC2 (reboot required); treating as success." -f $Kb)
-                $success = $true; $rebootReq = $true
+
+        $needDism = $false
+        $errText = ''
+        if (-not $result -or $result.TimedOut -or -not $result.Completed -or $result.StartFailed) {
+            $needDism = $true
+            $errText = 'wusa timeout or start failure'
+        }
+        else {
+            $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
+            $codeNote = ''
+            if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $codeNote = ' (3010, reboot required)' }
+            elseif ($code -eq 0x80070BC2L) { $codeNote = ' (0x80070BC2, reboot required)' }
+            Write-NrLog ("Exit code: 0x{0:X8}{1}" -f $code, $codeNote)
+            $ok = Convert-NrInstallerSuccess -Code $code
+            if ($ok.Success) {
+                $hotfix = Get-HotFix -Id "KB$Kb" -ErrorAction SilentlyContinue
+                if ($hotfix) { Write-NrLog ("Verified KB{0} present in Get-HotFix." -f $Kb) }
+                else { Write-NrLog ("Installer returned success but KB{0} not in Get-HotFix yet (CBS/Setup may lag until reboot). Trusting installer." -f $Kb) 'WARN' }
+                Clear-NrStagedPackageFolders
+                return [pscustomobject]@{ Installed = $true; RebootRequired = [bool]$ok.RebootRequired; Failed = $false; Completed = $true }
             }
-            0x00240006 { Write-NrLog ("KB{0} is already installed." -f $Kb); $success = $true; $rebootReq = $false }
-            0x80240016L {
-                Write-NrLog ("KB{0}: Windows Update busy (0x80240016 WU_E_INSTALL_NOT_ALLOWED). Waiting once for TiWorker/wusa, then retrying..." -f $Kb) 'WARN'
+            if ($code -eq 0x80240017L -and (Test-NrIsSsuPrerequisiteKb -Kb $Kb)) {
+                Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE (0x80240017); treating as already installed or superseded by a newer SSU." -f $Kb) 'WARN'
+                return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
+            }
+            if ($code -eq 0x80240016L) {
+                Write-NrLog ("KB{0}: Windows Update busy (0x80240016). Waiting, then DISM fallback." -f $Kb) 'WARN'
                 $null = Wait-NrServicingSettle -MaxSeconds 120
-                if ($installer -eq 'dism') {
-                    $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\Dism.exe') `
-                        -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $target.FullName), '/Quiet', '/NoRestart' `
-                        -TimeoutSeconds 3600
-                }
-                else {
-                    $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\wusa.exe') `
-                        -ArgumentList ('"{0}"' -f $target.FullName), '/quiet', '/norestart' `
-                        -TimeoutSeconds 3600
-                }
-                if ($result.TimedOut -or -not $result.Completed -or $null -eq $result.ExitCode) {
-                    Write-NrLog ("KB{0}: retry after busy wait failed or timed out." -f $Kb) 'ERROR'
-                    return $fail
-                }
-                $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
-                $retryNote = ''
-                if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $retryNote = ' (3010, reboot required)' }
-                elseif ($code -eq 0x80070BC2L) { $retryNote = ' (0x80070BC2, reboot required)' }
-                Write-NrLog ("Retry exit code: 0x{0:X8}{1}" -f $code, $retryNote)
-                if ($code -eq 0) { $success = $true; $rebootReq = $false }
-                elseif ($code -eq 3010 -or $code -eq 0x80070BC2L) { $success = $true; $rebootReq = $true }
-                elseif ($code -eq 0x00240006) { $success = $true; $rebootReq = $false }
-                elseif ($code -eq 0x80240017L -and (Test-NrIsSsuPrerequisiteKb -Kb $Kb)) {
-                    Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE on retry (already installed or superseded)." -f $Kb) 'WARN'
-                    return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
-                }
-                else {
-                    Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
-                    Write-NrLog ("Install of KB{0} failed after busy retry. See CBS/DISM logs." -f $Kb) 'ERROR'
-                    return $fail
-                }
             }
-            0x8024001EL {
-                Write-NrLog ("KB{0}: wuauserv stopped (0x8024001E WU_E_SERVICE_STOP). Start the Windows Update service and re-run." -f $Kb) 'ERROR'
-                return $fail
-            }
-            0x80240017L {
-                if (Test-NrIsSsuPrerequisiteKb -Kb $Kb) {
-                    Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE (0x80240017); treating as already installed or superseded by a newer SSU." -f $Kb) 'WARN'
-                    return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
-                }
-                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
-                Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'
-                return $fail
-            }
-            0x80073701L {
-                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
-                Write-NrLog ("Install of KB{0} failed (0x80073701 ERROR_SXS_ASSEMBLY_MISSING). See CBS.log." -f $Kb) 'ERROR'
-                return $fail
-            }
-            0x800F0831L {
-                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
-                Write-NrLog ("Install of KB{0} failed (0x800F0831). See CBS.log." -f $Kb) 'ERROR'
-                return $fail
-            }
-            0x800F081EL { Write-NrLog ("KB{0} is not applicable to this PC." -f $Kb) 'ERROR'; return $fail }
-            default { Write-NrLog ("Install of KB{0} failed. See %windir%\Logs\CBS\CBS.log and %windir%\Logs\DISM\dism.log." -f $Kb) 'ERROR'; return $fail }
-        }
-        
-        if ($success) {
-            # Verify KB actually present (requirement c)
-            $hotfix = Get-HotFix -Id "KB$Kb" -ErrorAction SilentlyContinue
-            if ($hotfix) {
-                Write-NrLog ("Verified KB{0} present in Get-HotFix." -f $Kb)
-                return [pscustomobject]@{ Installed = $true; RebootRequired = $rebootReq; Failed = $false; Completed = $true }
+            if (Test-NrInstallerShouldFallbackToDism -ExitCode $code -TimedOut $false -ErrorText $errText) {
+                $needDism = $true
             }
             else {
-                Write-NrLog ("Installer returned success but KB{0} not in Get-HotFix. Trusting installer." -f $Kb) 'WARN'
-                return [pscustomobject]@{ Installed = $true; RebootRequired = $rebootReq; Failed = $false; Completed = $true }
+                Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
+                Write-NrLog ("Install of KB{0} failed. See CBS/DISM logs." -f $Kb) 'ERROR'
+                return $fail
             }
         }
+
+        if ($needDism -and $installer -ne 'dism') {
+            Write-NrLog ("KB{0}: wusa/wuauserv failed or stalled. Falling back to 64-bit DISM /Online /Add-Package." -f $Kb) 'WARN'
+            $dismRes = Install-NrDismPackage -Kb $Kb -MsuPath $target.FullName -Os $Os
+            if ($dismRes.Installed) { Clear-NrStagedPackageFolders }
+            return $dismRes
+        }
+        return $fail
     }
-    catch { Write-NrLog $_.Exception.Message 'ERROR' }
-    finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    catch {
+        Write-NrLog $_.Exception.Message 'ERROR'
+        if ([string]$_.Exception.Message -match '(?i)0x80080005|CO_E_SERVER_EXEC_FAILURE') {
+            Write-NrLog ("KB{0}: COM 0x80080005 during catalog install. Trying DISM fallback." -f $Kb) 'WARN'
+            try {
+                $target = @(Get-ChildItem -LiteralPath $dir -Filter '*.msu' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "(?i)-kb$Kb-" })[0]
+                if ($target) {
+                    $dismRes = Install-NrDismPackage -Kb $Kb -MsuPath $target.FullName -Os $Os
+                    if ($dismRes.Installed) { Clear-NrStagedPackageFolders }
+                    return $dismRes
+                }
+            } catch { }
+        }
+    }
     $fail
 }
 
@@ -2279,7 +3194,9 @@ function Invoke-NrRotateOneAutoGenItem {
         Write-NrLog (Format-NrAspKeyFinding $finding)
         if ($removed.Count -gt 0) {
             Write-NrLog ("ASP.NET AutoGenKeys values cleared (subkey kept): {0}" -f ($removed -join ', '))
+            Write-NrLog ("ASP.NET AutoGenKeys at {0}: keys regenerate on the next ASP.NET request for that pool (fp before={1})." -f $Item.RegPath, $fpBefore)
         }
+        Write-NrPhase -Phase 'keys' -Detail ("rotated AutoGenKeys {0} fp={1}" -f $Item.RegPath, $fpBefore)
         return $finding
     }
     catch {
@@ -2639,6 +3556,7 @@ function Invoke-NrAspKeyRotation {
         Write-NrLog 'WARNING: -ConvertExplicitKeysToAutoGen replaces explicit machineKey secrets with AutoGenerate,IsolateApps (takes secrets off disk against iis2bleed). Users will be signed out; forms-auth tickets / ViewState / encrypted data using the old keys become unreadable.' 'WARN'
     }
 
+    Write-NrPhase -Phase 'keys' -Detail 'rotation start (fingerprints only; raw keys never logged)'
     $backup = New-NrAspKeyBackupFolder
     Write-NrLog ("ASP.NET key backups: {0}" -f $backup)
     $results = @()
@@ -2828,6 +3746,66 @@ function Get-NrLastBootTime {
     }
 }
 
+function Test-NrRebootEvent1074 {
+    param([datetime]$Since)
+    try {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1074; StartTime = $Since } -ErrorAction Stop)
+        return ($ev.Count -gt 0)
+    }
+    catch {
+        try {
+            $raw = & wevtutil.exe qe System /q:"*[System[(EventID=1074)]]" /c:5 /rd:true /f:text 2>$null
+            return ([string]$raw -match '1074')
+        } catch { return $false }
+    }
+}
+
+function Invoke-NrReboot {
+    # ScreenConnect backstage can swallow Start-Process shutdown. Prefer CIM Win32_Process.Create.
+    param(
+        [int]$DelaySeconds = 10,
+        [string]$Comment = 'NemesIIS repair'
+    )
+    Write-NrPhase -Phase 'reboot' -Detail ("shutdown /r /t {0} /f" -f $DelaySeconds)
+    $cmd = Get-NrRebootCommandLine -DelaySeconds $DelaySeconds -Comment $Comment
+    $started = $false
+    $since = Get-Date
+    try {
+        $cim = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } -ErrorAction Stop
+        if ($cim -and [int]$cim.ReturnValue -eq 0) {
+            Write-NrLog ("Reboot initiated via Win32_Process.Create pid={0}." -f $cim.ProcessId)
+            $started = $true
+        }
+        else {
+            Write-NrLog ("Win32_Process.Create returned {0}; trying fallback." -f $(if ($cim) { $cim.ReturnValue } else { 'null' })) 'WARN'
+        }
+    }
+    catch {
+        Write-NrLog ("Win32_Process.Create reboot failed: {0}" -f $_.Exception.Message) 'WARN'
+    }
+    if (-not $started) {
+        try {
+            $shutdown = Get-NrNativeBinPath -Leaf 'shutdown.exe'
+            $p = Start-Process -FilePath $shutdown -ArgumentList @('/r', "/t", "$DelaySeconds", '/f', '/d', 'p:2:18', '/c', $Comment) -PassThru -WindowStyle Hidden
+            if ($p) { $started = $true; Write-NrLog 'Reboot initiated via Start-Process shutdown.exe fallback.' }
+        }
+        catch {
+            Write-NrLog ("Start-Process shutdown fallback failed: {0}" -f $_.Exception.Message) 'WARN'
+        }
+    }
+    if (-not $started) {
+        try {
+            & shutdown.exe /r /t $DelaySeconds /f /d p:2:18 /c $Comment
+            if ($LASTEXITCODE -eq 0) { $started = $true }
+        } catch { }
+    }
+    Start-Sleep -Seconds 3
+    $logged = Test-NrRebootEvent1074 -Since $since.AddMinutes(-1)
+    if ($logged) { Write-NrLog 'Verified System Event ID 1074 (restart initiated).' }
+    else { Write-NrLog 'System Event ID 1074 not seen yet after reboot request.' 'WARN' }
+    return [pscustomobject]@{ Started = $started; Event1074 = $logged }
+}
+
 function Set-NrPendingRebootMarker {
     param([string[]]$Kbs = @())
     try {
@@ -2835,10 +3813,13 @@ function Set-NrPendingRebootMarker {
             New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
         }
         $boot = Get-NrLastBootTime
+        $uptime = [int64]0
+        try { $uptime = Get-NrTickCountUptimeSeconds } catch { $uptime = [int64]0 }
         $path = Join-Path $WorkDir 'pending-reboot.json'
         $payload = [ordered]@{
             Version        = [string]$ScriptVersion
             LastBootUpTime = $(if ($boot) { $boot.ToUniversalTime().ToString('o') } else { '' })
+            UptimeSeconds  = [int64]$uptime
             WrittenAt      = (Get-Date).ToUniversalTime().ToString('o')
             ComputerName   = [string]$env:COMPUTERNAME
             Kbs            = @($Kbs | Where-Object { $_ } | ForEach-Object { [string]$_ })
@@ -2876,6 +3857,15 @@ function Clear-NrStalePendingRebootMarker {
             return
         }
         $j = $raw | ConvertFrom-Json
+        $uptimeNow = [int64]0
+        try { $uptimeNow = Get-NrTickCountUptimeSeconds } catch { $uptimeNow = [int64]0 }
+        $markerUptime = [int64]0
+        try { if ($null -ne $j.UptimeSeconds) { $markerUptime = [int64]$j.UptimeSeconds } } catch { }
+        if ($markerUptime -gt 0 -and (Get-Command Test-NrRebootOccurredByUptime -ErrorAction SilentlyContinue) -and (Test-NrRebootOccurredByUptime -UptimeSecondsBefore $markerUptime -UptimeSecondsAfter $uptimeNow)) {
+            Write-NrLog ("Clearing stale pending-reboot marker (tick uptime {0}s -> {1}s; reboot detected)." -f $markerUptime, $uptimeNow)
+            Clear-NrPendingRebootMarker
+            return
+        }
         $boot = Get-NrLastBootTime
         if (-not $boot -or -not $j.LastBootUpTime) {
             Clear-NrPendingRebootMarker
@@ -2903,12 +3893,21 @@ function Test-NrPendingRebootMarker {
         $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
         if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
         $j = $raw | ConvertFrom-Json
+        $uptimeNow = [int64]0
+        try { $uptimeNow = Get-NrTickCountUptimeSeconds } catch { $uptimeNow = [int64]0 }
+        $markerUptime = [int64]0
+        try { if ($null -ne $j.UptimeSeconds) { $markerUptime = [int64]$j.UptimeSeconds } } catch { }
+        if ($markerUptime -gt 0 -and (Get-Command Test-NrRebootOccurredByUptime -ErrorAction SilentlyContinue) -and (Test-NrRebootOccurredByUptime -UptimeSecondsBefore $markerUptime -UptimeSecondsAfter $uptimeNow)) {
+            return $false
+        }
         $boot = Get-NrLastBootTime
         if (-not $boot -or -not $j.LastBootUpTime) { return $false }
         $markerBoot = [datetime]::Parse([string]$j.LastBootUpTime, $null, [Globalization.DateTimeStyles]::RoundtripKind)
         $bootUtc = $boot.ToUniversalTime()
         $markerUtc = $markerBoot.ToUniversalTime()
         if ([math]::Abs(($bootUtc - $markerUtc).TotalSeconds) -lt 2) { return $true }
+        # Clock-skew fallback: same boot if tick uptime did not drop and marker is present.
+        if ($markerUptime -gt 0 -and $uptimeNow -ge $markerUptime) { return $true }
         return $false
     }
     catch {
@@ -3063,6 +4062,13 @@ function Test-NrStrongCompromiseIndicators {
         if ([string]$row.Type -and [string]$row.Type -ne 'Finding') { continue }
         $check = [string]$row.Check
         $detail = [string]$row.Detail
+        # HIJUMP: Microsoft-signed IIS ARR (requestRouter.dll) is not a webshell/module IOC.
+        if ($check -match '(?i)^Unexpected IIS native modules') {
+            if ($detail -match '(?i)Application Request Routing|requestRouter\.dll|ApplicationRequestRouting') { continue }
+            if (Test-NrMicrosoftSignedIisAddonModule -Name '' -Image $detail) { continue }
+        }
+        # ERPWEB: RFC1918 / internal scanner long-path noise is REVIEW, not STRONG_IOC.
+        if (Test-NrLogFindingIsInternalNoise -Check $check -Detail $detail) { continue }
         foreach ($rule in $rules) {
             if ($check -notmatch $rule.CheckMatch) { continue }
             if ($rule.DetailMatch -and ($detail -notmatch $rule.DetailMatch)) { continue }
@@ -3135,7 +4141,6 @@ function Invoke-NrCompromisePreflight {
 
     $result.StrongIndicators = [bool]$strong
     if ($strong) {
-        $script:NrStrongCompromise = $true
         Write-Host ''
         Write-Host '********************************************************************************' -ForegroundColor Red
         Write-Host ' ISOLATE AND REBUILD' -ForegroundColor Red
@@ -3147,6 +4152,15 @@ function Invoke-NrCompromisePreflight {
         Write-Host ''
         Write-NrLog 'ISOLATE AND REBUILD -- strong compromise indicators; auto-reboot and key rotation skipped.' 'ERROR'
         $result.Summary = 'STRONG_IOC (ISOLATE AND REBUILD)'
+        if ($ForceRemediate -or $IgnoreCompromiseGate) {
+            Write-NrLog 'Operator override -ForceRemediate / -IgnoreCompromiseGate: continuing reboot and key rotation after triage.' 'WARN'
+            $script:NrStrongCompromise = $false
+            $result.StrongIndicators = $false
+            $result.Summary = 'STRONG_IOC overridden (-ForceRemediate)'
+        }
+        else {
+            $script:NrStrongCompromise = $true
+        }
     }
     elseif ($code -eq 2) { $result.Summary = 'INCOMPLETE' }
     elseif ($code -eq 0) { $result.Summary = 'NO_EVIDENCE_FOUND' }
@@ -3473,8 +4487,8 @@ try {
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
 Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
-Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8}" -f `
-    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen)
+Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8} ForceRemediate={9} SkipForensics={10}" -f `
+    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen, $ForceRemediate, $SkipForensics)
 if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
 $iis = Get-NrIisState
@@ -3539,7 +4553,12 @@ if ($AspKeysOnly) {
     Write-Host '================================================================================'
     Write-NrLog 'ASP.NET keys-only mode: skipping Windows Update / .NET patching and reboot scheduling.'
     Write-Host '================================================================================'
-    if ($iis.Installed) {
+    if ($SkipForensics) {
+        Write-NrLog 'Skipping forensics / compromise log hunting (-SkipForensics / -UpdateAndRotateOnly).'
+        $script:NrCompromiseSummary = 'skipped (-SkipForensics)'
+        $script:NrStrongCompromise = $false
+    }
+    elseif ($iis.Installed) {
         Write-NrLog 'Step: Compromise preflight / evidence (before key changes).'
         if ($SaveEvidence) { Save-NrEvidence }
         else { $null = Invoke-NrCompromisePreflight }
@@ -3655,7 +4674,12 @@ if ($AspKeysOnly) {
 }
 
 # Compromise check BEFORE patching/rebooting on IIS hosts (always); full snapshot when -SaveEvidence
-if ($iis.Installed -or $SaveEvidence) {
+if ($SkipForensics) {
+    Write-NrLog 'Skipping forensics / compromise log hunting (-SkipForensics / -UpdateAndRotateOnly).'
+    $script:NrCompromiseSummary = 'skipped (-SkipForensics)'
+    $script:NrStrongCompromise = $false
+}
+elseif ($iis.Installed -or $SaveEvidence) {
     Write-Host ''
     Write-Host '================================================================================'
     Write-NrLog $(if ($SaveEvidence) {
@@ -3677,7 +4701,7 @@ $dotnetKbInstalled = $false
 $installTimedOut = $false
 
 # Compute step numbers (fix: (if ...) is invalid syntax, needs plain assignment)
-$didPreflight = ($iis.Installed -or $SaveEvidence)
+$didPreflight = ((-not $SkipForensics) -and ($iis.Installed -or $SaveEvidence))
 $stepTotal = if ($didPreflight) { 4 } else { 3 }
 $stepOob = if ($didPreflight) { 2 } else { 1 }
 $stepDotnet = if ($didPreflight) { 3 } else { 2 }
@@ -4086,15 +5110,26 @@ Write-NrLog ("REBOOT DECISION: {0} - {1}" -f $rebootDecision, $rebootReason)
 
 if ($doReboot) {
     $msg = "NemesIIS repair: restarting to finish $OobFixCve and CVE-2026-142748 updates."
-    & shutdown.exe /r /t $rebootDelaySeconds /d p:2:18 /c $msg
-    if ($LASTEXITCODE -eq 0) {
+    if ($os -and [int]$os.Build -eq 14393) {
+        Write-NrLog 'Server 2016: expect a 5-10 minute poqexec delay before reboot, then 1-2 TrustedInstaller follow-up reboots before Setup logs the KB as Installed.' 'WARN'
+        Wait-NrPoqexecSettle -MaxSeconds 600
+    }
+    $rb = Invoke-NrReboot -DelaySeconds $rebootDelaySeconds -Comment $msg
+    if ($rb.Started) {
         $tzName = (Get-TimeZone).StandardName
         $rebootText = "SCHEDULED in {0} seconds (ETA {1:yyyy-MM-dd HH:mm:ss} {2}) - shutdown /a cancels it" -f $rebootDelaySeconds, $rebootTimeLocal, $tzName
+        if (-not $rb.Event1074) {
+            Write-NrLog 'Reboot command started but Event ID 1074 was not confirmed yet.' 'WARN'
+        }
     }
     else {
-        $rebootText = "NEEDED - shutdown.exe failed with exit code $LASTEXITCODE"
+        $rebootText = "NEEDED - shutdown.exe failed to start"
         $doReboot = $false
     }
+}
+
+if (-not $CheckOnly -and -not $failed) {
+    Clear-NrStagedPackageFolders
 }
 
 # Crisp final summary (-CheckOnly uses the same codes: 2 when patches are still needed)
