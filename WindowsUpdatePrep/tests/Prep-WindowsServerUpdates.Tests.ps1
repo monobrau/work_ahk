@@ -29,7 +29,14 @@ BeforeAll {
             'Get-WupResultLine',
             'Get-WupExitCode',
             'ConvertFrom-WupCatalogSearch',
-            'Select-WupCatalogFiles'
+            'Select-WupCatalogFiles',
+            'Get-WupProgressUrlWithoutQuery',
+            'Test-WupProgressPhase',
+            'ConvertTo-WupProgressMessage',
+            'ConvertTo-WupProgressJson',
+            'Resolve-WupProgressSettings',
+            'Test-WupProgressEnabled',
+            'Send-WupProgressCallback'
         )) {
         $block = [regex]::Match($script:ScriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
         if (-not $block) { throw "Failed to extract function $fnName" }
@@ -102,6 +109,65 @@ Describe 'Package name SHA1 and catalog parsing' {
         $os = [pscustomobject]@{ Arch = 'x64' }
         $urls = Select-WupCatalogFiles -Html $html -Os $os
         $urls.Count | Should -Be 1
+    }
+}
+
+Describe 'sc-batch progress callback' {
+    BeforeEach {
+        $script:WupProgressUrl = ''
+        $script:WupProgressToken = ''
+        $script:WupProgressTimeoutSec = 5
+        Remove-Item Env:SC_BATCH_PROGRESS_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:SC_BATCH_PROGRESS_TOKEN -ErrorAction SilentlyContinue
+    }
+
+    It 'accepts valid phase names and rejects invalid ones' {
+        Test-WupProgressPhase -Phase 'INIT' | Should -BeTrue
+        Test-WupProgressPhase -Phase 'OS-DETECT' | Should -BeTrue
+        Test-WupProgressPhase -Phase 'SSU-INSTALL' | Should -BeTrue
+        Test-WupProgressPhase -Phase '1BAD' | Should -BeFalse
+        Test-WupProgressPhase -Phase 'has space' | Should -BeFalse
+        Test-WupProgressPhase -Phase ('A' * 41) | Should -BeFalse
+    }
+
+    It 'sanitizes progress messages to printable ASCII without markup chars' {
+        ConvertTo-WupProgressMessage -Message 'plain detail' | Should -Be 'plain detail'
+        ConvertTo-WupProgressMessage -Message 'bad <tag> & more' | Should -Be 'bad tag  more'
+        $long = 'x' * 300
+        (ConvertTo-WupProgressMessage -Message $long).Length | Should -Be 240
+        ConvertTo-WupProgressMessage -Message ([string][char]0x2014) | Should -Be ''
+    }
+
+    It 'builds the required JSON payload and strips URL query strings' {
+        ConvertTo-WupProgressJson -Phase 'DISK' -Message 'need 8 GB' |
+            Should -Be '{"phase":"DISK","message":"need 8 GB"}'
+        Get-WupProgressUrlWithoutQuery -Url 'https://sc-batch.example/progress?x=1' |
+            Should -Be 'https://sc-batch.example/progress'
+    }
+
+    It 'falls back to environment variables and stays disabled when unset' {
+        Resolve-WupProgressSettings -Url '' -Token ''
+        Test-WupProgressEnabled | Should -BeFalse
+        Send-WupProgressCallback -Phase 'INIT' -Message 'noop'
+
+        $env:SC_BATCH_PROGRESS_URL = 'https://sc-batch.example/progress?ignored=1'
+        $env:SC_BATCH_PROGRESS_TOKEN = 'secret-token-value'
+        Resolve-WupProgressSettings -Url '' -Token ''
+        $script:WupProgressUrl | Should -Be 'https://sc-batch.example/progress'
+        Test-WupProgressEnabled | Should -BeTrue
+    }
+
+    It 'does not treat a URL without a token as enabled' {
+        Resolve-WupProgressSettings -Url 'https://sc-batch.example/progress' -Token ''
+        Test-WupProgressEnabled | Should -BeFalse
+    }
+
+    It 'never writes the progress token through log or host helpers' {
+        $script:ScriptContent | Should -Match 'ProgressUrl'
+        $script:ScriptContent | Should -Match 'ProgressToken'
+        $script:ScriptContent | Should -Not -Match 'Write-WupLog[^\n]*ProgressToken'
+        $script:ScriptContent | Should -Not -Match 'Write-Host[^\n]*ProgressToken'
+        $script:ScriptContent | Should -Match "k -in @\('Exit', 'NoExit', 'ProgressUrl', 'ProgressToken'\)"
     }
 }
 

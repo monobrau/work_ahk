@@ -1366,7 +1366,7 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     prep = tools["Windows Server update prep"]
     assert prep.category == "Updates"
     assert prep.path == "WindowsUpdatePrep"
-    assert prep.ua_ver == "1.0.0"
+    assert prep.ua_ver == "1.0.1"
     prep_cmd = build_snippet(prep, scan=True).splitlines()[3]
     assert "DownloadFile(" in prep_cmd
     assert "DownloadString(" not in prep_cmd

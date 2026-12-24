@@ -18,6 +18,9 @@
 
     Logs: %ProgramData%\WindowsUpdatePrep\Logs\ (keeps the last 30).
     Live status lines start with PHASE:. The last console line is RESULT:.
+    When -ProgressUrl and -ProgressToken are set (or SC_BATCH_PROGRESS_URL /
+    SC_BATCH_PROGRESS_TOKEN), each PHASE also POSTs a best-effort JSON
+    callback for sc-batch live progress. The token is never logged.
 
     Exit codes: 0 ready, 3 reboot needed, 2 attention / unsupported, 1 error.
 
@@ -49,6 +52,15 @@
 .PARAMETER DownloadTimeoutSec
     Timeout in seconds for each .msu download. Default 1800.
 
+.PARAMETER ProgressUrl
+    Optional sc-batch progress callback URL. Falls back to
+    $env:SC_BATCH_PROGRESS_URL. Query strings are stripped. Used only when
+    a progress token is also present.
+
+.PARAMETER ProgressToken
+    Optional sc-batch bearer token. Falls back to
+    $env:SC_BATCH_PROGRESS_TOKEN. Never written to logs or console output.
+
 .PARAMETER NoExit
     Keep the PowerShell host open (Backstage).
 
@@ -76,6 +88,8 @@ param(
     [switch]$ResetWuCache,
     [int]$HttpTimeoutSec = 60,
     [int]$DownloadTimeoutSec = 1800,
+    [string]$ProgressUrl = '',
+    [string]$ProgressToken = '',
     [switch]$NoExit,
     [switch]$Exit
 )
@@ -85,7 +99,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.0.1'
 $WorkDir = Join-Path $env:ProgramData 'WindowsUpdatePrep'
 $LogFolder = Join-Path $WorkDir 'Logs'
 $StageDir = Join-Path $WorkDir 'Staging'
@@ -122,6 +136,9 @@ $script:WupError = $false
 $script:WupRebootNeeded = $false
 $script:WupActions = New-Object 'System.Collections.Generic.List[string]'
 $script:WupNotes = New-Object 'System.Collections.Generic.List[string]'
+$script:WupProgressUrl = ''
+$script:WupProgressToken = ''
+$script:WupProgressTimeoutSec = 5
 
 function Write-WupLog {
     param(
@@ -147,6 +164,112 @@ function Write-WupLog {
     }
 }
 
+function Get-WupProgressUrlWithoutQuery {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    $trimmed = $Url.Trim()
+    $q = $trimmed.IndexOf('?')
+    if ($q -ge 0) { $trimmed = $trimmed.Substring(0, $q) }
+    $h = $trimmed.IndexOf('#')
+    if ($h -ge 0) { $trimmed = $trimmed.Substring(0, $h) }
+    return $trimmed.Trim()
+}
+
+function Test-WupProgressPhase {
+    param([string]$Phase)
+    if ([string]::IsNullOrWhiteSpace($Phase)) { return $false }
+    return [bool]($Phase -match '^[A-Za-z][A-Za-z0-9._-]{0,39}$')
+}
+
+function ConvertTo-WupProgressMessage {
+    param([string]$Message)
+    if ($null -eq $Message) { return '' }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $Message.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -lt 32 -or $code -gt 126) { continue }
+        if ($ch -eq '<' -or $ch -eq '>' -or $ch -eq '&') { continue }
+        [void]$sb.Append($ch)
+        if ($sb.Length -ge 240) { break }
+    }
+    return $sb.ToString()
+}
+
+function ConvertTo-WupProgressJson {
+    param(
+        [string]$Phase,
+        [string]$Message
+    )
+    $safePhase = [string]$Phase
+    $safeMessage = ConvertTo-WupProgressMessage -Message $Message
+    $escapedPhase = $safePhase.Replace('\', '\\').Replace('"', '\"')
+    $escapedMessage = $safeMessage.Replace('\', '\\').Replace('"', '\"')
+    return ('{{"phase":"{0}","message":"{1}"}}' -f $escapedPhase, $escapedMessage)
+}
+
+function Resolve-WupProgressSettings {
+    param(
+        [string]$Url = '',
+        [string]$Token = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Url)) { $Url = [string]$env:SC_BATCH_PROGRESS_URL }
+    if ([string]::IsNullOrWhiteSpace($Token)) { $Token = [string]$env:SC_BATCH_PROGRESS_TOKEN }
+    $script:WupProgressUrl = Get-WupProgressUrlWithoutQuery -Url $Url
+    if ([string]::IsNullOrWhiteSpace($Token)) {
+        $script:WupProgressToken = ''
+    }
+    else {
+        $script:WupProgressToken = $Token.Trim()
+    }
+    if ($script:WupProgressUrl -and $script:WupProgressToken) {
+        $env:SC_BATCH_PROGRESS_URL = $script:WupProgressUrl
+        $env:SC_BATCH_PROGRESS_TOKEN = $script:WupProgressToken
+    }
+}
+
+function Test-WupProgressEnabled {
+    return (-not [string]::IsNullOrWhiteSpace($script:WupProgressUrl)) -and
+        (-not [string]::IsNullOrWhiteSpace($script:WupProgressToken))
+}
+
+function Send-WupProgressCallback {
+    param(
+        [string]$Phase,
+        [string]$Message
+    )
+    if (-not (Test-WupProgressEnabled)) { return }
+    if (-not (Test-WupProgressPhase -Phase $Phase)) { return }
+    $json = ConvertTo-WupProgressJson -Phase $Phase -Message $Message
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($json)
+    $req = $null
+    $resp = $null
+    $stream = $null
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($script:WupProgressUrl)
+        $req.Method = 'POST'
+        $req.Timeout = [Math]::Max(1, [int]$script:WupProgressTimeoutSec) * 1000
+        $req.ReadWriteTimeout = [Math]::Max(1, [int]$script:WupProgressTimeoutSec) * 1000
+        $req.ContentType = 'application/json'
+        $req.Accept = 'application/json'
+        $req.Headers.Add('Authorization', ('Bearer {0}' -f $script:WupProgressToken))
+        $req.ContentLength = $bytes.Length
+        $req.AllowAutoRedirect = $false
+        $stream = $req.GetRequestStream()
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $stream.Dispose()
+        $stream = $null
+        $resp = $req.GetResponse()
+    }
+    catch {
+        # Best-effort only. Never surface callback failures or the token.
+    }
+    finally {
+        if ($stream) { try { $stream.Dispose() } catch { } }
+        if ($resp) { try { $resp.Dispose() } catch { } }
+    }
+}
+
 function Write-WupPhase {
     param([string]$Name, [string]$Detail = '')
     $msg = if ($Detail) { 'PHASE: {0} {1}' -f $Name, $Detail } else { 'PHASE: {0}' -f $Name }
@@ -159,6 +282,8 @@ function Write-WupPhase {
         }
         catch { }
     }
+    $progressMessage = if ($Detail) { $Detail } else { $Name }
+    Send-WupProgressCallback -Phase $Name -Message $progressMessage
 }
 
 function Initialize-WupLog {
@@ -1231,6 +1356,7 @@ function Get-WupExitCode {
 # Main
 # --------------------------------------------------------------------------------------
 $script:WupQuietInfo = $true
+Resolve-WupProgressSettings -Url $ProgressUrl -Token $ProgressToken
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -1262,7 +1388,9 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     $quote = { param($s) "'" + ([string]$s -replace "'", "''") + "'" }
     $cmd = '$global:LASTEXITCODE = 1; & ' + (& $quote $self)
     foreach ($k in @($PSBoundParameters.Keys)) {
-        if ($k -in @('Exit', 'NoExit')) { continue }
+        # Progress token stays in the process environment so the wrapper file
+        # and 64-bit command line never carry the secret.
+        if ($k -in @('Exit', 'NoExit', 'ProgressUrl', 'ProgressToken')) { continue }
         $v = $PSBoundParameters[$k]
         if ($v -is [switch]) { $cmd += ' -{0}:${1}' -f $k, [bool]$v }
         else { $cmd += ' -{0} {1}' -f $k, (& $quote $v) }

@@ -1,6 +1,6 @@
 # Windows Server update prep
 
-`Prep-WindowsServerUpdates.ps1` **v1.0.0** prepares Windows Server **2016, 2019, 2022, and 2025** for normal patching. It is ScreenConnect and `sc-batch` friendly: live `PHASE:` lines, a full log under `%ProgramData%\WindowsUpdatePrep\Logs\` (last 30 kept), and a final machine-readable `RESULT:` line.
+`Prep-WindowsServerUpdates.ps1` **v1.0.1** prepares Windows Server **2016, 2019, 2022, and 2025** for normal patching. It is ScreenConnect and `sc-batch` friendly: live `PHASE:` lines, a full log under `%ProgramData%\WindowsUpdatePrep\Logs\` (last 30 kept), and a final machine-readable `RESULT:` line. When `sc-batch` sets `-ProgressUrl` / `-ProgressToken` (or `SC_BATCH_PROGRESS_URL` / `SC_BATCH_PROGRESS_TOKEN`), each phase also POSTs a best-effort JSON callback. The token is never logged.
 
 Default apply does **not** reboot. `-Reboot` restarts only when that switch is present. `-CheckOnly` audits and changes nothing.
 
@@ -32,8 +32,12 @@ SSU install tries `wusa` first. If `wuauserv`/`wusa` returns `0x80080005` or han
 | `-ResetWuCache` | Force Download / Catroot2 reset even when not wedged or oversized |
 | `-HttpTimeoutSec` | Catalog / HTTP timeout (default 60) |
 | `-DownloadTimeoutSec` | Per-package download timeout (default 1800) |
+| `-ProgressUrl` | Optional sc-batch callback URL. Falls back to `SC_BATCH_PROGRESS_URL`. Query strings are stripped |
+| `-ProgressToken` | Optional sc-batch bearer token. Falls back to `SC_BATCH_PROGRESS_TOKEN`. Never logged |
 | `-NoExit` | Keep the host open (Backstage) |
 | `-Exit` | Exit with a status code (Commands / sc-batch) |
+
+When both progress URL and token are set, each `Write-WupPhase` call POSTs `{"phase":"...","message":"..."}` with `Authorization: Bearer <token>` and a 5 second timeout. Callback failures are swallowed and never interrupt prep.
 
 `-StageMsu` checks Authenticode (Valid, Microsoft signer), SHA1 from the Catalog file name, and download size. Invalid or corrupt cached files are discarded.
 

@@ -461,7 +461,7 @@ Mozilla Firefox
         "Path", "WindowsUpdatePrep",
         "Script", "Prep-WindowsServerUpdates.ps1",
         "UaPrefix", "WindowsUpdatePrep-bootstrap",
-        "UaVer", "1.0.0",
+        "UaVer", "1.0.1",
         "TimeoutScan", 1800000,
         "TimeoutUpdate", 7200000,
         "Flags", "CheckOnly AutoReboot NoExit",

@@ -26,7 +26,14 @@ def test_every_windowsupdateprep_ps1_is_strict_7bit_ascii():
 
 def test_prep_script_exposes_os_aware_contract():
     text = MAIN.read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.0.0'" in text
+    assert "$ScriptVersion = '1.0.1'" in text
+    assert "[string]$ProgressUrl = ''" in text
+    assert "[string]$ProgressToken = ''" in text
+    assert "SC_BATCH_PROGRESS_URL" in text
+    assert "SC_BATCH_PROGRESS_TOKEN" in text
+    assert "Authorization" in text
+    assert "Bearer" in text
+    assert "Send-WupProgressCallback" in text
     assert "$ProgressPreference = 'SilentlyContinue'" in text
     assert "PHASE:" in text
     assert "RESULT:" in text
