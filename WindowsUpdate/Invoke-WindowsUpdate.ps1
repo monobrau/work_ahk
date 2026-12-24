@@ -76,6 +76,12 @@
     SentinelOne is detected, because its protected files can fail the
     Safe OS phase (0x80070005) and roll the upgrade back.
 
+.PARAMETER PauseDefenderDuringPatch
+    Opt-in, Server 2016 (build 14393) quality installs only: pause
+    Microsoft Defender real-time monitoring for the install, then always
+    re-enable it in a finally block. Off by default. Skipped when Defender
+    is not the active AV, Tamper Protection is on, or EDR blocks the change.
+
 .PARAMETER NoExit
     Keep the PowerShell host open (Backstage). Does not call exit.
 
@@ -94,6 +100,7 @@ param(
     [string]$IsoUrl,
     [string]$IsoFallbackUrl,
     [switch]$AllowSentinelOne,
+    [switch]$PauseDefenderDuringPatch,
     [switch]$NoExit,
     [switch]$Exit
 )
@@ -185,6 +192,194 @@ function Test-IsServicingUpdate($Update) {
     $title = [string]$Update.Title
     if ($title -match '(?i)Defender|Security Intelligence|Malicious Software Removal|Definition Update') { return $false }
     return ($title -match '(?i)Cumulative Update|Servicing Stack')
+}
+
+function Test-IsSsuUpdate($Update) {
+    return ([string]$Update.Title -match '(?i)Servicing Stack')
+}
+
+function Test-IsOsCumulativeUpdate($Update) {
+    $title = [string]$Update.Title
+    if ($title -match '(?i)Servicing Stack|\.NET|(?i)\bPreview\b') { return $false }
+    return ($title -match '(?i)Cumulative Update')
+}
+
+function Get-WuUpdateMonth($Update) {
+    $title = [string]$Update.Title
+    if ($title -match '^(\d{4}-\d{2})\b') { return $Matches[1] }
+    if ($title -match '(\d{4}-\d{2}) Cumulative Update') { return $Matches[1] }
+    return ''
+}
+
+function Get-WuUpdateKbNumber($Update) {
+    try {
+        $ids = @($Update.KBArticleIDs | ForEach-Object { [string]$_ } | Where-Object { $_ })
+        $n = 0
+        if ($ids.Count -gt 0 -and [int]::TryParse($ids[0], [ref]$n)) { return $n }
+    } catch { }
+    if ([string]$Update.Title -match 'KB(\d{6,8})') {
+        $n = 0
+        if ([int]::TryParse($Matches[1], [ref]$n)) { return $n }
+    }
+    return 0
+}
+
+function Select-LatestWuOffer {
+    param([object[]]$Updates)
+    $best = $null
+    $bestMonth = ''
+    $bestKb = 0
+    foreach ($u in @($Updates)) {
+        if (-not $u) { continue }
+        $month = Get-WuUpdateMonth $u
+        $kb = Get-WuUpdateKbNumber $u
+        $take = $false
+        if (-not $best) { $take = $true }
+        elseif ($month -and $bestMonth -and ($month -gt $bestMonth)) { $take = $true }
+        elseif (($month -eq $bestMonth) -or (-not $month -and -not $bestMonth)) {
+            if ($kb -gt $bestKb) { $take = $true }
+        }
+        elseif (-not $bestMonth -and $month) { $take = $true }
+        if ($take) { $best = $u; $bestMonth = $month; $bestKb = $kb }
+    }
+    return $best
+}
+
+function Select-QualityInstallSet {
+    # SSU first, then only the latest OS cumulative update. Older/superseded LCUs
+    # are dropped so Server 2016 does not run a second DISM/CBS pass.
+    param([object[]]$Updates)
+    $ssu = @()
+    $cu = @()
+    $other = @()
+    foreach ($u in @($Updates)) {
+        if (-not $u) { continue }
+        if (Test-IsSsuUpdate $u) { $ssu += $u }
+        elseif (Test-IsOsCumulativeUpdate $u) { $cu += $u }
+        else { $other += $u }
+    }
+    $keepSsu = @()
+    $latestSsu = Select-LatestWuOffer -Updates $ssu
+    if ($latestSsu) {
+        $keepSsu = @($latestSsu)
+        foreach ($u in $ssu) {
+            if ([string]$u.Title -ne [string]$latestSsu.Title) {
+                Write-Line ("Skip (superseded SSU): {0}" -f $u.Title)
+            }
+        }
+    }
+    $keepCu = @()
+    $latestCu = Select-LatestWuOffer -Updates $cu
+    if ($latestCu) {
+        $keepCu = @($latestCu)
+        foreach ($u in $cu) {
+            if ([string]$u.Title -ne [string]$latestCu.Title) {
+                Write-Line ("Skip (superseded LCU): {0}" -f $u.Title)
+            }
+        }
+    }
+    return @($keepSsu + $keepCu + $other)
+}
+
+function Get-ActivePowerSchemeGuid {
+    try {
+        $exe = Join-Path $env:windir 'System32\powercfg.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { return $null }
+        $out = & $exe /getactivescheme 2>&1 | Out-String
+        if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
+            return $Matches[1].ToLowerInvariant()
+        }
+    } catch { }
+    return $null
+}
+
+function Start-Server2016PatchFastPath {
+    param([switch]$PauseDefender)
+    $state = [pscustomobject]@{
+        Applied = $false
+        OriginalScheme = $null
+        PowerChanged = $false
+        DefenderPaused = $false
+    }
+    if ([int]$script:OsBuild -ne 14393) { return $state }
+    $state.Applied = $true
+    $hp = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+    try {
+        $orig = Get-ActivePowerSchemeGuid
+        $state.OriginalScheme = $orig
+        if ($orig -and ($orig -eq $hp)) {
+            Write-Line 'Server 2016 patch fast-path: High Performance power scheme already active.'
+        } elseif ($orig) {
+            $exe = Join-Path $env:windir 'System32\powercfg.exe'
+            & $exe /setactive $hp | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $state.PowerChanged = $true
+                Write-Line ("Server 2016 patch fast-path: switched power scheme to High Performance (was {0})." -f $orig)
+            } else {
+                Write-Line 'Server 2016 patch fast-path: powercfg could not switch to High Performance; continuing.'
+            }
+        } else {
+            Write-Line 'Server 2016 patch fast-path: could not read the active power scheme; leaving powercfg unchanged.'
+        }
+    } catch {
+        Write-Line ("Server 2016 patch fast-path: powercfg skipped ({0})." -f $_.Exception.Message)
+    }
+    if ($PauseDefender) {
+        try {
+            if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+                Write-Line 'PauseDefenderDuringPatch: Defender cmdlets unavailable; skipping.'
+            } else {
+                $st = Get-MpComputerStatus -ErrorAction Stop
+                $tamper = $false
+                try { $tamper = [bool]$st.IsTamperProtected } catch { }
+                $amOn = $false
+                try { $amOn = [bool]$st.AMServiceEnabled } catch { }
+                $mode = ''
+                try { $mode = [string]$st.AMRunningMode } catch { }
+                if (-not $amOn -or ($mode -and ($mode -notmatch '(?i)^Normal$'))) {
+                    Write-Line 'PauseDefenderDuringPatch: Defender is not the active AV; skipping.'
+                } elseif ($tamper) {
+                    Write-Line 'PauseDefenderDuringPatch: Tamper Protection is on; leaving Defender unchanged.'
+                } else {
+                    $pref = Get-MpPreference -ErrorAction Stop
+                    if (-not [bool]$pref.DisableRealtimeMonitoring) {
+                        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                        $state.DefenderPaused = $true
+                        Write-Line 'PauseDefenderDuringPatch: paused Defender real-time monitoring.'
+                    }
+                }
+            }
+        } catch {
+            Write-Line ("PauseDefenderDuringPatch: could not pause Defender ({0}). Continuing." -f $_.Exception.Message)
+        }
+    }
+    return $state
+}
+
+function Stop-Server2016PatchFastPath {
+    param($State)
+    if (-not $State -or -not $State.Applied) { return }
+    if ($State.DefenderPaused) {
+        try {
+            Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            Write-Line 'PauseDefenderDuringPatch: re-enabled Defender real-time monitoring.'
+        } catch {
+            Write-Line ("PauseDefenderDuringPatch: failed to re-enable Defender ({0})." -f $_.Exception.Message)
+        }
+    }
+    if ($State.PowerChanged -and $State.OriginalScheme) {
+        try {
+            $exe = Join-Path $env:windir 'System32\powercfg.exe'
+            & $exe /setactive $State.OriginalScheme | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Line ("Server 2016 patch fast-path: restored power scheme {0}." -f $State.OriginalScheme)
+            } else {
+                Write-Line ("Server 2016 patch fast-path: could not restore power scheme {0}." -f $State.OriginalScheme)
+            }
+        } catch {
+            Write-Line ("Server 2016 patch fast-path: power scheme restore skipped ({0})." -f $_.Exception.Message)
+        }
+    }
 }
 
 function Test-UpdateAccessBlocked {
@@ -1229,6 +1424,10 @@ function Search-WindowsUpdates {
         }
     }
 
+    if ($Quality -or $script:QualityFirst) {
+        $picked = @(Select-QualityInstallSet -Updates $picked)
+    }
+
     Write-Line ("UpdatesFound: {0}" -f $picked.Count)
     foreach ($u in $picked) {
         $mb = 0
@@ -1581,9 +1780,39 @@ if ($Feature -and $driverQueue.Count -gt 0 -and -not $script:QualityFirst) {
 }
 
 Write-Line 'Action: Install'
-if ($Feature -and -not $script:QualityFirst) {
-    Invoke-FeatureIsoUpgrade
-} else {
-    Install-WindowsUpdates -Session $found.Session -Updates $found.Updates
+$fastPath = $null
+try {
+    if (($Quality -or $script:QualityFirst) -and [int]$script:OsBuild -eq 14393) {
+        $fastPath = Start-Server2016PatchFastPath -PauseDefender:$PauseDefenderDuringPatch
+    }
+    if ($Feature -and -not $script:QualityFirst) {
+        Invoke-FeatureIsoUpgrade
+    } elseif ($Quality -or $script:QualityFirst) {
+        $ssu = @($found.Updates | Where-Object { Test-IsSsuUpdate $_ })
+        $rest = @($found.Updates | Where-Object { -not (Test-IsSsuUpdate $_) })
+        $ssuExit = 0
+        $needReboot = $false
+        if ($ssu.Count -gt 0) {
+            Write-Line ("Installing {0} servicing-stack update(s) before the LCU." -f $ssu.Count)
+            Install-WindowsUpdates -Session $found.Session -Updates $ssu
+            $ssuExit = $script:ExitCode
+            if ($ssuExit -in 1, 3) { $needReboot = $true }
+        }
+        if ($rest.Count -gt 0) {
+            if ($ssu.Count -gt 0 -and $ssuExit -eq 2) {
+                Write-Line 'SSU install failed. Still attempting the latest LCU.'
+            }
+            Install-WindowsUpdates -Session $found.Session -Updates $rest
+            if ($script:ExitCode -in 1, 3) { $needReboot = $true }
+            if ($ssuExit -eq 2) { $script:ExitCode = 2 }
+            elseif ($needReboot -and $script:ExitCode -eq 0) { $script:ExitCode = 1 }
+        } elseif ($ssu.Count -eq 0) {
+            Install-WindowsUpdates -Session $found.Session -Updates $found.Updates
+        }
+    } else {
+        Install-WindowsUpdates -Session $found.Session -Updates $found.Updates
+    }
+} finally {
+    Stop-Server2016PatchFastPath -State $fastPath
 }
 if ($Exit) { exit $script:ExitCode }

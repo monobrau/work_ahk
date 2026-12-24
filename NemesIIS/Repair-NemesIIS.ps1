@@ -88,6 +88,12 @@
 .PARAMETER IgnoreSharePoint
     Allow automatic restart / key rotation even when SharePoint is detected.
 
+.PARAMETER PauseDefenderDuringPatch
+    Opt-in, Server 2016 (build 14393) only: pause Microsoft Defender real-time
+    monitoring for the patch install, then always re-enable it in a finally block.
+    Off by default. Skipped (never fails the run) when Defender is not the active
+    AV, Tamper Protection is on, or Set-MpPreference is blocked by EDR.
+
 .PARAMETER NoExit
     Keep the PowerShell host open (Backstage). The result code is left in $LASTEXITCODE.
 
@@ -131,6 +137,7 @@ param(
     [switch]$RotateAspKeysOnly,
     [switch]$InterimMitigate,
     [switch]$ConvertExplicitKeysToAutoGen,
+    [switch]$PauseDefenderDuringPatch,
     [switch]$NoExit,
     [switch]$Exit,
     # Automate-friendly bag of extra switch tokens (e.g. "-Reboot -SaveEvidence").
@@ -143,7 +150,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.11'
+$ScriptVersion = '1.3.12'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -151,6 +158,8 @@ $script:NrSingleInstanceName = 'Global\NemesIIS-Repair-1.3'
 $script:NrLastResultLine = $null
 $script:NrLogFile = $null
 $script:NrLogWriter = $null
+$script:NrPatchFastPath = $null
+$script:NrHighPerformanceScheme = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 
 function Resolve-NrAutomateText {
     # ConnectWise Automate substitutes @Var@; missing vars can leave the literal token.
@@ -195,6 +204,7 @@ function Set-NrExtraSwitchFlags {
             '(?i)^-?AspKeysOnly$' { $name = 'AspKeysOnly' }
             '(?i)^-?InterimMitigate$' { $name = 'InterimMitigate' }
             '(?i)^-?ConvertExplicitKeysToAutoGen$' { $name = 'ConvertExplicitKeysToAutoGen' }
+            '(?i)^-?PauseDefenderDuringPatch$' { $name = 'PauseDefenderDuringPatch' }
             '(?i)^-?IgnoreExchange$' { $name = 'IgnoreExchange' }
             '(?i)^-?IgnoreRds$' { $name = 'IgnoreRds' }
             '(?i)^-?IgnoreCluster$' { $name = 'IgnoreCluster' }
@@ -1078,6 +1088,89 @@ function Test-NrWuOfferLooksLikeCumulativeOrKb {
     return $false
 }
 
+function Test-NrWuOfferIsSsu {
+    param([string]$Title)
+    return ([string]$Title -match '(?i)Servicing Stack')
+}
+
+function Get-NrWuOfferMonth {
+    param([string]$Title)
+    if ([string]$Title -match '^(\d{4}-\d{2})\b') { return $Matches[1] }
+    if ([string]$Title -match '(\d{4}-\d{2}) Cumulative Update') { return $Matches[1] }
+    return ''
+}
+
+function Get-NrWuOfferKb {
+    param($Update)
+    try {
+        $ids = @($Update.KBArticleIDs | ForEach-Object { [string]$_ } | Where-Object { $_ })
+        if ($ids.Count -gt 0) { return [string]$ids[0] }
+    } catch { }
+    $title = ''
+    try { $title = [string]$Update.Title } catch { $title = [string]$Update }
+    if ($title -match 'KB(\d{6,8})') { return $Matches[1] }
+    return ''
+}
+
+function Select-NrWuOobInstallSet {
+    # SSU-first: keep servicing-stack offers, then only the newest LCU/CU. Never keep an
+    # older/superseded LCU after a newer LCU is already in the set (Server 2016 example:
+    # KB5134786 must not be queued after KB5143581).
+    param(
+        [object[]]$Updates,
+        [string[]]$TargetKbs = @()
+    )
+    $ssu = New-Object System.Collections.Generic.List[object]
+    $lcu = New-Object System.Collections.Generic.List[object]
+    foreach ($u in @($Updates)) {
+        if (-not $u) { continue }
+        $title = [string]$u.Title
+        if (Test-NrWuOfferIsSsu -Title $title) { [void]$ssu.Add($u) }
+        else { [void]$lcu.Add($u) }
+    }
+    $keepLcu = @()
+    if ($lcu.Count -gt 0) {
+        $best = $null
+        $bestMonth = ''
+        $bestKb = 0
+        $bestIsTarget = $false
+        foreach ($u in $lcu) {
+            $title = [string]$u.Title
+            $month = Get-NrWuOfferMonth -Title $title
+            $kbText = Get-NrWuOfferKb -Update $u
+            $kbNum = 0
+            [void][int]::TryParse($kbText, [ref]$kbNum)
+            $isTarget = $false
+            foreach ($t in @($TargetKbs)) {
+                if ($t -and ($kbText -eq [string]$t)) { $isTarget = $true; break }
+            }
+            $take = $false
+            if (-not $best) { $take = $true }
+            elseif ($month -and $bestMonth -and ($month -gt $bestMonth)) { $take = $true }
+            elseif ($month -eq $bestMonth -or (-not $month -and -not $bestMonth)) {
+                if ($isTarget -and -not $bestIsTarget) { $take = $true }
+                elseif ($isTarget -eq $bestIsTarget -and $kbNum -gt $bestKb) { $take = $true }
+            }
+            elseif (-not $bestMonth -and $month) { $take = $true }
+            if ($take) {
+                $best = $u
+                $bestMonth = $month
+                $bestKb = $kbNum
+                $bestIsTarget = $isTarget
+            }
+        }
+        if ($best) { $keepLcu = @($best) }
+        foreach ($u in $lcu) {
+            if ($best -and ([object]::ReferenceEquals($u, $best) -or ([string]$u.Title -eq [string]$best.Title))) { continue }
+            Write-NrLog ("Skipping superseded LCU/CU '{0}' because a newer LCU is already selected." -f $u.Title) 'WARN'
+        }
+    }
+    $ordered = New-Object System.Collections.Generic.List[object]
+    foreach ($u in $ssu) { [void]$ordered.Add($u) }
+    foreach ($u in $keepLcu) { [void]$ordered.Add($u) }
+    return $ordered.ToArray()
+}
+
 function Test-NrWuOobOfferAcceptable {
     # Whether a WU Software update is an acceptable OOB/later-CU candidate (not a feature upgrade).
     param(
@@ -1087,6 +1180,12 @@ function Test-NrWuOobOfferAcceptable {
         [string[]]$TargetKbs,
         [string]$FixMonth
     )
+    if (Test-NrWuOfferIsSsu -Title $Title) {
+        if (Test-NrWuOfferIsFeatureOrUpgrade -Title $Title -CategoryNames $CategoryNames) {
+            return [pscustomobject]@{ Accept = $false; SkipLog = ("Skipping feature update offered by Windows Update: {0}" -f $Title) }
+        }
+        return [pscustomobject]@{ Accept = $true; SkipLog = $null }
+    }
     $ids = @($KbArticleIds | ForEach-Object { [string]$_ })
     $isFix = @($ids | Where-Object { $TargetKbs -contains $_ }).Count -gt 0
     $isLaterCu = ($Title -match '^(\d{4}-\d{2}) Cumulative Update for ') -and ($Matches[1] -gt $FixMonth) -and ($Title -notmatch '\.NET|(?i)\bPreview\b')
@@ -1126,7 +1225,8 @@ function Find-NrOobWuUpdates {
             if ($decision.SkipLog) { Write-NrLog $decision.SkipLog 'WARN' }
             if ($decision.Accept) { $picked.Add($u) | Out-Null }
         }
-        return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
+        $selected = @(Select-NrWuOobInstallSet -Updates $picked.ToArray() -TargetKbs $Kbs)
+        return [pscustomobject]@{ Session = $session; Updates = $selected }
     }
     catch {
         Write-NrLog ("Windows Update search failed: {0}" -f $_.Exception.Message) 'WARN'
@@ -1134,7 +1234,7 @@ function Find-NrOobWuUpdates {
     }
 }
 
-function Install-NrWuUpdates {
+function Install-NrWuUpdateBatch {
     param($Session, [object[]]$Updates)
     $coll = New-Object -ComObject Microsoft.Update.UpdateColl
     foreach ($u in $Updates) {
@@ -1150,7 +1250,7 @@ function Install-NrWuUpdates {
     foreach ($u in $coll) {
         if ($u.IsDownloaded) { [void]$ready.Add($u) } else { Write-NrLog ("Not downloaded: {0}" -f $u.Title) 'WARN' }
     }
-    if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; RebootRequired = $false; Completed = $true } }
+    if ($ready.Count -eq 0) { return [pscustomobject]@{ Failed = $true; Succeeded = $false; RebootRequired = $false; Completed = $true } }
     Write-NrLog 'Windows Update: installing (a cumulative update can take 30 minutes or more)...'
     $installer = $Session.CreateUpdateInstaller()
     $installer.Updates = $ready
@@ -1164,6 +1264,32 @@ function Install-NrWuUpdates {
         Write-NrLog ("{0}: ResultCode={1} HResult=0x{2:X8}" -f $ready.Item($i).Title, $one.ResultCode, ([int64]$one.HResult -band 0xFFFFFFFFL)) $(if ($ok) { 'INFO' } else { 'ERROR' })
     }
     [pscustomobject]@{ Failed = $failed; Succeeded = $succeeded; RebootRequired = [bool]$inst.RebootRequired; Completed = $true }
+}
+
+function Install-NrWuUpdates {
+    param($Session, [object[]]$Updates)
+    $ssu = @($Updates | Where-Object { Test-NrWuOfferIsSsu -Title ([string]$_.Title) })
+    $rest = @($Updates | Where-Object { -not (Test-NrWuOfferIsSsu -Title ([string]$_.Title)) })
+    $failed = $false
+    $succeeded = $false
+    $reboot = $false
+    if ($ssu.Count -gt 0) {
+        Write-NrLog ("Windows Update: installing {0} servicing-stack update(s) before the LCU." -f $ssu.Count)
+        $one = Install-NrWuUpdateBatch -Session $Session -Updates $ssu
+        if ($one.Failed) { $failed = $true }
+        if ($one.Succeeded) { $succeeded = $true }
+        if ($one.RebootRequired) { $reboot = $true }
+    }
+    if ($rest.Count -gt 0) {
+        $one = Install-NrWuUpdateBatch -Session $Session -Updates $rest
+        if ($one.Failed) { $failed = $true }
+        if ($one.Succeeded) { $succeeded = $true }
+        if ($one.RebootRequired) { $reboot = $true }
+    }
+    if ($ssu.Count -eq 0 -and $rest.Count -eq 0) {
+        return [pscustomobject]@{ Failed = $true; Succeeded = $false; RebootRequired = $false; Completed = $true }
+    }
+    [pscustomobject]@{ Failed = $failed; Succeeded = $succeeded; RebootRequired = $reboot; Completed = $true }
 }
 
 function ConvertFrom-NrCatalogSearch {
@@ -1326,6 +1452,170 @@ function Write-NrServer2016LcuPrerequisiteHint {
     Write-NrLog $msg 'WARN'
 }
 
+function Test-NrWusaWuServiceFailure {
+    param([int64]$Code)
+    $c = [int64]$Code -band 0xFFFFFFFFL
+    # CO_E_SERVER_EXEC_FAILURE, WU_E_SERVICE_STOP, ERROR_SERVICE_DISABLED
+    return ($c -eq 0x80080005L -or $c -eq 0x8024001EL -or $c -eq 0x80070422L)
+}
+
+function Install-NrMsuViaDismCab {
+    # Extract the .cab from a Catalog .msu and install with DISM. Used when wusa cannot
+    # talk to the Windows Update service (for example 0x80080005 CO_E_SERVER_EXEC_FAILURE).
+    param([string]$MsuPath, [string]$Kb)
+    $fail = [pscustomobject]@{ ExitCode = -1; TimedOut = $false; Completed = $false; StartFailed = $true }
+    if (-not $MsuPath -or -not (Test-Path -LiteralPath $MsuPath)) {
+        Write-NrLog ("DISM fallback: .msu not found for KB{0}." -f $Kb) 'ERROR'
+        return $fail
+    }
+    $extractDir = Join-Path (Split-Path -Parent $MsuPath) ('cab-' + $Kb)
+    try {
+        if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+        $expand = Join-Path $env:windir 'System32\expand.exe'
+        Write-NrLog ("DISM fallback: extracting {0} with expand.exe..." -f (Split-Path -Leaf $MsuPath))
+        $exp = Start-NrProcessWithTimeout -FilePath $expand -ArgumentList @('-F:*', ('"{0}"' -f $MsuPath), ('"{0}"' -f $extractDir)) -TimeoutSeconds 600
+        if ($exp.TimedOut -or -not $exp.Completed -or ([int64]$exp.ExitCode -band 0xFFFFFFFFL) -ne 0) {
+            Write-NrLog ("DISM fallback: expand.exe failed for KB{0} (exit 0x{1:X8})." -f $Kb, ([int64]$exp.ExitCode -band 0xFFFFFFFFL)) 'ERROR'
+            return $fail
+        }
+        $cabs = @(Get-ChildItem -LiteralPath $extractDir -Filter '*.cab' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '(?i)^WSUSSCAN\.cab$' } |
+            Sort-Object Length -Descending)
+        if ($cabs.Count -eq 0) {
+            Write-NrLog ("DISM fallback: no install .cab found inside the KB{0} .msu." -f $Kb) 'ERROR'
+            return $fail
+        }
+        $cab = $cabs[0].FullName
+        Write-NrLog ("Installing KB{0} with DISM /Online /Add-Package /PackagePath cab /Quiet /NoRestart..." -f $Kb)
+        return Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\Dism.exe') `
+            -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $cab), '/Quiet', '/NoRestart' `
+            -TimeoutSeconds 3600
+    }
+    catch {
+        Write-NrLog ("DISM fallback failed for KB{0}: {1}" -f $Kb, $_.Exception.Message) 'ERROR'
+        return $fail
+    }
+}
+
+function Get-NrActivePowerSchemeGuid {
+    try {
+        $exe = Join-Path $env:windir 'System32\powercfg.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { return $null }
+        $out = & $exe /getactivescheme 2>&1 | Out-String
+        if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
+            return $Matches[1].ToLowerInvariant()
+        }
+    } catch { }
+    return $null
+}
+
+function Start-NrServer2016PatchFastPath {
+    # Best-effort Server 2016 patch window helpers. Never throw; never fail the patch.
+    param($Os, [switch]$PauseDefender)
+    $state = [pscustomobject]@{
+        Applied             = $false
+        OriginalScheme      = $null
+        PowerChanged        = $false
+        DefenderPaused      = $false
+        DefenderWasDisabled = $false
+    }
+    if (-not $Os -or [int]$Os.Build -ne 14393) { return $state }
+    $state.Applied = $true
+    try {
+        $orig = Get-NrActivePowerSchemeGuid
+        $state.OriginalScheme = $orig
+        $hp = [string]$script:NrHighPerformanceScheme
+        if ($orig -and ($orig -eq $hp)) {
+            Write-NrLog 'Server 2016 patch fast-path: High Performance power scheme already active.'
+        }
+        elseif ($orig) {
+            $exe = Join-Path $env:windir 'System32\powercfg.exe'
+            & $exe /setactive $hp | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $state.PowerChanged = $true
+                Write-NrLog ("Server 2016 patch fast-path: switched power scheme to High Performance (was {0})." -f $orig)
+            }
+            else {
+                Write-NrLog 'Server 2016 patch fast-path: powercfg could not switch to High Performance; continuing with the current scheme.' 'WARN'
+            }
+        }
+        else {
+            Write-NrLog 'Server 2016 patch fast-path: could not read the active power scheme; leaving powercfg unchanged.' 'WARN'
+        }
+    }
+    catch {
+        Write-NrLog ("Server 2016 patch fast-path: powercfg skipped ({0})." -f $_.Exception.Message) 'WARN'
+    }
+    if ($PauseDefender) {
+        try {
+            if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+                Write-NrLog 'PauseDefenderDuringPatch: Defender cmdlets are not available (another AV/EDR is likely active). Skipping.' 'WARN'
+            }
+            else {
+                $st = Get-MpComputerStatus -ErrorAction Stop
+                $tamper = $false
+                try { $tamper = [bool]$st.IsTamperProtected } catch { }
+                $amOn = $false
+                try { $amOn = [bool]$st.AMServiceEnabled } catch { }
+                $mode = ''
+                try { $mode = [string]$st.AMRunningMode } catch { }
+                if (-not $amOn -or ($mode -and ($mode -notmatch '(?i)^Normal$'))) {
+                    Write-NrLog ("PauseDefenderDuringPatch: Defender is not the active AV (AMServiceEnabled={0} AMRunningMode={1}). Skipping." -f $amOn, $mode) 'WARN'
+                }
+                elseif ($tamper) {
+                    Write-NrLog 'PauseDefenderDuringPatch: Tamper Protection is on; leaving Defender real-time monitoring unchanged.' 'WARN'
+                }
+                else {
+                    $pref = Get-MpPreference -ErrorAction Stop
+                    $state.DefenderWasDisabled = [bool]$pref.DisableRealtimeMonitoring
+                    if ($state.DefenderWasDisabled) {
+                        Write-NrLog 'PauseDefenderDuringPatch: Defender real-time monitoring was already disabled.'
+                    }
+                    else {
+                        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                        $state.DefenderPaused = $true
+                        Write-NrLog 'PauseDefenderDuringPatch: paused Defender real-time monitoring for the Server 2016 patch install.'
+                    }
+                }
+            }
+        }
+        catch {
+            Write-NrLog ("PauseDefenderDuringPatch: could not pause Defender ({0}). Continuing patch." -f $_.Exception.Message) 'WARN'
+        }
+    }
+    return $state
+}
+
+function Stop-NrServer2016PatchFastPath {
+    param($State)
+    if (-not $State -or -not $State.Applied) { return }
+    if ($State.DefenderPaused) {
+        try {
+            Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            Write-NrLog 'PauseDefenderDuringPatch: re-enabled Defender real-time monitoring.'
+        }
+        catch {
+            Write-NrLog ("PauseDefenderDuringPatch: failed to re-enable Defender real-time monitoring ({0})." -f $_.Exception.Message) 'WARN'
+        }
+    }
+    if ($State.PowerChanged -and $State.OriginalScheme) {
+        try {
+            $exe = Join-Path $env:windir 'System32\powercfg.exe'
+            & $exe /setactive $State.OriginalScheme | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-NrLog ("Server 2016 patch fast-path: restored power scheme {0}." -f $State.OriginalScheme)
+            }
+            else {
+                Write-NrLog ("Server 2016 patch fast-path: could not restore power scheme {0}." -f $State.OriginalScheme) 'WARN'
+            }
+        }
+        catch {
+            Write-NrLog ("Server 2016 patch fast-path: power scheme restore skipped ({0})." -f $_.Exception.Message) 'WARN'
+        }
+    }
+}
+
 function Install-NrCatalogFix {
     param([string]$Kb, $Os, [string]$FallbackUrl)
     $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $true }
@@ -1343,9 +1633,9 @@ function Install-NrCatalogFix {
         }
     }
     $wu = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
-    if ($wu -and $wu.StartType -eq 'Disabled') {
-        Write-NrLog 'Installing an .msu needs the Windows Update service (wuauserv), and it is disabled.' 'ERROR'
-        return $fail
+    $wuDisabled = ($wu -and $wu.StartType -eq 'Disabled')
+    if ($wuDisabled) {
+        Write-NrLog 'Windows Update service (wuauserv) is disabled. Catalog install will use DISM .cab fallback instead of wusa.' 'WARN'
     }
     $dir = Join-Path $WorkDir "KB$Kb"
     try {
@@ -1385,6 +1675,10 @@ function Install-NrCatalogFix {
                 -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $target.FullName), '/Quiet', '/NoRestart' `
                 -TimeoutSeconds 3600
         }
+        elseif ($wuDisabled) {
+            $installer = 'dism'
+            $result = Install-NrMsuViaDismCab -MsuPath $target.FullName -Kb $Kb
+        }
         else {
             Write-NrLog ("Installing KB{0} with wusa /quiet /norestart..." -f $Kb)
             $result = Start-NrProcessWithTimeout -FilePath (Join-Path $env:windir 'System32\wusa.exe') `
@@ -1399,6 +1693,16 @@ function Install-NrCatalogFix {
         }
         
         $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
+        if ($installer -eq 'wusa' -and (Test-NrWusaWuServiceFailure -Code $code)) {
+            Write-NrLog ("KB{0}: wusa failed with Windows Update service error 0x{1:X8}; falling back to expand.exe + DISM .cab." -f $Kb, $code) 'WARN'
+            $installer = 'dism'
+            $result = Install-NrMsuViaDismCab -MsuPath $target.FullName -Kb $Kb
+            if ($result.TimedOut -or -not $result.Completed) {
+                Write-NrLog ("DISM fallback timed out or was killed for KB{0}." -f $Kb) 'ERROR'
+                return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true; Completed = $false }
+            }
+            $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
+        }
         $codeNote = ''
         if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $codeNote = ' (3010, reboot required)' }
         elseif ($code -eq 0x80070BC2L) { $codeNote = ' (0x80070BC2, reboot required)' }
@@ -1444,6 +1748,23 @@ function Install-NrCatalogFix {
                 elseif ($code -eq 0x80240017L -and (Test-NrIsSsuPrerequisiteKb -Kb $Kb)) {
                     Write-NrLog ("SSU KB{0} returned WU_E_NOT_APPLICABLE on retry (already installed or superseded)." -f $Kb) 'WARN'
                     return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false; Completed = $true; NotApplicable = $true }
+                }
+                elseif ($installer -eq 'wusa' -and (Test-NrWusaWuServiceFailure -Code $code)) {
+                    Write-NrLog ("KB{0}: wusa retry failed with Windows Update service error 0x{1:X8}; falling back to expand.exe + DISM .cab." -f $Kb, $code) 'WARN'
+                    $result = Install-NrMsuViaDismCab -MsuPath $target.FullName -Kb $Kb
+                    if ($result.TimedOut -or -not $result.Completed -or $null -eq $result.ExitCode) {
+                        Write-NrLog ("DISM fallback after wusa retry failed or timed out for KB{0}." -f $Kb) 'ERROR'
+                        return $fail
+                    }
+                    $code = [int64]$result.ExitCode -band 0xFFFFFFFFL
+                    Write-NrLog ("DISM fallback exit code: 0x{0:X8}" -f $code)
+                    if ($code -eq 0) { $success = $true; $rebootReq = $false }
+                    elseif ($code -eq 3010 -or $code -eq 0x80070BC2L -or $code -eq 0x00000BC2L) { $success = $true; $rebootReq = $true }
+                    elseif ($code -eq 0x00240006) { $success = $true; $rebootReq = $false }
+                    else {
+                        Write-NrLog ("DISM fallback install of KB{0} failed. See CBS/DISM logs." -f $Kb) 'ERROR'
+                        return $fail
+                    }
                 }
                 else {
                     Write-NrServer2016LcuPrerequisiteHint -Os $Os -Kb $Kb -Code $code
@@ -3473,8 +3794,8 @@ try {
 $os = Get-NrOsState
 Write-NrLog ("Repair-NemesIIS {0} on {1}" -f $ScriptVersion, $env:COMPUTERNAME)
 Write-NrLog ("Computer: {0} | Role: {1} | Build: {2}.{3} | {4}" -f $env:COMPUTERNAME, $os.Role, $os.Build, $os.Ubr, $os.Arch)
-Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8}" -f `
-    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen)
+Write-NrLog ("{0} | CheckOnly={1} Reboot={2} SaveEvidence={3} AuditAspKeys={4} RotateAspKeys={5} AspKeysOnly={6} InterimMitigate={7} ConvertExplicitKeysToAutoGen={8} PauseDefenderDuringPatch={9}" -f `
+    $os.Caption, $CheckOnly, $Reboot, $SaveEvidence, $AuditAspKeys, $RotateAspKeys, $AspKeysOnly, $InterimMitigate, $ConvertExplicitKeysToAutoGen, $PauseDefenderDuringPatch)
 if (-not (Test-Path -LiteralPath $WorkDir)) { New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null }
 
 $iis = Get-NrIisState
@@ -3695,6 +4016,9 @@ if (-not $CheckOnly) {
     else {
         Write-NrLog ("Disk-space preflight OK: ~{0} GB free (need ~{1} GB)." -f $disk.FreeGb, $disk.NeedGb)
     }
+    if (-not $AspKeysOnly -and -not $diskSkip -and [int]$os.Build -eq 14393) {
+        $script:NrPatchFastPath = Start-NrServer2016PatchFastPath -Os $os -PauseDefender:$PauseDefenderDuringPatch
+    }
     # Only log/install SSU prerequisites on the OS they apply to (no n/a spam on other builds).
     if ([int]$os.Build -eq 14393) {
         $ssu = Test-NrServer2016Ssu -Os $os -Record $record
@@ -3846,7 +4170,10 @@ else {
         $text = Get-NrRepoScript 'DotNetUpdate/Update-DotNetRuntimes.ps1'
         # Pass Step 2 staged OOB LCU so Step 3 does not re-run wusa for KB5134786 over KB5143581.
         $stagedWindowsKbs = @()
-        if ($oobRow -and ($oobKbInstalled -or $oobStatus -eq 'PendingRestart' -or $oobStatus -eq 'Active')) {
+        $oobRecord = Get-NrUpdateRecord
+        $oobKbPresent = $false
+        if ($oobRow -and $oobRecord -and $oobRecord.Kbs -and $oobRecord.Kbs.Contains([string]$oobRow.Kb)) { $oobKbPresent = $true }
+        if ($oobRow -and ($oobKbInstalled -or $oobKbPresent -or $oobStatus -eq 'PendingRestart' -or $oobStatus -eq 'Active')) {
             $stagedWindowsKbs += ('KB{0}' -f $oobRow.Kb)
         }
         $dnParams = @{
@@ -4198,5 +4525,6 @@ Complete-NemesIISRepair $finalCode
 return
 
 } finally {
+    try { Stop-NrServer2016PatchFastPath -State $script:NrPatchFastPath } catch { }
     Release-NrSingleInstance
 }

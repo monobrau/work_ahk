@@ -144,13 +144,13 @@ def test_autogen_paths_use_tolist_toarray():
     assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
 
 
-def test_suite_version_is_1_3_11():
+def test_suite_version_is_1_3_12():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
     dotnet = DOTNET_UPDATE.read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.3.11'" in repair
-    assert "suite v1.3.11" in check
-    assert "$ScriptVersion = '1.3.8'" in dotnet
+    assert "$ScriptVersion = '1.3.12'" in repair
+    assert "suite v1.3.12" in check
+    assert "$ScriptVersion = '1.4.1'" in dotnet
 
 
 def test_screenconnect_bootstrap_uses_downloadfile_not_iex():

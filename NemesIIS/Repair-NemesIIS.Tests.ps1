@@ -937,7 +937,8 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.11'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.12'''
+        $c | Should -Match '\[switch\]\$PauseDefenderDuringPatch'
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1466,7 +1467,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.11'
+        $c | Should -Match 'suite v1\.3\.12'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1893,7 +1894,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.11'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.12'''
     }
 }
 
@@ -1912,7 +1913,7 @@ Describe 'Suite v1.3.5 Proxmox live-test fixes' {
         $script:Server2019SsuDirectX64Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2021/08/windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.11'
+        $script:ScriptVersion = '1.3.12'
 
         foreach ($fnName in @(
                 'Test-NrServer2016Ssu', 'Test-NrServer2019Ssu',
@@ -2077,7 +2078,7 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-136'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
-        $script:ScriptVersion = '1.3.11'
+        $script:ScriptVersion = '1.3.12'
 
         foreach ($fnName in @(
                 'Test-NrRestartPending',
@@ -2233,17 +2234,17 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.11 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.0' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.11'"
-        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.4\.0'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.11'
+    It 'Suite version is 1.3.12 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.1' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.12'"
+        $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.4\.1'"
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.12'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.11'
+        $sc | Should -Match '1\.3\.12'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
 
-Describe 'Suite v1.3.11 WU feature-update guard and no-IIS skips' {
+Describe 'Suite v1.3.12 WU feature-update guard and no-IIS skips' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
@@ -2252,6 +2253,7 @@ Describe 'Suite v1.3.11 WU feature-update guard and no-IIS skips' {
         foreach ($fnName in @(
                 'Test-NrWuOfferIsFeatureOrUpgrade',
                 'Test-NrWuOfferLooksLikeCumulativeOrKb',
+                'Test-NrWuOfferIsSsu',
                 'Test-NrWuOobOfferAcceptable'
             )) {
             $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
@@ -2322,7 +2324,7 @@ Describe 'Suite v1.3.11 WU feature-update guard and no-IIS skips' {
     }
 }
 
-Describe 'ConnectWise Automate support (suite v1.3.11)' {
+Describe 'ConnectWise Automate support (suite v1.3.12)' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
@@ -2497,6 +2499,103 @@ Describe 'ConnectWise Automate support (suite v1.3.11)' {
             }
             $bad.Count | Should -Be 0 -Because "$($f.Name) must contain only 7-bit ASCII"
         }
+    }
+}
+
+Describe 'Suite v1.3.12 Server 2016 fast-path and Event ID 104 provider filter' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $script:DotNetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $script:DotNetContent = Get-Content -LiteralPath $script:DotNetPath -Raw
+        $script:WuPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'WindowsUpdate/Invoke-WindowsUpdate.ps1'
+        $script:WuContent = Get-Content -LiteralPath $script:WuPath -Raw
+
+        foreach ($fnName in 'Test-NrWuOfferIsSsu', 'Get-NrWuOfferMonth', 'Get-NrWuOfferKb', 'Select-NrWuOobInstallSet', 'Test-NrWusaWuServiceFailure') {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        foreach ($fnName in 'Test-IsEventLogClearedEvent') {
+            $block = [regex]::Match($script:CheckContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract Check helper $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+        $dnBlock = [regex]::Match($script:DotNetContent, '(?ms)(function Test-DnWuOfferSuperseded\s*\{.*?^})').Groups[1].Value
+        if (-not $dnBlock) { throw 'Failed to extract Test-DnWuOfferSuperseded' }
+        $script:FrameworkFixTable = @(
+            [pscustomobject]@{ Builds = @(14393); Fw = @('472', 'older', '35'); Kb = '5134786'; Cu = $false; Also = @('5143581'); Product = 'Windows cumulative update' }
+        )
+        . ([scriptblock]::Create($dnBlock))
+    }
+
+    It 'Check-NemesIIS filters System 104 and Security 1102 to Microsoft-Windows-Eventlog' {
+        $script:CheckContent | Should -Match '-Id 1102 -Start \$Since -ProviderName ''Microsoft-Windows-Eventlog'''
+        $script:CheckContent | Should -Match '-Id 104 -Start \$Since -ProviderName ''Microsoft-Windows-Eventlog'''
+        $script:CheckContent | Should -Match 'Test-IsEventLogClearedEvent'
+        $script:CheckContent | Should -Not -Match '-Id 104 -Start \$Since\r?\n'
+    }
+
+    It 'Treats only Microsoft-Windows-Eventlog Event ID 104 as a cleared log' {
+        $cleared = [pscustomobject]@{ ProviderName = 'Microsoft-Windows-Eventlog'; Id = 104 }
+        $gpo = [pscustomobject]@{ ProviderName = 'Application Management Group Policy'; Id = 104 }
+        Test-IsEventLogClearedEvent -Event $cleared | Should -Be $true
+        Test-IsEventLogClearedEvent -Event $gpo | Should -Be $false
+        Test-IsEventLogClearedEvent -Event $null | Should -Be $false
+    }
+
+    It 'Repair restores High Performance power plan and optional Defender pause in finally' {
+        $script:RepairContent | Should -Match '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+        $script:RepairContent | Should -Match 'powercfg.exe /getactivescheme|/getactivescheme'
+        $script:RepairContent | Should -Match 'Start-NrServer2016PatchFastPath'
+        $script:RepairContent | Should -Match 'Stop-NrServer2016PatchFastPath'
+        $script:RepairContent | Should -Match '(?s)finally \{\s*try \{ Stop-NrServer2016PatchFastPath'
+        $script:RepairContent | Should -Match '\[switch\]\$PauseDefenderDuringPatch'
+        $script:RepairContent | Should -Match 'Set-MpPreference -DisableRealtimeMonitoring \$true'
+        $script:RepairContent | Should -Match 'Set-MpPreference -DisableRealtimeMonitoring \$false'
+        $script:RepairContent | Should -Match 'IsTamperProtected'
+    }
+
+    It 'Falls back to expand.exe + DISM cab when wusa hits 0x80080005' {
+        $script:RepairContent | Should -Match '0x80080005L'
+        $script:RepairContent | Should -Match 'Install-NrMsuViaDismCab'
+        $script:RepairContent | Should -Match 'expand\.exe'
+        $script:RepairContent | Should -Match '/Online'', ''/Add-Package'''
+        $script:DotNetContent | Should -Match '0x80080005L'
+        $script:DotNetContent | Should -Match 'Install-DnMsuViaDismCab'
+        Test-NrWusaWuServiceFailure -Code 0x80080005L | Should -Be $true
+        Test-NrWusaWuServiceFailure -Code 0x80240017L | Should -Be $false
+    }
+
+    It 'Selects SSU first and drops a superseded older LCU' {
+        $ssu = [pscustomobject]@{ Title = 'Servicing Stack Update for Windows Server 2016 (KB5134638)'; KBArticleIDs = @('5134638') }
+        $old = [pscustomobject]@{ Title = '2026-12 Cumulative Update for Windows Server 2016 (KB5134786)'; KBArticleIDs = @('5134786') }
+        $new = [pscustomobject]@{ Title = '2026-12 Cumulative Update for Windows Server 2016 (KB5143581)'; KBArticleIDs = @('5143581') }
+        $picked = @(Select-NrWuOobInstallSet -Updates @($old, $new, $ssu) -TargetKbs @('5143581'))
+        $picked.Count | Should -Be 2
+        (Test-NrWuOfferIsSsu -Title $picked[0].Title) | Should -Be $true
+        $picked[1].Title | Should -Match 'KB5143581'
+        ($picked | ForEach-Object { $_.Title }) -join ' ' | Should -Not -Match 'KB5134786'
+    }
+
+    It 'DotNetUpdate skips KB5134786 when KB5143581 is already staged' {
+        $kbs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        [void]$kbs.Add('5143581')
+        $record = [pscustomobject]@{ Kbs = $kbs }
+        Test-DnWuOfferSuperseded -Title '2026-12 Cumulative Update for Windows Server 2016 (KB5134786)' -KbArticleIds @('5134786') -Record $record | Should -Be $true
+        Test-DnWuOfferSuperseded -Title '2026-12 Cumulative Update for Windows Server 2016 (KB5143581)' -KbArticleIds @('5143581') -Record $record | Should -Be $false
+        $script:RepairContent | Should -Match 'Skipping superseded catalog LCU|Passing InstalledWindowsKbs'
+        $script:DotNetContent | Should -Match 'Skipping superseded LCU'
+    }
+
+    It 'Windows Update quality path installs SSU first and skips superseded LCUs' {
+        $script:WuContent | Should -Match 'Select-QualityInstallSet'
+        $script:WuContent | Should -Match 'Skip \(superseded LCU\)'
+        $script:WuContent | Should -Match 'servicing-stack update\(s\) before the LCU'
+        $script:WuContent | Should -Match 'Start-Server2016PatchFastPath'
+        $script:WuContent | Should -Match 'Stop-Server2016PatchFastPath'
+        $script:WuContent | Should -Match '\[switch\]\$PauseDefenderDuringPatch'
+        $script:WuContent | Should -Match '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
     }
 }
 
