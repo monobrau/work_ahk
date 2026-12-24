@@ -172,7 +172,8 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$ScriptVersion = '1.3.12'
+# v1.3.13: Write-NrPhase writes only to host/log/progress; Get-NrRepoScript returns one script string.
+$ScriptVersion = '1.3.13'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -408,7 +409,6 @@ function Write-NrPhase {
         }
     }
     catch { }
-    return $line
 }
 
 function Initialize-NrLog {
@@ -712,18 +712,25 @@ function Save-NrHttpFile {
 
 function Get-NrRepoScript {
     param([string]$RelPath)
+    $content = $null
     if ($PSScriptRoot) {
         $local = Join-Path (Split-Path $PSScriptRoot -Parent) $RelPath
-        if (Test-Path -LiteralPath $local) { return [IO.File]::ReadAllText($local) }
+        if (Test-Path -LiteralPath $local) { $content = [IO.File]::ReadAllText($local) }
     }
-    # Use raw.githubusercontent.com (no rate limit) instead of api.github.com (fix issue #8)
-    $url = '{0}/{1}/{2}' -f $GitHubRawBase, $GitHubRef, $RelPath
-    Write-NrLog ("Fetching from GitHub: {0}" -f $url)
-    Write-NrPhase -Phase 'download' -Detail $RelPath
-    $content = Get-NrHttpString -Url $url -TimeoutSec 60 -UserAgent ("NemesIIS-Repair/{0}" -f $ScriptVersion)
-    # Fail closed (fix issue #8)
-    if ([string]::IsNullOrWhiteSpace($content)) {
-        throw "Downloaded script is empty from $url"
+    if ($null -eq $content) {
+        # Use raw.githubusercontent.com (no rate limit) instead of api.github.com (fix issue #8)
+        $url = '{0}/{1}/{2}' -f $GitHubRawBase, $GitHubRef, $RelPath
+        Write-NrLog ("Fetching from GitHub: {0}" -f $url)
+        $null = Write-NrPhase -Phase 'download' -Detail $RelPath
+        $content = Get-NrHttpString -Url $url -TimeoutSec 60 -UserAgent ("NemesIIS-Repair/{0}" -f $ScriptVersion)
+        # Fail closed (fix issue #8)
+        if ([string]::IsNullOrWhiteSpace($content)) {
+            throw "Downloaded script is empty from $url"
+        }
+    }
+    $content = [string]$content
+    if ($content.Length -gt 0 -and $content[0] -eq [char]0xFEFF) {
+        $content = $content.Substring(1)
     }
     return $content
 }

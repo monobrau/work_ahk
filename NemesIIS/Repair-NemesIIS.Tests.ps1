@@ -939,7 +939,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.12'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.13'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1469,7 +1469,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.12'
+        $c | Should -Match 'suite v1\.3\.13'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1896,7 +1896,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.12'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.13'''
     }
 }
 
@@ -2236,12 +2236,12 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.12 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.0' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.12'"
+    It 'Suite version is 1.3.13 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.0' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.13'"
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.4\.0'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.12'
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.13'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.12'
+        $sc | Should -Match '1\.3\.13'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
@@ -2507,13 +2507,22 @@ Describe 'Suite v1.3.12 production hardening (ERPWEB / HIJUMP)' {
     BeforeAll {
         $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
         $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
-        $script:ScriptVersion = '1.3.12'
+        $script:ScriptVersion = '1.3.13'
+        $script:GitHubRawBase = 'https://raw.githubusercontent.com/monobrau/work_ahk'
+        $script:GitHubRef = 'main'
         $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-v1312'
         New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
+        $script:NrLogLines = [System.Collections.Generic.List[string]]::new()
+        function Write-NrLog {
+            param($Message, $Level)
+            $script:NrLogLines.Add([string]$Message)
+        }
 
         foreach ($fnName in @(
                 'Write-NrPhase',
                 'Get-NrHttpTimeoutSec',
+                'Get-NrHttpString',
+                'Get-NrRepoScript',
                 'Get-NrCatalogSha1FromFileName',
                 'Test-NrMsuPackageFile',
                 'Test-NrInstallerShouldFallbackToDism',
@@ -2548,22 +2557,26 @@ Describe 'Suite v1.3.12 production hardening (ERPWEB / HIJUMP)' {
         }
     }
 
-    It 'Suite version is 1.3.12 across Repair, Check, ScreenConnect, and Automate docs' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.12'"
-        $script:CheckContent | Should -Match 'suite v1\.3\.12'
-        $script:CheckContent | Should -Match "\`$script:CheckSuiteVersion = '1\.3\.12'"
+    It 'Suite version is 1.3.13 across Repair, Check, ScreenConnect, and Automate docs' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.13'"
+        $script:CheckContent | Should -Match 'suite v1\.3\.13'
+        $script:CheckContent | Should -Match "\`$script:CheckSuiteVersion = '1\.3\.13'"
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.12'
+        $sc | Should -Match '1\.3\.13'
         $auto = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Automate-Commands.ps1') -Raw
-        $auto | Should -Match '1\.3\.12'
+        $auto | Should -Match '1\.3\.13'
         $readme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Raw
-        $readme | Should -Match 'v1\.3\.12'
+        $readme | Should -Match 'v1\.3\.13'
     }
 
     It 'Write-NrPhase emits machine-parseable PHASE lines' {
-        $line = Write-NrPhase -Phase 'download' -Detail 'KB5143581 hash ok'
-        $line | Should -Be 'PHASE: download | KB5143581 hash ok'
+        $script:NrLogLines.Clear()
+        $output = @(Write-NrPhase -Phase 'download' -Detail 'KB5143581 hash ok')
+        $output.Count | Should -Be 0
+        $script:NrLogLines | Should -Contain 'PHASE: download | KB5143581 hash ok'
         $script:RepairContent | Should -Match "PHASE: \{0\} \| \{1\}"
+        $phaseFn = [regex]::Match($script:RepairContent, '(?ms)(function Write-NrPhase\s*\{.*?^})').Groups[1].Value
+        $phaseFn | Should -Not -Match 'return \$line'
         foreach ($phase in @('download', 'hash', 'expand', 'dpx', 'cbs-plan', 'stage', 'commit', 'reboot', 'keys')) {
             $script:RepairContent | Should -Match ([regex]::Escape($phase))
         }
@@ -2587,6 +2600,40 @@ Describe 'Suite v1.3.12 production hardening (ERPWEB / HIJUMP)' {
     It 'Get-NrRepoScript uses a timed HTTP fetch for Update-DotNetRuntimes.ps1' {
         $script:RepairContent | Should -Match '(?s)function Get-NrRepoScript.*?Get-NrHttpString'
         $script:RepairContent | Should -Match 'DotNetUpdate/Update-DotNetRuntimes\.ps1'
+    }
+
+    It 'Get-NrRepoScript GitHub download returns one parseable script string without PHASE lines' {
+        $dotnetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $dotnetText = [IO.File]::ReadAllText($dotnetPath)
+        Mock Test-Path { $false }
+        Mock Get-NrHttpString { $dotnetText }
+
+        $text = Get-NrRepoScript -RelPath 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $text | Should -BeOfType [string]
+        @($text).Count | Should -Be 1
+        ([string]$text) | Should -Not -Match 'PHASE:'
+        ([string]$text).StartsWith('#Requires') | Should -Be $true
+
+        $tokens = $null
+        $parseErrors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput([string]$text, [ref]$tokens, [ref]$parseErrors)
+        @($parseErrors).Count | Should -Be 0
+        { [scriptblock]::Create([string]$text) } | Should -Not -Throw
+        Should -Invoke Get-NrHttpString -Times 1
+    }
+
+    It 'Get-NrRepoScript strips a leading UTF-8 BOM from the GitHub download' {
+        $dotnetPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $dotnetText = [IO.File]::ReadAllText($dotnetPath)
+        Mock Test-Path { $false }
+        Mock Get-NrHttpString { ([string][char]0xFEFF) + $dotnetText }
+
+        $text = Get-NrRepoScript -RelPath 'DotNetUpdate/Update-DotNetRuntimes.ps1'
+        $text | Should -BeOfType [string]
+        @($text).Count | Should -Be 1
+        ([string]$text)[0] | Should -Not -Be ([char]0xFEFF)
+        ([string]$text) | Should -Not -Match 'PHASE:'
+        { [scriptblock]::Create([string]$text) } | Should -Not -Throw
     }
 
     It 'Parses Catalog SHA1 from the .msu file name' {
