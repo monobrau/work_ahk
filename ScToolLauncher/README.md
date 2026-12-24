@@ -37,6 +37,7 @@ Categories start **collapsed**. Related tools sit in **subfolders** (Webroot, Hu
 | Lenovo system update | this repo `LenovoSystemUpdate` — Lenovo PCs only. Commercial Vantage Lite installs updates that do not force a reboot. First run downloads about 657 MB. Default no reboot |
 | Dell SupportAssist | this repo `DellSupportAssistUpdate` — update only when already installed; leaves OS Recovery, Remediation, and TechHub |
 | Classic Teams remnants | this repo |
+| Windows Server update prep | this repo `WindowsUpdatePrep` — OS-aware prep before server patching. Server 2016: SSU, stuck WU reset, cache, WinSxS. 2019/2022/2025: light health checks. Default no reboot |
 | Windows Update → quality | this repo `WindowsUpdate` — pre-check + CU/security/SSU. Default no reboot; optional auto reboot. Servers skipped unless Allow Windows Server is confirmed |
 | Windows Update → feature | this repo `WindowsUpdate` — pre-check + in-place Windows 11 ISO upgrade. Fido first, fallback ISO if Fido fails. Skip Fido downloads the hosted ISO directly. 4h timeout. Default no reboot. Servers skipped unless confirmed |
 | Windows Update → BIOS / firmware | this repo `WindowsUpdate` — BIOS, UEFI, and system firmware only. Other drivers stay. Default no reboot. Servers skipped unless confirmed |
