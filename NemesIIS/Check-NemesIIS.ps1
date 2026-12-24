@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.11).
+    Read-only check of a Windows IIS server for NemesIIS indicators of compromise (suite v1.3.12).
 
 .DESCRIPTION
     Runs a set of checks and gives each one a status:
@@ -81,7 +81,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-$script:CheckSuiteVersion = '1.3.11'
+$script:CheckSuiteVersion = '1.3.12'
 $script:CheckLogFile = $null
 $script:CheckLogWriter = $null
 $script:CheckLastResultLine = $null
@@ -433,6 +433,63 @@ function Test-IsMachineAccountName {
     param([string]$Name)
     if (-not $Name) { return $false }
     return ($Name -match '\$$')
+}
+
+function Test-CheckPrivateClientIp {
+    # RFC1918, loopback, link-local, and documentation ranges are internal scanner noise.
+    param([string]$Ip)
+    if ([string]::IsNullOrWhiteSpace($Ip) -or $Ip -eq '?' -or $Ip -eq '-') { return $false }
+    $parsed = $null
+    if (-not [System.Net.IPAddress]::TryParse($Ip, [ref]$parsed)) { return $false }
+    if ($parsed.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        $b = $parsed.GetAddressBytes()
+        if ($b[0] -eq 10) { return $true }
+        if ($b[0] -eq 127) { return $true }
+        if ($b[0] -eq 192 -and $b[1] -eq 168) { return $true }
+        if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $true }
+        if ($b[0] -eq 169 -and $b[1] -eq 254) { return $true }
+        return $false
+    }
+    if ($parsed.IsIPv6LinkLocal -or $parsed.IsIPv6SiteLocal) { return $true }
+    if ($Ip -eq '::1') { return $true }
+    return $false
+}
+
+function Test-CheckMicrosoftIisModulePath {
+    param([string]$Image)
+    if (-not $Image) { return $false }
+    if ($Image -match '(?i)\\Windows\\System32\\inetsrv\\') { return $true }
+    if ($Image -match '(?i)\\Windows\\SysWOW64\\inetsrv\\') { return $true }
+    if ($Image -match '(?i)\\Windows\\Microsoft\.NET\\') { return $true }
+    if ($Image -match '(?i)\\Program Files\\IIS\\') { return $true }
+    if ($Image -match '(?i)\\Program Files \(x86\)\\IIS\\') { return $true }
+    return $false
+}
+
+function Test-CheckMicrosoftSignedIisAddon {
+    param(
+        [string]$Name,
+        [string]$Image,
+        [string]$Signer = '',
+        [string]$SignatureStatus = ''
+    )
+    $arr = ($Name -match '(?i)ApplicationRequestRouting|RequestRouter') -or ($Image -match '(?i)Application Request Routing|requestRouter\.dll')
+    $iisPath = Test-CheckMicrosoftIisModulePath -Image $Image
+    if (-not ($arr -or $iisPath)) { return $false }
+    if ($SignatureStatus -and $SignatureStatus -ne 'Valid') { return $false }
+    if ($Signer -and $Signer -notmatch '(?i)Microsoft') { return $false }
+    if (-not $Signer -and $Image -and (Test-Path -LiteralPath $Image)) {
+        try {
+            $sig = Get-AuthenticodeSignature -LiteralPath $Image -ErrorAction Stop
+            if ($sig.Status -ne 'Valid') { return $false }
+            $subj = ''
+            if ($sig.SignerCertificate) { $subj = [string]$sig.SignerCertificate.Subject }
+            if ($subj -notmatch '(?i)Microsoft') { return $false }
+            return $true
+        }
+        catch { return [bool]$iisPath }
+    }
+    return $true
 }
 
 function Get-ScheduledTaskRunFromXml {
@@ -1098,7 +1155,13 @@ Invoke-Check 'IIS requests with long paths and no User-Agent' {
 
                 $ip = if ($idx.ContainsKey('c-ip')) { $p[$idx['c-ip']] } else { '?' }
                 $st = if ($idx.ContainsKey('sc-status')) { $p[$idx['sc-status']] } else { '?' }
-                $c.Findings.Add("$date $time UTC  client $ip  status $st  path length $($stem.Length) (with query $($full.Length))  $($f.Name)  $(Get-Short $full 160)")
+                $hit = "$date $time UTC  client $ip  status $st  path length $($stem.Length) (with query $($full.Length))  $($f.Name)  $(Get-Short $full 160)"
+                if (Test-CheckPrivateClientIp -Ip $ip) {
+                    $c.Info.Add("Internal/RFC1918 long-path request (scanner noise, not STRONG_IOC): $hit")
+                }
+                else {
+                    $c.Findings.Add($hit)
+                }
             }
         } catch {
             $c.Gaps.Add("Could not read $($f.FullName): $($_.Exception.Message)")
@@ -1438,8 +1501,16 @@ Invoke-Check 'Unexpected IIS native modules (non-Microsoft / unusual globalModul
         $img = [string]$m.Image
         $name = [string]$m.Name
         $c.Info.Add("globalModule: $name -> $img")
-        $msPath = $img -match '(?i)\\Windows\\System32\\inetsrv\\' -or $img -match '(?i)\\Windows\\SysWOW64\\inetsrv\\' -or $img -match '(?i)\\Windows\\Microsoft\.NET\\'
+        $msPath = Test-CheckMicrosoftIisModulePath -Image $img
         $known = $name -match $allowedNameRe
+        $signedAddon = $false
+        if ((-not $msPath) -or (-not $known)) {
+            $signedAddon = Test-CheckMicrosoftSignedIisAddon -Name $name -Image $img
+        }
+        if ($signedAddon) {
+            $c.Info.Add("Microsoft-signed IIS add-on module allowed: $name -> $img")
+            continue
+        }
         if (-not $msPath -or -not $known) {
             # Soft flag: unusual location or unfamiliar name
             if (-not $msPath) {

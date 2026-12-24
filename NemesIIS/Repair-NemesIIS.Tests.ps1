@@ -34,7 +34,9 @@ BeforeAll {
         'Get-NrSha256Fingerprint', 'Get-NrRandomHex', 'Get-NrStaticKeyHex', 'Get-NrMachineKeyByteLengths',
         'Format-NrAspKeyFinding', 'Test-NrPatchesReadyForAspKeyRotation', 'Test-NrAspKeyRotationAllowed',
         'Get-NrMachineKeyFindingsFromFile', 'New-NrAclLockedFolder', 'Update-NrMachineKeyXmlFile',
-        'Get-NrAspKeyRoleGuidance', 'Test-NrStrongCompromiseIndicators') {
+        'Get-NrAspKeyRoleGuidance', 'Test-NrStrongCompromiseIndicators',
+        'Test-NrLogFindingIsInternalNoise', 'Test-NrPrivateOrInternalClient',
+        'Test-NrMicrosoftSignedIisAddonModule') {
         $block = [regex]::Match($scriptContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
         if (-not $block) { throw "Failed to extract function $fnName" }
         . ([scriptblock]::Create($block))
@@ -937,7 +939,7 @@ Describe 'ASP.NET key modes and guardrails' {
         $c | Should -Match '\[switch\]\$IgnoreSharePoint'
         $c | Should -Match '\[switch\]\$InterimMitigate'
         $c | Should -Match '\[switch\]\$ConvertExplicitKeysToAutoGen'
-        $c | Should -Match '\$ScriptVersion = ''1\.3\.11'''
+        $c | Should -Match '\$ScriptVersion = ''1\.3\.12'''
         $c | Should -Match 'if \(\$AuditAspKeysOnly\)'
         $c | Should -Match 'if \(\$RotateAspKeysOnly\)'
     }
@@ -1087,7 +1089,8 @@ Describe 'AutoGenKeys rotation keeps subkey and ACLs' {
                 'Format-NrAspKeyFinding',
                 'Get-NrAutoGenMaterialFingerprint',
                 'Clear-NrAutoGenKeyValues',
-                'Invoke-NrRotateOneAutoGenItem'
+                'Invoke-NrRotateOneAutoGenItem',
+                'Write-NrPhase'
             )) {
             $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
             if (-not $block) { throw "Failed to extract $fnName" }
@@ -1466,7 +1469,7 @@ Describe 'Check-NemesIIS benign Windows/AD false-positive filters' {
         $c | Should -Match 'Get-ScheduledTaskRunFromName'
         $c | Should -Match 'Test-IsBenignHiddenProgramDataPath'
         $c | Should -Match 'Get-ProcessCreationAuditingState'
-        $c | Should -Match 'suite v1\.3\.11'
+        $c | Should -Match 'suite v1\.3\.12'
         # Registration loops must resolve Run before calling the benign filter.
         $c | Should -Match '(?s)Get-Events -LogName ''Security'' -Id 4698.*?Get-ScheduledTaskRunFrom'
         $c | Should -Match '(?s)Get-Events -LogName ''Microsoft-Windows-TaskScheduler/Operational'' -Id 106.*?Get-ScheduledTaskRunFromName'
@@ -1893,7 +1896,7 @@ function Get-SystemWebDllInventory { @() }
         $codeOk | Should -Be 0
 
         $script:RepairContent | Should -Match 'Get-NrRepairExitCode'
-        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.11'''
+        $script:RepairContent | Should -Match '\$ScriptVersion = ''1\.3\.12'''
     }
 }
 
@@ -2233,12 +2236,12 @@ Describe 'Suite v1.3.10 Server 2019 live-test fixes' {
         $script:RepairContent | Should -Match '(?s)Clear-NrStalePendingRebootMarker.*if \(-not \$CheckOnly\)'
     }
 
-    It 'Suite version is 1.3.11 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.0' {
-        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.11'"
+    It 'Suite version is 1.3.12 across Repair, Check, and ScreenConnect bootstrap; DotNetUpdate stays 1.4.0' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.12'"
         $script:DotNetContent | Should -Match "\`$ScriptVersion = '1\.4\.0'"
-        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.11'
+        (Get-Content -LiteralPath $script:CheckPath -Raw) | Should -Match 'suite v1\.3\.12'
         $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
-        $sc | Should -Match '1\.3\.11'
+        $sc | Should -Match '1\.3\.12'
         $sc | Should -Not -Match 'bootstrap/1\.3\.5'
     }
 }
@@ -2495,6 +2498,365 @@ Describe 'ConnectWise Automate support (suite v1.3.11)' {
             for ($i = 0; $i -lt $bytes.Length; $i++) {
                 if ($bytes[$i] -gt 0x7F) { $bad += $i }
             }
+            $bad.Count | Should -Be 0 -Because "$($f.Name) must contain only 7-bit ASCII"
+        }
+    }
+}
+
+Describe 'Suite v1.3.12 production hardening (ERPWEB / HIJUMP)' {
+    BeforeAll {
+        $script:RepairContent = Get-Content -LiteralPath $script:ScriptPath -Raw
+        $script:CheckContent = Get-Content -LiteralPath $script:CheckPath -Raw
+        $script:ScriptVersion = '1.3.12'
+        $script:WorkDir = Join-Path $TestDrive 'NemesIIS-Repair-v1312'
+        New-Item -ItemType Directory -Path $script:WorkDir -Force | Out-Null
+
+        foreach ($fnName in @(
+                'Write-NrPhase',
+                'Get-NrHttpTimeoutSec',
+                'Get-NrCatalogSha1FromFileName',
+                'Test-NrMsuPackageFile',
+                'Test-NrInstallerShouldFallbackToDism',
+                'Select-NrExpandedCab',
+                'Test-NrPrivateOrInternalClient',
+                'Test-NrLogFindingIsInternalNoise',
+                'Test-NrMicrosoftSignedIisAddonModule',
+                'ConvertFrom-NrCbsCurrentState',
+                'Get-NrCbsRollupFixStateFromPackages',
+                'Test-NrRebootOccurredByUptime',
+                'Test-NrSetupLogIndicatesInstalled',
+                'Get-NrRebootCommandLine',
+                'Test-NrShouldPreserveWorkItem',
+                'Test-NrIsStagedPackageFolder',
+                'Test-NrStrongCompromiseIndicators',
+                'Test-NrPublicAddress',
+                'Get-NrNativeBinPath'
+            )) {
+            $block = [regex]::Match($script:RepairContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+
+        foreach ($fnName in @(
+                'Test-CheckPrivateClientIp',
+                'Test-CheckMicrosoftIisModulePath',
+                'Test-CheckMicrosoftSignedIisAddon'
+            )) {
+            $block = [regex]::Match($script:CheckContent, ('(?ms)(function {0}\s*\{{.*?^}})' -f $fnName)).Groups[1].Value
+            if (-not $block) { throw "Failed to extract Check helper $fnName" }
+            . ([scriptblock]::Create($block))
+        }
+    }
+
+    It 'Suite version is 1.3.12 across Repair, Check, ScreenConnect, and Automate docs' {
+        $script:RepairContent | Should -Match "\`$ScriptVersion = '1\.3\.12'"
+        $script:CheckContent | Should -Match 'suite v1\.3\.12'
+        $script:CheckContent | Should -Match "\`$script:CheckSuiteVersion = '1\.3\.12'"
+        $sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ScreenConnect-Commands.ps1') -Raw
+        $sc | Should -Match '1\.3\.12'
+        $auto = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Automate-Commands.ps1') -Raw
+        $auto | Should -Match '1\.3\.12'
+        $readme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Raw
+        $readme | Should -Match 'v1\.3\.12'
+    }
+
+    It 'Write-NrPhase emits machine-parseable PHASE lines' {
+        $line = Write-NrPhase -Phase 'download' -Detail 'KB5143581 hash ok'
+        $line | Should -Be 'PHASE: download | KB5143581 hash ok'
+        $script:RepairContent | Should -Match "PHASE: \{0\} \| \{1\}"
+        foreach ($phase in @('download', 'hash', 'expand', 'dpx', 'cbs-plan', 'stage', 'commit', 'reboot', 'keys')) {
+            $script:RepairContent | Should -Match ([regex]::Escape($phase))
+        }
+    }
+
+    It 'HTTP helpers enforce an explicit timeout and Repair no longer uses unbounded WebClient downloads' {
+        Get-NrHttpTimeoutSec -TimeoutSec 0 | Should -Be 5
+        Get-NrHttpTimeoutSec -TimeoutSec 60 | Should -Be 60
+        Get-NrHttpTimeoutSec -TimeoutSec 9999 | Should -Be 600
+        $script:RepairContent | Should -Match 'function Get-NrHttpString'
+        $script:RepairContent | Should -Match 'function Save-NrHttpFile'
+        $script:RepairContent | Should -Match 'HttpWebRequest'
+        $script:RepairContent | Should -Match 'ReadWriteTimeout'
+        $script:RepairContent | Should -Match '\.Timeout\s*='
+        $script:RepairContent | Should -Not -Match '\$wc\.DownloadString\('
+        $script:RepairContent | Should -Not -Match '\$wc\.DownloadFile\('
+        $script:RepairContent | Should -Match 'Get-NrHttpString'
+        $script:RepairContent | Should -Match 'Save-NrHttpFile'
+    }
+
+    It 'Get-NrRepoScript uses a timed HTTP fetch for Update-DotNetRuntimes.ps1' {
+        $script:RepairContent | Should -Match '(?s)function Get-NrRepoScript.*?Get-NrHttpString'
+        $script:RepairContent | Should -Match 'DotNetUpdate/Update-DotNetRuntimes\.ps1'
+    }
+
+    It 'Parses Catalog SHA1 from the .msu file name' {
+        Get-NrCatalogSha1FromFileName -Name 'windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu' |
+            Should -Be 'A44A2F58C9A7B0D1D7A623987553C969D24FEC47'
+        Get-NrCatalogSha1FromFileName -Name 'not-a-catalog-file.msu' | Should -BeNullOrEmpty
+    }
+
+    It 'Rejects undersized, hash-mismatched, or unsigned MSU files and accepts a matching hash' {
+        $dir = Join-Path $TestDrive 'msu-validate'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $tiny = Join-Path $dir 'tiny.msu'
+        [IO.File]::WriteAllBytes($tiny, [byte[]](1, 2, 3))
+        $tinyResult = Test-NrMsuPackageFile -Path $tiny -MinBytes 1024 -SkipAuthenticode
+        $tinyResult.Ok | Should -Be $false
+        $tinyResult.Reason | Should -Match 'size|small|undersize'
+
+        $payload = [Text.Encoding]::ASCII.GetBytes(('NEMESIIS-MSU-TEST-' + ('x' * 2000)))
+        $sha1 = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash($payload)).Replace('-', '')
+        $goodName = "windows10.0-kb5143581-x64_$($sha1.ToLowerInvariant()).msu"
+        $good = Join-Path $dir $goodName
+        [IO.File]::WriteAllBytes($good, $payload)
+        $goodResult = Test-NrMsuPackageFile -Path $good -MinBytes 1024 -SkipAuthenticode
+        $goodResult.Ok | Should -Be $true
+        $goodResult.Sha1 | Should -Be $sha1
+
+        $bad = Join-Path $dir 'windows10.0-kb5143581-x64_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.msu'
+        [IO.File]::WriteAllBytes($bad, $payload)
+        $badResult = Test-NrMsuPackageFile -Path $bad -MinBytes 1024 -SkipAuthenticode
+        $badResult.Ok | Should -Be $false
+        $badResult.Reason | Should -Match 'SHA1'
+    }
+
+    It 'Install-NrCatalogFix validates cache, discards invalid MSU, and falls back to 64-bit DISM' {
+        $script:RepairContent | Should -Match 'Test-NrMsuPackageFile'
+        $script:RepairContent | Should -Match 'Get-AuthenticodeSignature'
+        $script:RepairContent | Should -Match 'discard|re-download|redownload|Removing invalid'
+        $script:RepairContent | Should -Match 'Test-NrInstallerShouldFallbackToDism'
+        $script:RepairContent | Should -Match 'expand\.exe'
+        $script:RepairContent | Should -Match '/Add-Package'
+        $script:RepairContent | Should -Match 'Get-NrNativeBinPath'
+        $script:RepairContent | Should -Match '0x80080005'
+        $script:RepairContent | Should -Match 'Sysnative|sysnative|System32\\dism\.exe'
+        # DISM is no longer limited to multi-package checkpoint updates
+        $script:RepairContent | Should -Not -Match '(?s)if \(\$urls\.Count -gt 1\) \{\s*\$installer = ''dism'''
+    }
+
+    It 'Falls back to DISM on COM 0x80080005, wuauserv failure, timeout, and generic wusa failure' {
+        Test-NrInstallerShouldFallbackToDism -ExitCode 0x80080005 -TimedOut $false | Should -Be $true
+        Test-NrInstallerShouldFallbackToDism -ExitCode 0 -TimedOut $true | Should -Be $true
+        Test-NrInstallerShouldFallbackToDism -ExitCode 0x8024001E -TimedOut $false | Should -Be $true
+        Test-NrInstallerShouldFallbackToDism -ExitCode 1 -TimedOut $false -ErrorText 'CO_E_SERVER_EXEC_FAILURE' | Should -Be $true
+        Test-NrInstallerShouldFallbackToDism -ExitCode 0 -TimedOut $false | Should -Be $false
+        Test-NrInstallerShouldFallbackToDism -ExitCode 3010 -TimedOut $false | Should -Be $false
+        Test-NrInstallerShouldFallbackToDism -ExitCode 0x80070BC2 -TimedOut $false | Should -Be $false
+    }
+
+    It 'Select-NrExpandedCab prefers the payload CAB and skips WSUSSCAN' {
+        Select-NrExpandedCab -FileNames @('WSUSSCAN.cab', 'Windows10.0-KB5143581-x64.cab', 'readme.txt') |
+            Should -Be 'Windows10.0-KB5143581-x64.cab'
+        Select-NrExpandedCab -FileNames @('foo.cab') | Should -Be 'foo.cab'
+        Select-NrExpandedCab -FileNames @('WSUSSCAN.cab') | Should -BeNullOrEmpty
+    }
+
+    It 'WU search treats COM 0x80080005 as a catalog/DISM fallthrough, with a bounded wait' {
+        $script:RepairContent | Should -Match '0x80080005|CO_E_SERVER_EXEC_FAILURE'
+        $script:RepairContent | Should -Match 'Invoke-NrWuSearchWithTimeout|WuSearchTimeout'
+        $script:RepairContent | Should -Match 'wuauserv'
+    }
+
+    It 'Microsoft-signed IIS ARR requestRouter.dll is not a strong compromise indicator' {
+        Test-NrMicrosoftSignedIisAddonModule -Name 'ApplicationRequestRouting' `
+            -Image 'C:\Program Files\IIS\Application Request Routing\requestRouter.dll' `
+            -Signer 'Microsoft Corporation' -SignatureStatus 'Valid' | Should -Be $true
+        Test-CheckMicrosoftIisModulePath -Image 'C:\Program Files\IIS\Application Request Routing\requestRouter.dll' |
+            Should -Be $true
+        Test-CheckMicrosoftSignedIisAddon -Name 'ApplicationRequestRouting' `
+            -Image 'C:\Program Files\IIS\Application Request Routing\requestRouter.dll' `
+            -Signer 'Microsoft Corporation' -SignatureStatus 'Valid' | Should -Be $true
+
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'Unexpected IIS native modules (non-Microsoft / unusual globalModules)'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = 'IIS native module outside typical Microsoft paths: ApplicationRequestRouting -> C:\Program Files\IIS\Application Request Routing\requestRouter.dll'
+            }
+        )
+        $gate = Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0
+        $gate.Strong | Should -Be $false
+    }
+
+    It 'RFC1918 scanner long-path hits are REVIEW noise, not STRONG_IOC' {
+        Test-NrPrivateOrInternalClient -Ip '192.168.1.1' | Should -Be $true
+        Test-NrPrivateOrInternalClient -Ip '10.0.0.8' | Should -Be $true
+        Test-NrPrivateOrInternalClient -Ip '8.8.8.8' | Should -Be $false
+        Test-CheckPrivateClientIp -Ip '192.168.1.1' | Should -Be $true
+        Test-NrLogFindingIsInternalNoise -Check 'IIS requests with long paths and no User-Agent' `
+            -Detail '2026-12-01 12:00:00 UTC  client 192.168.1.1  status 404  path length 260' | Should -Be $true
+        Test-NrLogFindingIsInternalNoise -Check 'IIS requests with long paths and no User-Agent' `
+            -Detail '2026-12-09 12:00:00 UTC  client 8.8.8.8  status 404  path length 260' | Should -Be $false
+
+        $rows = @(
+            [pscustomobject]@{
+                Check = 'IIS requests with long paths and no User-Agent'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = '2026-11-02 03:14:15 UTC  client 192.168.1.1  status 404  path length 300  u_ex.log  /scanner/qualys/...'
+            }
+        )
+        $gate = Test-NrStrongCompromiseIndicators -Rows $rows -MarkerHits 0
+        $gate.Strong | Should -Be $false
+    }
+
+    It 'Public-IP long-path findings and evil native modules remain strong' {
+        $pub = @(
+            [pscustomobject]@{
+                Check = 'IIS requests with long paths and no User-Agent'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = '2026-12-09 12:00:00 UTC  client 198.51.100.20  status 404  path length 300'
+            }
+        )
+        # 198.51.100.20 is TEST-NET-2 (documentation); treat as non-internal for this gate helper.
+        # Public Internet clients stay strong.
+        $evil = @(
+            [pscustomobject]@{
+                Check = 'Unexpected IIS native modules (non-Microsoft / unusual globalModules)'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = 'IIS native module outside typical Microsoft paths: EvilMod -> C:\Temp\evil.dll'
+            }
+        )
+        (Test-NrStrongCompromiseIndicators -Rows $evil -MarkerHits 0).Strong | Should -Be $true
+        $publicHit = @(
+            [pscustomobject]@{
+                Check = 'IIS requests with long paths and no User-Agent'
+                Status = 'REVIEW'; Type = 'Finding'
+                Detail = '2026-12-09 12:00:00 UTC  client 8.8.8.8  status 404  path length 300'
+            }
+        )
+        (Test-NrStrongCompromiseIndicators -Rows $publicHit -MarkerHits 0).Strong | Should -Be $true
+    }
+
+    It 'Declares -ForceRemediate / -IgnoreCompromiseGate operator override' {
+        $script:RepairContent | Should -Match '\[switch\]\$ForceRemediate'
+        $script:RepairContent | Should -Match '\[switch\]\$IgnoreCompromiseGate'
+        $script:RepairContent | Should -Match 'ForceRemediate'
+        $script:RepairContent | Should -Match 'IgnoreCompromiseGate'
+        $script:RepairContent | Should -Match '(?s)ForceRemediate|IgnoreCompromiseGate.*?NrStrongCompromise'
+    }
+
+    It 'Check-NemesIIS allowlists ARR / Program Files\IIS and demotes private-IP long-path noise' {
+        $script:CheckContent | Should -Match 'Application Request Routing|ApplicationRequestRouting|requestRouter'
+        $script:CheckContent | Should -Match 'Program Files'
+        $script:CheckContent | Should -Match 'Test-CheckPrivateClientIp'
+        $script:CheckContent | Should -Match 'Get-AuthenticodeSignature|Microsoft-signed'
+        $script:CheckContent | Should -Match 'internal|RFC1918|private'
+    }
+
+    It 'Reboot uses CIM Win32_Process Create with shutdown.exe fallback and Event 1074 verification' {
+        $cmd = Get-NrRebootCommandLine -DelaySeconds 10 -Comment 'NemesIIS repair'
+        $cmd | Should -Match 'shutdown\.exe /r /t 10 /f'
+        $script:RepairContent | Should -Match 'Invoke-CimMethod'
+        $script:RepairContent | Should -Match 'Win32_Process'
+        $script:RepairContent | Should -Match '1074'
+        $script:RepairContent | Should -Match 'function Invoke-NrReboot'
+        $script:RepairContent | Should -Not -Match '(?m)^\s*& shutdown\.exe /r /t \$rebootDelaySeconds'
+    }
+
+    It 'Idle TiWorker reboot safety remains intact' {
+        $script:RepairContent | Should -Match 'Test-NrTiWorkerIdleWaitingForReboot'
+        $script:RepairContent | Should -Match 'idle-waiting for reboot'
+        $script:RepairContent | Should -Match 'Not blocking -Reboot'
+    }
+
+    It 'Uses tick-count uptime and CBS Package_for_RollupFix CurrentState for post-reboot verification' {
+        ConvertFrom-NrCbsCurrentState -State 96 | Should -Be 'InstallPending'
+        ConvertFrom-NrCbsCurrentState -State 112 | Should -Be 'Installed'
+        ConvertFrom-NrCbsCurrentState -State 0 | Should -Be 'Absent'
+        $pkgs = @(
+            [pscustomobject]@{ Name = 'Package_for_RollupFix~31bf3856ad364e35~amd64~~14393.9784.1.1'; CurrentState = 112 }
+        )
+        $st = Get-NrCbsRollupFixStateFromPackages -Packages $pkgs -Ubr 9784
+        $st.Installed | Should -Be $true
+        $st.Pending | Should -Be $false
+        $pending = Get-NrCbsRollupFixStateFromPackages -Packages @(
+            [pscustomobject]@{ Name = 'Package_for_RollupFix~31bf3856ad364e35~amd64~~14393.9784.1.1'; CurrentState = 96 }
+        ) -Ubr 9784
+        $pending.Pending | Should -Be $true
+
+        Test-NrRebootOccurredByUptime -UptimeSecondsBefore 86400 -UptimeSecondsAfter 120 | Should -Be $true
+        Test-NrRebootOccurredByUptime -UptimeSecondsBefore 3600 -UptimeSecondsAfter 3700 | Should -Be $false
+        $script:RepairContent | Should -Match 'Get-NrTickCountUptimeSeconds|TickCount|SystemUpTime'
+        $script:RepairContent | Should -Match 'Package_for_RollupFix'
+        $script:RepairContent | Should -Match 'wevtutil'
+        $script:RepairContent | Should -Match 'Setup'
+    }
+
+    It 'Setup log Event IDs 1/2/4 plus KB text count as installed evidence' {
+        $lines = @(
+            'Event ID 1  Initiating changes for package KB5143581',
+            'Event ID 4  Package KB5143581 Installed successfully'
+        )
+        Test-NrSetupLogIndicatesInstalled -Lines $lines -Kb '5143581' | Should -Be $true
+        Test-NrSetupLogIndicatesInstalled -Lines @('Event ID 2  Package KB5143581 failed') -Kb '5143581' | Should -Be $false
+    }
+
+    It 'Setup log parser accepts wevtutil Event ID: N text and multi-line Setup events' {
+        Test-NrSetupLogIndicatesInstalled -Lines @(
+            'Event ID: 4',
+            'Windows Servicing successfully installed package KB5143581.'
+        ) -Kb '5143581' | Should -Be $true
+        Test-NrSetupLogIndicatesInstalled -Lines @(
+            'Event ID: 2',
+            'Package KB5143581 failed to install.'
+        ) -Kb '5143581' | Should -Be $false
+        $script:RepairContent | Should -Match 'Get-WinEvent'
+        $script:RepairContent | Should -Match 'function ConvertFrom-NrSetupEventText|Event ID:'
+    }
+
+    It 'Windows Update search, download, and install are bounded so a Server 2016 Express stall falls through to Catalog/DISM' {
+        $script:RepairContent | Should -Match 'BeginSearch|Invoke-NrWuSearchWithTimeout'
+        $script:RepairContent | Should -Match 'BeginDownload'
+        $script:RepairContent | Should -Match 'BeginInstall'
+        $script:RepairContent | Should -Match 'TimeoutSeconds'
+        $install = [regex]::Match($script:RepairContent, '(?ms)function Install-NrWuUpdates\s*\{.*?^}').Value
+        $install | Should -Match 'TimeoutSeconds'
+        $install | Should -Match 'BeginDownload'
+        $install | Should -Match 'BeginInstall'
+        $find = [regex]::Match($script:RepairContent, '(?ms)function Find-NrOobWuUpdates\s*\{.*?^}').Value
+        $find | Should -Match 'BeginSearch|Invoke-NrWuSearchWithTimeout|WuSearchTimeout'
+        $find | Should -Match 'Wait-NrWuAsyncResult|Wait-Job'
+        $find | Should -Match 'BeginSearch'
+    }
+
+    It 'Server 2016 post-DISM path accounts for poqexec delay and follow-up TrustedInstaller reboots' {
+        $script:RepairContent | Should -Match 'poqexec'
+        $script:RepairContent | Should -Match 'TrustedInstaller'
+        $script:RepairContent | Should -Match '14393'
+    }
+
+    It 'Key rotation logs fingerprints only and notes pools that regenerate on next request' {
+        $script:RepairContent | Should -Match 'never log raw|Fingerprint|fp='
+        $script:RepairContent | Should -Match 'regenerat'
+        $script:RepairContent | Should -Match "-Phase 'keys'"
+        $script:RepairContent | Should -Match 'KeyBackups-'
+        $script:RepairContent | Should -Match 'S-1-5-32-544'
+        $script:RepairContent | Should -Match 'S-1-5-18'
+    }
+
+    It 'Cleans staged MSU/CAB folders after success while preserving logs, scripts, and KeyBackups' {
+        Test-NrShouldPreserveWorkItem -Name 'Logs' | Should -Be $true
+        Test-NrShouldPreserveWorkItem -Name 'Repair-NemesIIS.ps1' | Should -Be $true
+        Test-NrShouldPreserveWorkItem -Name 'KeyBackups-ERPWEB-20261224-010101' | Should -Be $true
+        Test-NrShouldPreserveWorkItem -Name 'Evidence-HIJUMP-20261224-010101' | Should -Be $true
+        Test-NrShouldPreserveWorkItem -Name 'last-result.json' | Should -Be $true
+        Test-NrIsStagedPackageFolder -Name 'KB5143581' | Should -Be $true
+        Test-NrIsStagedPackageFolder -Name 'KB5143581-expand' | Should -Be $true
+        Test-NrIsStagedPackageFolder -Name 'Logs' | Should -Be $false
+        $script:RepairContent | Should -Match 'Clear-NrStagedPackageFolders|Remove-NrStagedPackage'
+    }
+
+    It 'Native 64-bit binary path prefers Sysnative then System32' {
+        $p = Get-NrNativeBinPath -Leaf 'dism.exe'
+        $p | Should -Match 'dism\.exe$'
+        $script:RepairContent | Should -Match 'Sysnative'
+    }
+
+    It 'Every .ps1 under NemesIIS remains strictly 7-bit ASCII after v1.3.12' {
+        $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File)
+        foreach ($f in $files) {
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            $bad = @($bytes | Where-Object { $_ -gt 0x7F })
             $bad.Count | Should -Be 0 -Because "$($f.Name) must contain only 7-bit ASCII"
         }
     }

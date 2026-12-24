@@ -50,9 +50,9 @@ Written by JV.
 
 # NemesIIS repair
 
-`Repair-NemesIIS.ps1` **v1.3.11** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136). Suite **v1.3.11** keeps ConnectWise Automate bootstrap/docs (`AUTOMATE.md`), the ScreenConnect DownloadFile + 64-bit `-File` pattern, `%ProgramData%\NemesIIS-Repair\last-result.json`, and a final `RESULT:` line for truncated RMM output capture. **v1.3.9** fixed `-RotateAspKeysOnly` so it uses real OOB/.NET patch status and `Test-NrRestartPending`. **v1.3.10** keeps the AutoGenKeys registry subkey (and ACL) during rotation -- clears value names only -- so regenerated keys persist across app-pool recycles. **v1.3.11** never installs Windows feature updates / OS version upgrades from the Windows Update path (falls through to the Microsoft Update Catalog), and skips `-InterimMitigate` / ASP.NET key steps on machines without IIS (W3SVC).
+`Repair-NemesIIS.ps1` **v1.3.12** installs both NemesIIS fixes on any Windows PC or server, with or without IIS. Live-tested on Windows Server **2016, 2019, 2022, and 2025** IIS test VMs (December 11–12, 2026); see [Live Verification Matrix](#live-verification-matrix-v136). Suite **v1.3.12** keeps ConnectWise Automate bootstrap/docs (`AUTOMATE.md`), the ScreenConnect DownloadFile + 64-bit `-File` pattern, `%ProgramData%\NemesIIS-Repair\last-result.json`, and a final `RESULT:` line for truncated RMM output capture. **v1.3.12** hardens hands-off runs on Server 2016-2025 after production patching of `ERPWEB` and `HIJUMP`: DISM fallback when `wuauserv`/`wusa` fails or stalls, cached `.msu` Authenticode/SHA1 revalidation, HTTP timeouts, CIM reboot, CBS/Setup post-reboot checks, compromise-gate false-positive fixes, and `PHASE:` progress lines. **v1.3.11** never installs Windows feature updates / OS version upgrades from the Windows Update path (falls through to the Microsoft Update Catalog), and skips `-InterimMitigate` / ASP.NET key steps on machines without IIS (W3SVC).
 
-1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first (cumulative / security / exact-KB offers only -- never feature updates, enablement packages, or OS version upgrades such as "Windows 11, version 26H2"), then the Microsoft Update Catalog (`wusa`, or DISM when the package comes with a checkpoint update).
+1. The 2026-12-10 out-of-band Windows update for **CVE-2026-105519** (IIS access-restriction bypass, exploited). It counts as installed when the build is at the patched UBR, the KB or its Hotpatch KB is installed, or a later month's cumulative update is installed. Install order: Windows Update first (cumulative / security / exact-KB offers only -- never feature updates, enablement packages, or OS version upgrades such as "Windows 11, version 26H2"), then the Microsoft Update Catalog (`wusa`, with a 64-bit `DISM /Online /Add-Package` fallback when `wuauserv`/`wusa` fails, times out, or returns COM `0x80080005`). Cached or freshly downloaded `.msu` files are checked for size, Catalog SHA1, and Microsoft Authenticode; invalid cache is discarded and re-downloaded.
 2. The 2026-12-08 .NET Framework update for **CVE-2026-142748**, through [DotNetUpdate](../DotNetUpdate) `-FrameworkOnly`. .NET 6+ and the IIS hosting bundle are not touched, so IIS is not restarted. Patch status is confirmed from **`System.Web.dll` file versions** as well as KB/WU history; mismatches report `NEEDS_REVIEW` unless a reboot is already pending (then `ResultCode=3` / `PendingRestart`, because the on-disk DLL stays pre-reboot until restart). Stale `w3wp.exe` processes that started before the DLL's `LastWriteTime` are flagged for restart/recycle.
 
 | Windows | Out-of-band KB | Patched build | SSU prerequisite (when needed) |
@@ -86,6 +86,8 @@ On IIS hosts the compromise check runs **before** patching or rebooting. High-si
 `-SaveEvidence` still forces a full snapshot first (processes with command lines, connections, sessions, services, tasks, DNS cache, local admins, `applicationHost.config`, Security/System/Application/PowerShell event logs, and a [compromise check](#nemesiis-check) report). `-CheckOnly` reports without installing or restarting.
 
 If **high-confidence NemesIIS compromise indicators** are found (`markerHits > 0`, `svc_iis*` accounts, compiled ASP.NET markers, NemesIIS file/persistence IOCs, suspicious `w3wp.exe` children, IIS/HTTPERR exploit patterns, unexpected IIS native modules, or cleared event logs), automatic reboot and key rotation are **skipped** and the script prints an explicit **`ISOLATE AND REBUILD`** warning: patching does not invalidate stolen keys, and key rotation does not remove webshells or persistence. A generic Check `REVIEW` (for example a new service or an MSI in `Windows\Temp`) logs a `[WARN]` pointing at the CSV and does **not** block reboot or key rotation.
+
+v1.3.12 does **not** treat these as strong IOCs: Microsoft-signed IIS Application Request Routing (`requestRouter.dll` under `Program Files\IIS`), and RFC1918 / internal scanner long-path hits (for example Qualys from `192.168.1.1`). After a human has triaged and cleared a strong alert, pass `-ForceRemediate` or `-IgnoreCompromiseGate` to allow reboot and key rotation.
 
 Exit `0` patched (restart scheduled or not needed), `3` patched but a restart is still needed, `2` a fix is missing or not published for this Windows version, `1` error or not elevated.
 
@@ -158,6 +160,18 @@ The script has been hardened with comprehensive safety checks:
 - Logged-in interactive users are logged but do NOT block reboot
 - Any machine with active IIS confirmed as public-facing will restart when needed
 
+## Production hardening (v1.3.12)
+
+Hands-off repair across Windows Server 2016 through 2025:
+
+- Windows Update COM `0x80080005` / Server 2016 WU Express stalls fall through to Catalog download, then 64-bit `dism.exe /Online /Add-Package` after `expand.exe` extracts the `.cab`. SSU is still installed before the LCU. Search, download, and install COM calls are bounded (`BeginSearch` / `BeginDownload` / `BeginInstall`) so a stalled Express scan cannot hang the run.
+- Every remote fetch uses an explicit HTTP timeout so a hung GitHub download of `Update-DotNetRuntimes.ps1` cannot stall `-CheckOnly`.
+- Reboot uses `Invoke-CimMethod Win32_Process Create` with `shutdown.exe /r /t <delay> /f`, then verifies System Event ID 1074. Idle `TiWorker.exe` after `RebootPending` still does not block `-Reboot`.
+- Post-reboot verification prefers tick-count uptime, CBS `Package_for_RollupFix` `CurrentState` (`96` pending, `112` installed), and Setup Event IDs 1/2/4. `Get-HotFix` is treated as lagging immediately after boot.
+- Server 2016 DISM installs wait for `poqexec` (often 5-10 minutes) and note that 1-2 follow-up TrustedInstaller reboots may be required before Setup logs the KB as Installed.
+- Live progress lines use `PHASE: <phase> | <detail>` for download, hash, expand, DPX, CBS planning, staging, commit, reboot, and key rotation.
+- Successful installs clean staged `.msu` / expanded `.cab` folders and keep logs, scripts, and `KeyBackups-*` (SYSTEM + Administrators only).
+
 See [CVE_VERIFICATION.md](CVE_VERIFICATION.md) for official Microsoft sources confirming both CVEs require separate updates.
 
 ## Live Verification Matrix (v1.3.6)
@@ -189,6 +203,6 @@ Live-verified with suite **v1.3.6** on a patched Windows Server 2019 IIS test VM
 
 | Suite | Result |
 | --- | --- |
-| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **173/173 passed** |
-| Strict 7-bit ASCII check (`linux/tests/test_nemesiis_ascii.py`) | **20/20 passed** |
+| Pester unit tests (`NemesIIS/Repair-NemesIIS.Tests.ps1`) | **206/206 passed** |
+| Strict 7-bit ASCII check (`linux/tests/test_nemesiis_ascii.py`) | **26/26 passed** |
 | Smoke test (`NemesIIS/smoke-test.ps1`) | **PASSED** |
