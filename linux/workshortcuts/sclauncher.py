@@ -64,6 +64,7 @@ WORKFLOW_CHAINS = (
     ("Vulnerable software updater (catalog)", "Vulnerable Python cleanup"),
     ("EOL dependency use", "EOL dependency audit GPO"),
     (
+        "Windows Server update prep",
         "Windows Update (quality)",
         "Windows Update (feature)",
         "Windows Update (BIOS / firmware)",
@@ -2955,7 +2956,7 @@ def _download_body(tool: ScTool, *, include_ps5: bool = True) -> str:
     ps5 = _PS5 if include_ps5 else ""
     # DownloadFile + 64-bit -File (avoids 32-bit Defender Commando.B!ml on
     # scriptblock::Create(DownloadString) under SysWOW64\\powershell.exe).
-    if tool.path in {"NemesIIS", "VulnSoftwareUpdate", "RuntimeInventory"}:
+    if tool.path in {"NemesIIS", "VulnSoftwareUpdate", "RuntimeInventory", "WindowsUpdatePrep"}:
         script_name = tool.script
         stage = _stage_dir_name(tool)
         return (

@@ -243,6 +243,7 @@ lib/
 linux/                   Python daemon, Keeper Fill, settings page, Linux installers
 NemesIIS/                NemesIIS suite v1.3.8: Check + Repair for CVE-2026-105519 / CVE-2026-142748 / iis2bleed (ScreenConnect + ConnectWise Automate; Server 2016/2019/2022/2025; see NemesIIS/README.md and NemesIIS/AUTOMATE.md)
 DotNetUpdate/            .NET Framework + .NET 6+ security patcher (v1.3.8; used by NemesIIS -FrameworkOnly)
+WindowsUpdatePrep/       OS-aware Windows Server 2016-2025 update prep (SSU, WU reset, cache, WinSxS) before normal patching
 ```
 
 ## Troubleshooting

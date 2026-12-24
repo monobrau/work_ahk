@@ -244,6 +244,8 @@ def test_real_catalog_is_sorted_like_the_linux_display_order():
     assert by_name["NemesIIS repair"].category == "Updates"
     assert by_name["NemesIIS compromise check"].category == "Forensics"
     assert tool_group(by_name["Windows Update (quality)"]) == "Windows Update"
+    assert tool_group(by_name["Windows Server update prep"]) == "Windows Update"
+    assert by_name["Windows Server update prep"].path == "WindowsUpdatePrep"
     assert tool_group(by_name["Webroot fleet status"]) == "Webroot"
     # Within each folder (and category root), order matches the shared sort key.
     from collections import defaultdict
@@ -1361,6 +1363,18 @@ def test_real_catalog_matches_the_latest_windows_launcher_options():
     assert "$wc.Encoding" not in plain_cmd
     assert "User-Agent" not in plain_cmd
     assert "ProgressPreference" not in plain_cmd
+    prep = tools["Windows Server update prep"]
+    assert prep.category == "Updates"
+    assert prep.path == "WindowsUpdatePrep"
+    assert prep.ua_ver == "1.0.0"
+    prep_cmd = build_snippet(prep, scan=True).splitlines()[3]
+    assert "DownloadFile(" in prep_cmd
+    assert "DownloadString(" not in prep_cmd
+    assert "Join-Path $env:ProgramData 'WindowsUpdatePrep'" in prep_cmd
+    assert "Prep-WindowsServerUpdates.ps1" in prep_cmd
+    assert prep_cmd.rstrip().endswith("-CheckOnly -Exit")
+    prep_apply = build_snippet(prep, scan=False, options=frozenset({"AutoReboot"})).splitlines()[3]
+    assert "-Reboot" in prep_apply
     check = tools["NemesIIS compromise check"]
     assert check.category == "Forensics"
     assert check.ua_ver == "1.3.8"
