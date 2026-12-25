@@ -46,6 +46,11 @@ def test_vuln_response_guide_is_ascii_and_tier_organized():
     assert "Tier 4" in text
     assert "$CatalogUpdated" in text
     assert "TeamViewer" in text
+    assert "### Verifying in ConnectWise Automate" in text
+    assert "Resend Software" in text
+    assert "node-d" in text
+    assert "pre-nemesiis" in text
+    assert "TODO (Chris)" not in text
 
 
 def test_read_vuln_catalog_updated_from_installed_script():
