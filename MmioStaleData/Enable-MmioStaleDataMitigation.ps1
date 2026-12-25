@@ -19,7 +19,11 @@
     that still has it.
 
     AMD is reported as a false positive and is not changed.
-    Override values 1, 2, or 3 (the disable bits) are not changed.
+    Override values with disable bits 1, 2, or 3 set are not changed.
+    Existing override 0 (Spectre v2 and Meltdown enabled) or 8 (0x8, SSBD
+    only) is a strict subset of the MMIO targets and is upgraded to 72,
+    8264, 8388680, or 8396872. Mask 3 is kept, or set if it is missing or
+    does not cover 3.
     Any other existing override is not replaced.
     72, 8264, 8388680, and 8396872 with mask 3 are already applied.
 
@@ -55,7 +59,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.0.1'
+$ScriptVersion = '1.0.2'
 $SubKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
 $OverrideWithHt = [uint32]72
 $OverrideWithoutHt = [uint32]8264
@@ -312,8 +316,13 @@ $accepted = @(
     $OverrideWithHtAndBhi
     $OverrideWithoutHtAndBhi
 )
+$upgradeable = @(
+    [uint32]0
+    [uint32]8
+)
 $maskOk = ($null -ne $mask -and (($mask -band $MaskValue) -eq $MaskValue))
 $acceptedOverride = ($null -ne $override -and ($accepted -contains $override))
+$upgradeableOverride = ($null -ne $override -and ($upgradeable -contains $override))
 if ($acceptedOverride -and $maskOk) {
     $extra = ''
     if ($htOn -and ($override -eq $OverrideWithoutHt -or $override -eq $OverrideWithoutHtAndBhi)) {
@@ -332,11 +341,15 @@ if ($null -ne $override -and (($override -band $MaskValue) -ne 0)) {
     return
 }
 
-if ($null -ne $override -and -not $acceptedOverride) {
-    Write-MmioVerdict -Status 'LEFT UNCHANGED' -Detail ("Override {0} is already set and is not 72, 8264, 8388680, or 8396872. It was not replaced." -f $override)
+if ($null -ne $override -and -not $acceptedOverride -and -not $upgradeableOverride) {
+    Write-MmioVerdict -Status 'LEFT UNCHANGED' -Detail ("Override {0} is already set and is not 0, 8, 72, 8264, 8388680, or 8396872. It was not replaced." -f $override)
     Write-MmioNote 'Result: existing override was left in place.'
     Complete-MmioRun -Code 1
     return
+}
+
+if ($upgradeableOverride) {
+    Write-MmioLog ("Existing override {0} is a subset of the MMIO target and can be upgraded. Mask 3 is kept, or set if it is missing or does not cover 3." -f (Format-MmioDword $override))
 }
 
 if ($acceptedOverride) {
@@ -354,8 +367,15 @@ elseif (-not $acceptedOverride) {
 }
 
 if (-not $doWrite) {
-    Write-MmioVerdict -Status 'WOULD SET' -Detail ("Would set {0}. Re-run with -Remediate, then restart. Nothing was written." -f $targetText)
-    Write-MmioNote ("Result: would set {0} / {1}. Not written." -f $target, $MaskValue)
+    if ($upgradeableOverride) {
+        $maskAction = $(if ($maskOk) { 'keep FeatureSettingsOverrideMask covering 3' } else { ('set FeatureSettingsOverrideMask {0}' -f $MaskValue) })
+        Write-MmioVerdict -Status 'WOULD SET' -Detail ("Would upgrade FeatureSettingsOverride {0} -> {1} and {2}. Re-run with -Remediate, then restart. Nothing was written." -f (Format-MmioDword $override), $target, $maskAction)
+        Write-MmioNote ("Result: would upgrade {0} -> {1} / {2}. Not written." -f (Format-MmioDword $override), $target, $MaskValue)
+    }
+    else {
+        Write-MmioVerdict -Status 'WOULD SET' -Detail ("Would set {0}. Re-run with -Remediate, then restart. Nothing was written." -f $targetText)
+        Write-MmioNote ("Result: would set {0} / {1}. Not written." -f $target, $MaskValue)
+    }
     Complete-MmioRun -Code 2
     return
 }
