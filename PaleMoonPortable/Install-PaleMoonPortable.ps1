@@ -22,16 +22,144 @@ param(
     [string]$Destination
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'PaleMoonPortable'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'OK'; 1 = 'ERROR' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 function Complete-PaleMoon {
     param([Parameter(Mandatory = $true)][int]$Code)
+    Write-ScResult -Code $Code
     $global:LASTEXITCODE = $Code
-    if ($Exit) { exit $Code }
+    if ($Exit) { Write-ScResult -Code $Code; exit $Code }
     if ($NoExit) { return }
-    if ($PSCommandPath) { exit $Code }
+    if ($PSCommandPath) { Write-ScResult -Code $Code; exit $Code }
 }
 
 function Enable-PaleMoonTls {
@@ -93,7 +221,7 @@ function Save-PaleMoonPackage {
         if (Test-Path -LiteralPath $OutFile) {
             Remove-Item -LiteralPath $OutFile -Force
         }
-        Write-Output ("Downloading Pale Moon Portable {0}" -f $Version)
+        Write-ScHost ("Downloading Pale Moon Portable {0}" -f $Version)
         $lines = @(& $curl -fsSL -o $OutFile -w '%{url_effective}' $mirror)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutFile)) {
             $lastError = "Download failed from $mirror (curl $LASTEXITCODE)."
@@ -113,7 +241,7 @@ function Save-PaleMoonPackage {
             $lastError = "SHA256 mismatch. Expected $Sha256 got $actual."
             continue
         }
-        Write-Output ("SHA256 matches the Pale Moon download page ({0})" -f $Sha256)
+        Write-ScHost ("SHA256 matches the Pale Moon download page ({0})" -f $Sha256)
         return
     }
     throw $lastError
@@ -144,7 +272,7 @@ function Copy-PaleMoonUserFolder {
     $source = Join-Path $SourceRoot 'User'
     $dest = Join-Path $DestRoot 'User'
     if (-not (Test-Path -LiteralPath $source)) { return }
-    Write-Output 'Copying the existing Pale Moon User folder onto the new build.'
+    Write-ScHost 'Copying the existing Pale Moon User folder onto the new build.'
     Copy-Item -Path (Join-Path $source '*') -Destination $dest -Recurse -Force
 }
 
@@ -161,9 +289,9 @@ try {
     }
 
     if ($installed -eq $published.Version) {
-        Write-Output ("Pale Moon Portable {0} is already in {1}" -f $installed, $Destination)
+        Write-ScHost ("Pale Moon Portable {0} is already in {1}" -f $installed, $Destination)
     } elseif ($running) {
-        Write-Output ("Pale Moon is running from {0}. Close it, then run this again to install {1}." -f $Destination, $published.Version)
+        Write-ScHost ("Pale Moon is running from {0}. Close it, then run this again to install {1}." -f $Destination, $published.Version)
     } else {
         $sfx = Join-Path $env:TEMP ("Palemoon-Portable-{0}.win64.exe" -f $published.Version)
         $stage = Join-Path $env:TEMP ("PaleMoonPortable-{0}" -f [guid]::NewGuid().ToString('n'))
@@ -197,7 +325,7 @@ try {
                 Move-Item -LiteralPath $stage -Destination $Destination
                 $stage = $null
             }
-            Write-Output ("Installed Pale Moon Portable {0} in {1}" -f $published.Version, $Destination)
+            Write-ScHost ("Installed Pale Moon Portable {0} in {1}" -f $published.Version, $Destination)
         } finally {
             if ($stage -and (Test-Path -LiteralPath $stage)) {
                 Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
@@ -214,15 +342,15 @@ try {
     }
 
     if ($NoLaunch) {
-        Write-Output 'Launch skipped.'
+        Write-ScHost 'Launch skipped.'
     } elseif (Test-PaleMoonRunning -Root $Destination) {
-        Write-Output 'Pale Moon is already running.'
+        Write-ScHost 'Pale Moon is already running.'
     } else {
         Start-Process -FilePath $launcher -WorkingDirectory $Destination | Out-Null
-        Write-Output 'Started Palemoon-Portable.exe'
+        Write-ScHost 'Started Palemoon-Portable.exe'
     }
     Complete-PaleMoon -Code 0
 } catch {
-    Write-Output ("Pale Moon portable setup failed: {0}" -f $_.Exception.Message)
+    Write-ScHost ("Pale Moon portable setup failed: {0}" -f $_.Exception.Message)
     Complete-PaleMoon -Code 1
 }

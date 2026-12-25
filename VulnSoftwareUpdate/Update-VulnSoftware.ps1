@@ -88,7 +88,7 @@ function Write-VulnLog {
         }
         catch { }
     }
-    Write-Host $line
+    # Full timestamped line stays in the log. Stdout is the compact summary + RESULT.
 }
 
 function Initialize-VulnLog {
@@ -101,6 +101,16 @@ function Initialize-VulnLog {
         $script:VulnLogFile = Join-Path $LogFolder $name
         $script:VulnLogWriter = New-Object System.IO.StreamWriter($script:VulnLogFile, $true, [System.Text.Encoding]::ASCII)
         $script:VulnLogWriter.AutoFlush = $true
+        try {
+            $old = @(Get-ChildItem -LiteralPath $LogFolder -Filter 'VulnSoftwareUpdate-*.log' -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending)
+            if ($old.Count -gt 30) {
+                $old | Select-Object -Skip 30 | ForEach-Object {
+                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        catch { }
         return $script:VulnLogFile
     }
     catch {
@@ -139,7 +149,7 @@ function Format-VulnRunSummary {
     param(
         [string[]]$Lines,
         [Parameter(Mandatory)][string]$ResultLine,
-        [int]$MaxChars = 5000
+        [int]$MaxChars = 3200
     )
     $result = $ResultLine.Trim()
     if ($result -notmatch '^RESULT:') { $result = "RESULT: $result" }
@@ -174,10 +184,9 @@ function Format-VulnRunSummary {
 
 function Write-VulnVerdict {
     param([string]$ProductName, [string]$Status, [string]$Detail)
-    Write-Host ''
-    Write-Host ("======== {0}: {1} ========" -f $ProductName, $Status)
-    if ($Detail) { Write-Host $Detail }
-    Write-Host '================================================'
+    $line = ("{0}: {1}" -f $ProductName, $Status)
+    if ($Detail) { $line = $line + ' ' + $Detail }
+    Write-VulnLog $line
 }
 
 function Test-VulnShouldExitProcess {
@@ -799,8 +808,8 @@ function Invoke-Winget {
     $stderr = $p.StandardError.ReadToEnd()
     # Keep ScreenConnect logs readable: only echo upgrade noise when not QuietOutput
     if (-not $QuietOutput) {
-        if ($stdout) { Write-Host $stdout }
-        if ($stderr) { Write-Host $stderr }
+        if ($stdout) { Write-VulnLog $stdout }
+        if ($stderr) { Write-VulnLog $stderr 'WARN' }
     }
     return [pscustomobject]@{ ExitCode = $p.ExitCode; StdOut = $stdout; StdErr = $stderr }
 }
@@ -1233,14 +1242,14 @@ function Invoke-MyToolsScriptBlock {
     $text = Get-MyToolsScript -RelativePath $RelativePath
     $sb = [scriptblock]::Create($text)
     # Never pass -Exit into nested tools (would kill this orchestrator).
-    $args = @{}
+    $delegateArgs = @{}
     if ($Arguments) {
         foreach ($k in $Arguments.Keys) {
             if ($k -eq 'Exit') { continue }
-            $args[$k] = $Arguments[$k]
+            $delegateArgs[$k] = $Arguments[$k]
         }
     }
-    $args['NoExit'] = $true
+    $delegateArgs['NoExit'] = $true
     & $sb @args
 }
 
@@ -2313,12 +2322,22 @@ $catalog = @(Get-VulnCatalog)
 $runCatalog = $true
 
 if ($List) {
-    Write-Host ''
-    Write-Host 'Catalog IDs:'
+    Write-VulnLog 'Catalog IDs:'
+    $shown = 0
     foreach ($c in $catalog) {
         $opt = if ($c.OptionalGroup) { (" [opt-in: -IncludeBrowsers or -Product {0}]" -f $c.Id) } else { '' }
-        Write-Host ("  {0,-22} {1,-40} {2}{3}" -f $c.Id, $c.Name, $c.Method, $opt)
-        if ($c.Notes) { Write-Host ("    notes: {0}" -f $c.Notes) }
+        $line = ("{0} {1} {2}{3}" -f $c.Id, $c.Name, $c.Method, $opt)
+        Write-VulnLog $line
+        if ($c.Notes) { Write-VulnLog ("notes {0}: {1}" -f $c.Id, $c.Notes) }
+        if ($shown -lt 12) {
+            $hostLine = $line
+            if ($hostLine.Length -gt 100) { $hostLine = $hostLine.Substring(0, 97) + '...' }
+            Write-Host $hostLine
+            $shown++
+        }
+    }
+    if ($catalog.Count -gt $shown) {
+        Write-Host ("... {0} more catalog id(s) in the log" -f ($catalog.Count - $shown))
     }
     $finalCode = 0
     Write-Host (Format-VulnResultLine -ExitCode 0 -TeamViewer 'n/a')
@@ -2390,10 +2409,10 @@ foreach ($item in $selected) {
                         -Detail ("Delegated to M365AppsUpdate (result {0}). See log above." -f $code)
                 }
                 else {
-                    $args = @{ }
-                    if ($Force) { $args['Force'] = $true }
-                    if ($ForceAppShutdown) { $args['ForceAppShutdown'] = $true }
-                    Invoke-MyToolsScriptBlock -RelativePath 'M365AppsUpdate/Update-M365Apps.ps1' -Arguments $args
+                    $delegateArgs = @{ }
+                    if ($Force) { $delegateArgs['Force'] = $true }
+                    if ($ForceAppShutdown) { $delegateArgs['ForceAppShutdown'] = $true }
+                    Invoke-MyToolsScriptBlock -RelativePath 'M365AppsUpdate/Update-M365Apps.ps1' -Arguments $delegateArgs
                     $code = 0
                     try { $code = [int]$global:M365AppsUpdateResultCode } catch { }
                     $status = if ($code -eq 0) { 'UP_TO_DATE' } elseif ($code -eq 2) { 'UPDATE_AVAILABLE' } else { 'ERROR' }
@@ -2418,10 +2437,10 @@ foreach ($item in $selected) {
                 }
             }
             try {
-                $args = @{ }
+                $delegateArgs = @{ }
                 # Safety: some delegates (HPSA) remediating by default is destructive - force check-only.
-                if ($CheckOnly -or $item.CheckOnlyDelegate) { $args['CheckOnly'] = $true }
-                if ($Force -and -not $item.CheckOnlyDelegate) { $args['Force'] = $true }
+                if ($CheckOnly -or $item.CheckOnlyDelegate) { $delegateArgs['CheckOnly'] = $true }
+                if ($Force -and -not $item.CheckOnlyDelegate) { $delegateArgs['Force'] = $true }
                 if ($item.CheckOnlyDelegate -and -not $CheckOnly) {
                     Write-VulnLog ("{0}: orchestrator will not remediate this product (check-only). Use the dedicated tool to change the system." -f $item.Id) 'WARN'
                 }
@@ -2429,7 +2448,7 @@ foreach ($item in $selected) {
                 $rv = if ($item.ResultVariable) { [string]$item.ResultVariable } else { 'DelegateResultCode' }
                 try { Remove-Variable -Name $rv -Scope Global -ErrorAction SilentlyContinue } catch { }
                 try { Set-Variable -Name $rv -Scope Global -Value $null } catch { }
-                Invoke-MyToolsScriptBlock -RelativePath $item.DelegatePath -Arguments $args
+                Invoke-MyToolsScriptBlock -RelativePath $item.DelegatePath -Arguments $delegateArgs
                 $code = 0
                 try {
                     $raw = Get-Variable -Name $rv -Scope Global -ValueOnly -ErrorAction SilentlyContinue
@@ -2641,6 +2660,11 @@ Write-Host $summary
 Write-Host ''
 Write-VulnLog $resultLine
 } # if ($runCatalog)
+}
+catch {
+    Write-VulnLog ("ERROR: {0}" -f $_.Exception.Message) 'ERROR'
+    $finalCode = 1
+    Write-Host (Format-VulnResultLine -ExitCode 1 -Errors 1 -TeamViewer 'n/a')
 }
 finally {
     Close-VulnLog

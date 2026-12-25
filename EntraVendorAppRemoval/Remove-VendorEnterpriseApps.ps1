@@ -76,6 +76,133 @@ param(
     [switch]$Force
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'EntraVendorAppRemoval'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'OK'; 1 = 'ERROR' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 $ErrorActionPreference = 'Stop'
 
 # The launcher runs this file from a script block, so there is no script path
@@ -234,9 +361,10 @@ function ConvertFrom-VendorAppSelection {
 
 function Complete-VendorAppRemoval {
     param([Parameter(Mandatory)][int]$Code)
+    Write-ScResult -Code $Code
     $global:LASTEXITCODE = $Code
     # $script: is the launcher's scope when this file is invoked as a script block.
-    if ($Exit -and -not $NoExit) { exit $Code }
+    if ($Exit -and -not $NoExit) { Write-ScResult -Code $Code; exit $Code }
     break VendorAppRun
 }
 
@@ -359,7 +487,7 @@ function Get-DiscoveredVendorApps {
     $byObjectId = @{}
     $terms = @('inky', 'usecure', 'skout', 'barracuda', 'phish')
     foreach ($term in $terms) {
-        Write-Host "Searching enterprise apps for '$term'..."
+        Write-ScHost "Searching enterprise apps for '$term'..."
         foreach ($sp in @(Find-ServicePrincipalsByDisplayName -Term $term)) {
             $objectId = [string](Get-VendorObjectProperty $sp 'Id')
             if ($objectId) { $byObjectId[$objectId] = $sp }
@@ -412,17 +540,17 @@ function Show-VendorAppMenu {
     foreach ($vendor in @('Inky', 'Usecure', 'Barracuda')) {
         $group = @($Apps | Where-Object { $_.Vendor -eq $vendor })
         if ($group.Count -eq 0) { continue }
-        Write-Host ''
-        Write-Host $labels[$vendor]
+        Write-ScHost ''
+        Write-ScHost $labels[$vendor]
         foreach ($app in $group) {
             $state = if ($app.AccountEnabled) { 'enabled' } else { 'disabled' }
-            Write-Host ("  [{0}] {1}" -f $app.Number, $app.Name)
-            Write-Host ("      appId {0}  objectId {1}  {2}" -f $app.AppId, $app.ObjectId, $state)
+            Write-ScHost ("  [{0}] {1}" -f $app.Number, $app.Name)
+            Write-ScHost ("      appId {0}  objectId {1}  {2}" -f $app.AppId, $app.ObjectId, $state)
         }
     }
     if ($ListOnly) { return }
-    Write-Host ''
-    Write-Host 'Select: numbers (1,3 or 1-3), a vendor (inky, usecure, barracuda), all, or q to quit'
+    Write-ScHost ''
+    Write-ScHost 'Select: numbers (1,3 or 1-3), a vendor (inky, usecure, barracuda), all, or q to quit'
 }
 
 function ConvertTo-VendorSpRecord {
@@ -509,22 +637,22 @@ $catalog = @(Get-VendorEnterpriseAppCatalog)
 $ctx = Connect-VendorAppGraph -TenantId $TenantId
 $tenant = Get-VendorAppTenant
 
-Write-Host ''
-Write-Host "Tenant: $($tenant.DisplayName) ($($tenant.TenantId))"
-Write-Host "Signed in: $($tenant.Account)"
-Write-Host 'Matching INKY, usecure, and Skout by name. App ids differ per tenant.'
-Write-Host ''
+Write-ScHost ''
+Write-ScHost "Tenant: $($tenant.DisplayName) ($($tenant.TenantId))"
+Write-ScHost "Signed in: $($tenant.Account)"
+Write-ScHost 'Matching INKY, usecure, and Skout by name. App ids differ per tenant.'
+Write-ScHost ''
 
 $discovered = @(Add-VendorAppMenuNumbers -Apps @(Get-DiscoveredVendorApps -Catalog $catalog))
 if ($discovered.Count -eq 0) {
-    Write-Host "No INKY, usecure, or Skout enterprise apps were found in $($tenant.DisplayName)."
+    Write-ScHost "No INKY, usecure, or Skout enterprise apps were found in $($tenant.DisplayName)."
     Complete-VendorAppRemoval -Code 0
 }
 
 if ($CheckOnly) {
     Show-VendorAppMenu -Apps $discovered -ListOnly
-    Write-Host ''
-    Write-Host 'List only. Run again with -Delete to pick apps and remove them.'
+    Write-ScHost ''
+    Write-ScHost 'List only. Run again with -Delete to pick apps and remove them.'
     Complete-VendorAppRemoval -Code 0
 }
 
@@ -563,11 +691,11 @@ else {
         $raw = Read-Host 'Select'
         $parsed = ConvertFrom-VendorAppSelection -InputText $raw -NumberedApps $discovered
         if ($parsed.Action -eq 'Quit') {
-            Write-Host 'Cancelled.'
+            Write-ScHost 'Cancelled.'
             Complete-VendorAppRemoval -Code 0
         }
         if ($parsed.Action -eq 'Invalid') {
-            Write-Host $parsed.Message
+            Write-ScHost $parsed.Message
             continue
         }
         $selectedKeys = @($parsed.AppIds)
@@ -577,21 +705,21 @@ else {
 
 $selected = @($discovered | Where-Object { $selectedKeys -contains $_.AppId })
 if ($selected.Count -eq 0) {
-    Write-Host 'Nothing selected.'
+    Write-ScHost 'Nothing selected.'
     Complete-VendorAppRemoval -Code 0
 }
 
-Write-Host ''
-Write-Host 'Selected:'
+Write-ScHost ''
+Write-ScHost 'Selected:'
 foreach ($app in $selected) {
-    Write-Host ("  {0}  [{1}]  {2}" -f $app.VendorLabel, $app.Name, $app.AppId)
-    Write-Host ("    objectId {0}" -f $app.ObjectId)
+    Write-ScHost ("  {0}  [{1}]  {2}" -f $app.VendorLabel, $app.Name, $app.AppId)
+    Write-ScHost ("    objectId {0}" -f $app.ObjectId)
 }
 
 if (-not $WhatIfPreference -and -not $Force) {
     $typed = Read-Host "Type DELETE to remove $($selected.Count) app(s) from $($tenant.DisplayName)"
     if ($typed -ne 'DELETE') {
-        Write-Host 'Cancelled.'
+        Write-ScHost 'Cancelled.'
         Complete-VendorAppRemoval -Code 0
     }
 }
@@ -606,7 +734,7 @@ if (-not $OutputPath) {
     $OutputPath = Join-Path $root (Join-Path 'EntraVendorAppRemoval' (Join-Path (Get-SafeTenantFolderName $tenant.DisplayName) $stamp))
 }
 $null = New-Item -ItemType Directory -Path $OutputPath -Force
-Write-Host "Backup folder: $OutputPath"
+Write-ScHost "Backup folder: $OutputPath"
 
 foreach ($app in $selected) {
     $assignedTo = @()
@@ -645,7 +773,7 @@ foreach ($app in $selected) {
         throw "Backup verification failed: $path. Nothing was deleted."
     }
 }
-Write-Host 'Backup verified on disk.'
+Write-ScHost 'Backup verified on disk.'
 
 $results = New-Object System.Collections.Generic.List[object]
 foreach ($app in $selected) {
@@ -683,18 +811,21 @@ foreach ($app in $selected) {
 
 $csvPath = Join-Path $OutputPath 'results.csv'
 $results | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8
-Write-Host ''
-$results | Format-Table Vendor, Name, AppId, Result, Detail -AutoSize | Out-Host
-Write-Host "Results: $csvPath"
+Write-ScHost ''
+foreach ($row in @($results)) {
+    Write-ScToolLog ("{0} {1} {2} {3} {4}" -f $row.Vendor, $row.Name, $row.AppId, $row.Result, $row.Detail)
+    Write-ScHost ("{0} {1} {2}" -f $row.Vendor, $row.Result, $row.Name)
+}
+Write-ScHost "Results: $csvPath"
 
 $deleted = @($results | Where-Object { $_.Result -eq 'Deleted' })
 if ($deleted.Count -gt 0) {
-    Write-Host ''
-    Write-Host 'Deleted enterprise apps stay under Entra > Enterprise applications > Deleted applications for 30 days.'
-    Write-Host 'Restore one with: Restore-MgDirectoryDeletedItem -DirectoryObjectId <objectId>'
-    Write-Host 'Restoring brings the app back. Consents are not restored. The JSON backup lists them.'
+    Write-ScHost ''
+    Write-ScHost 'Deleted enterprise apps stay under Entra > Enterprise applications > Deleted applications for 30 days.'
+    Write-ScHost 'Restore one with: Restore-MgDirectoryDeletedItem -DirectoryObjectId <objectId>'
+    Write-ScHost 'Restoring brings the app back. Consents are not restored. The JSON backup lists them.'
     foreach ($row in $deleted) {
-        Write-Host ("  {0}  {1}" -f $row.Name, $row.ObjectId)
+        Write-ScHost ("  {0}  {1}" -f $row.Name, $row.ObjectId)
     }
 }
 

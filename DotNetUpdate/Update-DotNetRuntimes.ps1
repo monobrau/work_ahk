@@ -150,7 +150,7 @@ function Write-DnLog {
         }
         catch { }
     }
-    Write-Host $line
+    # Full timestamped line stays in the log. Stdout is the compact summary + RESULT.
 }
 
 function Initialize-DnLog {
@@ -163,6 +163,16 @@ function Initialize-DnLog {
         $script:DnLogFile = Join-Path $LogFolder $name
         $script:DnLogWriter = New-Object System.IO.StreamWriter($script:DnLogFile, $true, [System.Text.Encoding]::ASCII)
         $script:DnLogWriter.AutoFlush = $true
+        try {
+            $old = @(Get-ChildItem -LiteralPath $LogFolder -Filter 'DotNetUpdate-*.log' -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending)
+            if ($old.Count -gt 30) {
+                $old | Select-Object -Skip 30 | ForEach-Object {
+                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        catch { }
         return $script:DnLogFile
     }
     catch {
@@ -802,7 +812,7 @@ function Format-DnRunSummary {
     param(
         [string[]]$Lines,
         [Parameter(Mandatory)][string]$ResultLine,
-        [int]$MaxChars = 5000
+        [int]$MaxChars = 3200
     )
     $result = $ResultLine.Trim()
     if ($result -notmatch '^RESULT:') { $result = "RESULT: $result" }
@@ -2885,6 +2895,12 @@ try {
     Write-Host ''
     Write-DnLog (".NET 6+ result={0} | .NET Framework result={1} | ResultCode={2}" -f $coreCode, $frameworkCode, $finalCode)
     Write-DnLog $resultLine
+}
+catch {
+    Write-DnLog ("ERROR: {0}" -f $_.Exception.Message) 'ERROR'
+    $finalCode = 1
+    $resultLine = Format-DnResultLine -ExitCode 1 -CoreToken 'ERROR' -FrameworkToken 'ERROR'
+    Write-Host $resultLine
 }
 finally {
     Close-DnLog

@@ -83,7 +83,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ScriptVersion = '1.2.0'
 $script:ExitCode = 0
-$script:ConsoleBudget = 5000
+$script:ConsoleBudget = 3200
 $script:ConsoleUsed = 0
 $script:ProgramDataRoot = $env:ProgramData
 if ([string]::IsNullOrWhiteSpace($script:ProgramDataRoot)) {
@@ -125,6 +125,17 @@ function Write-RiLog {
         if (-not (Test-Path -LiteralPath $script:LogDir)) {
             New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
         }
+        if (-not $script:RiLogRetentionDone) {
+            $script:RiLogRetentionDone = $true
+            $old = @(Get-ChildItem -LiteralPath $script:LogDir -ErrorAction SilentlyContinue |
+                Where-Object { -not $_.PSIsContainer -and $_.Name -like 'runtime-inventory-*.log' } |
+                Sort-Object LastWriteTime -Descending)
+            if ($old.Count -gt 30) {
+                $old | Select-Object -Skip 30 | ForEach-Object {
+                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
         $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
         Add-Content -LiteralPath $script:LogPath -Value ("[{0}][{1}] {2}" -f $ts, $Level, $Message) -Encoding UTF8
     }
@@ -134,6 +145,8 @@ function Write-RiLog {
 function Write-RiHost {
     param([string]$Message)
     $line = if ($null -eq $Message) { '' } else { [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt 100) { $line = $line.Substring(0, 97) + '...' }
     $need = $line.Length + 1
     if (($script:ConsoleUsed + $need) -gt $script:ConsoleBudget) {
         if ($script:ConsoleUsed -lt ($script:ConsoleBudget - 80)) {
@@ -2010,7 +2023,9 @@ function Test-ShouldExitProcess {
 
 function Complete-Ri {
     param([int]$Code, [string]$ResultLine)
-    Write-RiHost $ResultLine
+    Write-RiLog $ResultLine
+    # RESULT must stay intact for sc-batch / ScreenConnect parsers.
+    Write-Host $ResultLine
     $global:LASTEXITCODE = $Code
     if (Test-ShouldExitProcess) { exit $Code }
 }

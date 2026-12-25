@@ -51,6 +51,133 @@ param(
     [switch]$Exit
 )
 
+# ScreenConnect / sc-batch: keep stdout compact. Full details go to the log.
+# Last 40 stdout lines plus a wrapper RESULT must stay under 5000 characters.
+$script:ScToolName = 'M365AppsUpdate'
+$script:ScConsoleBudget = 3200
+$script:ScConsoleUsed = 0
+$script:ScMaxStdoutLine = 100
+$script:ScLogKeep = 30
+$script:ScLogDir = $null
+$script:ScLogPath = $null
+$script:ScResultPrinted = $false
+$script:ScHeadlines = @{ 0 = 'CLEAN'; 1 = 'ERROR'; 2 = 'UPDATE_AVAILABLE' }
+
+function Get-ScDataRoot {
+    $root = $env:ProgramData
+    if (-not $root) { $root = $env:TEMP }
+    if (-not $root) {
+        try { $root = [IO.Path]::GetTempPath() } catch { $root = '.' }
+    }
+    return $root
+}
+
+function Initialize-ScToolLog {
+    if ($script:ScLogPath) { return }
+    $root = Get-ScDataRoot
+    $script:ScLogDir = Join-Path $root ($script:ScToolName + '\Logs')
+    try {
+        if (-not (Test-Path -LiteralPath $script:ScLogDir)) {
+            New-Item -ItemType Directory -Path $script:ScLogDir -Force | Out-Null
+        }
+    }
+    catch { }
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $hostName = $env:COMPUTERNAME
+    if (-not $hostName) { $hostName = 'host' }
+    $script:ScLogPath = Join-Path $script:ScLogDir ($script:ScToolName + '_' + $stamp + '_' + $hostName + '.log')
+    try {
+        $old = @(Get-ChildItem -LiteralPath $script:ScLogDir -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer -and $_.Name -like ($script:ScToolName + '_*.log') } |
+            Sort-Object LastWriteTime -Descending)
+        if ($old.Count -gt $script:ScLogKeep) {
+            $old | Select-Object -Skip $script:ScLogKeep | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    catch { }
+}
+
+function Write-ScToolLog {
+    param([string]$Message)
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:ScLogPath -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+}
+
+function Limit-ScStdoutLine {
+    param([string]$Message)
+    $line = ''
+    if ($null -ne $Message) { $line = [string]$Message }
+    $line = $line -replace '[\r\n]+', ' '
+    if ($line.Length -gt $script:ScMaxStdoutLine) {
+        $keep = $script:ScMaxStdoutLine - 3
+        if ($keep -lt 8) { $keep = 8 }
+        $line = $line.Substring(0, $keep) + '...'
+    }
+    return $line
+}
+
+function Write-ScHost {
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        $Object,
+        [switch]$NoNewline,
+        $ForegroundColor,
+        $BackgroundColor,
+        $Separator
+    )
+    $msg = ''
+    if ($null -eq $Object) { $msg = '' }
+    elseif ($Object -is [System.Array]) {
+        $msg = (@($Object) | ForEach-Object { [string]$_ }) -join ' '
+    }
+    else { $msg = [string]$Object }
+    Write-ScToolLog $msg
+    $line = Limit-ScStdoutLine $msg
+    $need = $line.Length + 2
+    if (($script:ScConsoleUsed + $need) -gt $script:ScConsoleBudget) { return }
+    if ($NoNewline) { Write-Host $line -NoNewline }
+    else { Write-Host $line }
+    try { [Console]::Out.Flush() } catch { }
+    $script:ScConsoleUsed += $need
+}
+
+function Write-ScResult {
+    param([int]$Code)
+    if ($script:ScResultPrinted) { return }
+    if (-not $script:ScLogPath) { Initialize-ScToolLog }
+    $headline = 'ERROR'
+    if ($script:ScHeadlines.ContainsKey($Code)) { $headline = [string]$script:ScHeadlines[$Code] }
+    elseif ($Code -eq 0) { $headline = 'OK' }
+    if ($script:ScLogPath) {
+        $logLine = Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)
+        Write-Host $logLine
+    }
+    $result = 'RESULT: {0} exit={1}' -f $headline, $Code
+    Write-ScToolLog $result
+    Write-Host $result
+    $script:ScResultPrinted = $true
+}
+
+trap {
+    try { Write-ScHost ("ERROR: {0}" -f $_.Exception.Message) } catch { }
+    if (-not $script:ScResultPrinted) {
+        if ($script:ScLogPath) {
+            try { Write-Host (Limit-ScStdoutLine ('Log: ' + $script:ScLogPath)) } catch { }
+        }
+        Write-Host 'RESULT: ERROR exit=1'
+        $script:ScResultPrinted = $true
+    }
+    $shouldExit = $false
+    try { if ($Exit) { $shouldExit = $true } } catch { }
+    if ($shouldExit) { exit 1 }
+    break
+}
+
+
+
 Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -71,7 +198,7 @@ catch {
 function Write-M365Log {
     param([string]$Message, [string]$Level = 'INFO')
     $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    Write-Host "[$ts][$Level] $Message"
+    Write-ScHost ("[{0}] {1}" -f $Level, $Message)
 }
 
 function Write-M365Verdict {
@@ -79,11 +206,11 @@ function Write-M365Verdict {
         [Parameter(Mandatory)][string]$Status,
         [string]$Detail
     )
-    Write-Host ''
-    Write-Host ('======== M365 APPS UPDATE STATUS: {0} ========' -f $Status)
-    if ($Detail) { Write-Host $Detail }
-    Write-Host '================================================'
-    Write-Host ''
+    Write-ScHost ''
+    Write-ScHost ('======== M365 APPS UPDATE STATUS: {0} ========' -f $Status)
+    if ($Detail) { Write-ScHost $Detail }
+    Write-ScHost '================================================'
+    Write-ScHost ''
 }
 
 function Test-M365ShouldExitProcess {
@@ -96,9 +223,10 @@ function Test-M365ShouldExitProcess {
 
 function Complete-M365 {
     param([Parameter(Mandatory)][int]$Code)
+    Write-ScResult -Code $Code
     $global:LASTEXITCODE = $Code
     try { $global:M365AppsUpdateResultCode = $Code } catch { }
-    if (Test-M365ShouldExitProcess) { exit $Code }
+    if (Test-M365ShouldExitProcess) { Write-ScResult -Code $Code; exit $Code }
     Write-M365Log ("Done. ResultCode={0} (PowerShell host kept open)." -f $Code)
 }
 
@@ -378,17 +506,17 @@ function Start-M365ClickToRunUpdate {
         [string]$ToVersion
     )
 
-    $args = New-Object System.Collections.Generic.List[string]
-    [void]$args.Add('/update')
-    [void]$args.Add('user')
-    [void]$args.Add(('displaylevel={0}' -f ($(if ($Ui) { 'true' } else { 'false' }))))
-    [void]$args.Add('updatepromptuser=false')
-    [void]$args.Add(('forceappshutdown={0}' -f ($(if ($ForceShutdown) { 'true' } else { 'false' }))))
+    $c2rArgs = New-Object System.Collections.Generic.List[string]
+    [void]$c2rArgs.Add('/update')
+    [void]$c2rArgs.Add('user')
+    [void]$c2rArgs.Add(('displaylevel={0}' -f ($(if ($Ui) { 'true' } else { 'false' }))))
+    [void]$c2rArgs.Add('updatepromptuser=false')
+    [void]$c2rArgs.Add(('forceappshutdown={0}' -f ($(if ($ForceShutdown) { 'true' } else { 'false' }))))
     if (-not [string]::IsNullOrWhiteSpace($ToVersion)) {
-        [void]$args.Add(('updatetoversion={0}' -f $ToVersion))
+        [void]$c2rArgs.Add(('updatetoversion={0}' -f $ToVersion))
     }
 
-    $argLine = ($args -join ' ')
+    $argLine = ($c2rArgs -join ' ')
     Write-M365Log ("Starting silent Click-to-Run update: `"{0}`" {1}" -f $ClientPath, $argLine)
     if (-not $ForceShutdown) {
         Write-M365Log 'Non-disruptive mode: Office apps will NOT be closed. Update may finish after apps exit.'
