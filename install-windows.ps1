@@ -91,6 +91,35 @@ function Expand-GithubZip($zipPath, $staging) {
     Remove-Item -Recurse -Force $extractRoot
 }
 
+function Move-ItemWithRetry($path, $destination, $attempts = 6) {
+    $delayMs = 400
+    $last = $null
+    for ($i = 0; $i -lt $attempts; $i++) {
+        try {
+            Move-Item -LiteralPath $path -Destination $destination -ErrorAction Stop
+            return
+        } catch {
+            $last = $_
+            Start-Sleep -Milliseconds $delayMs
+        }
+    }
+    throw $last
+}
+
+function Mirror-AppFolder($staging, $dest) {
+    # robocopy /MIR when rename is denied (Explorer/Defender/editor handle). Skip __pycache__.
+    $robocopy = Get-Command robocopy.exe -ErrorAction SilentlyContinue
+    if (-not $robocopy) { throw "Rename failed and robocopy.exe is not available." }
+    if (-not (Test-Path -LiteralPath $dest)) {
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    }
+    & robocopy.exe $staging $dest /MIR /XD __pycache__ /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy mirror failed with exit $LASTEXITCODE"
+    }
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 function Swap-AppFolder($data, $staging, $dest) {
     $previous = Join-Path $data "app.prev"
     if (Test-Path $previous) { Remove-Item -Recurse -Force $previous }
@@ -112,14 +141,22 @@ function Swap-AppFolder($data, $staging, $dest) {
         "gui\launch.py",
         "gui/launch.py"
     )
-    if (Test-Path $dest) { Move-Item $dest $previous }
     try {
-        Move-Item $staging $dest
+        if (Test-Path -LiteralPath $dest) {
+            Move-ItemWithRetry $dest $previous
+        }
+        Move-ItemWithRetry $staging $dest
     } catch {
-        if ((Test-Path $previous) -and -not (Test-Path $dest)) { Move-Item $previous $dest }
-        throw
+        Write-Host "Rename swap failed ($($_.Exception.Message)); mirroring with robocopy."
+        if ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath $previous)) {
+            Copy-Item -LiteralPath $dest -Destination $previous -Recurse -Force
+        }
+        if ((Test-Path -LiteralPath $previous) -and -not (Test-Path -LiteralPath $dest)) {
+            Move-ItemWithRetry $previous $dest
+        }
+        Mirror-AppFolder $staging $dest
     }
-    if (Test-Path $previous) { Remove-Item -Recurse -Force $previous }
+    if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
 }
 
 function Install-RuntimeFromGithub {

@@ -1674,7 +1674,7 @@ class KeeperApp:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=0x08000008,  # DETACHED_PROCESS | CREATE_NO_WINDOW
+                creationflags=updatecheck.windows_detached_creationflags(),
             )
         except OSError:
             self._show_notice("Keeper Fill", "Could not quit. End keeper.ahk from the task manager.", None)
@@ -1685,7 +1685,7 @@ class KeeperApp:
 
         try:
             ahk, shortcuts = updatecheck.windows_shortcuts()
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            flags = updatecheck.windows_detached_creationflags()
             if shortcuts_too and updatecheck.pending_release():
                 # Absolute linux/ on argv so the helper imports without PYTHONPATH after chdir(TEMP).
                 subprocess.Popen(
