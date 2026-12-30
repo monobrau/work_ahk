@@ -151,7 +151,7 @@ CategoryOrder := [
 ToolWorkflowChains := [
     ["Vulnerable software updater (catalog)", "Vulnerable Python cleanup"],
     ["EOL dependency use", "EOL dependency audit GPO"],
-    ["Windows Update (quality)", "Windows Update (feature)", "Windows Update (BIOS / firmware)"],
+    ["Windows Server update prep", "Windows Update (quality)", "Windows Update (feature)", "Windows Update (BIOS / firmware)"],
     ["Rogue instance IDs", "Remove rogue ScreenConnect"],
     ["Webroot fleet status", "Webroot uninstall GPO"],
     ["SentinelOne silent install", "SentinelOne unload (passphrase)"],
@@ -450,6 +450,22 @@ Mozilla Firefox
         "TimeoutUpdate", 1800000,
         "Flags", "CheckOnly Remediate NoExit",
         "Note", "Scan lists Python 3.12 / 3.13 builds below the current release, and 3.10 and older. Apply uninstalls those. It does not install a replacement. The Python Launcher, Anaconda, and copies inside other apps stay. No reboot. Reload launcher after pull."
+    ),
+    Map(
+        "Category", "Updates",
+        "Folder", "Windows Update",
+        "Name", "Windows Server update prep",
+        "Summary", "OS-aware prep before server patching. Server 2016 gets SSU, WU reset, and cache work. Newer servers get light health checks. Default does not reboot.",
+        "DocsUrl", "https://github.com/monobrau/work_ahk/tree/main/WindowsUpdatePrep",
+        "Fetch", "Contents",
+        "Path", "WindowsUpdatePrep",
+        "Script", "Prep-WindowsServerUpdates.ps1",
+        "UaPrefix", "WindowsUpdatePrep-bootstrap",
+        "UaVer", "1.0.1",
+        "TimeoutScan", 1800000,
+        "TimeoutUpdate", 7200000,
+        "Flags", "CheckOnly AutoReboot NoExit",
+        "Note", "Needs admin. Scan is -CheckOnly. Apply runs OS-aware prep and does not install the monthly CU. Server 2016 (14393) installs a missing SSU and may reset wedged WU services/caches. 2019/2022/2025 skip the 2016-only slow workarounds. Optional -CleanupWinSxS / -StageMsu / -ResetWuCache are in WindowsUpdatePrep\\ScreenConnect-Commands.ps1. Leave Auto reboot off unless a restart is intended. Exit 0 ready, 3 reboot needed, 2 attention, 1 error. Reload launcher after pull."
     ),
     Map(
         "Category", "Updates",
@@ -3579,7 +3595,7 @@ BuildSnippet(tool, isScan, format := "screenconnect") {
                 url := "https://raw.githubusercontent.com/" owner "/" repo "/" DefaultRef "/" script
             ; DownloadFile + 64-bit -File for tools that must avoid Defender Commando.B!ml on
             ; scriptblock::Create(DownloadString) under SysWOW64\powershell.exe.
-            if (path = "NemesIIS" || path = "VulnSoftwareUpdate" || path = "RuntimeInventory") {
+            if (path = "NemesIIS" || path = "VulnSoftwareUpdate" || path = "RuntimeInventory" || path = "WindowsUpdatePrep") {
                 stage := ToolStageDirName(tool)
                 body := "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; $d=Join-Path $env:ProgramData '" stage "'; New-Item -ItemType Directory -Force -Path $d|Out-Null; $f=Join-Path $d '" script "'; (New-Object Net.WebClient).DownloadFile('" url "',$f); $ps=Join-Path $env:windir 'SysNative\WindowsPowerShell\v1.0\powershell.exe'; if(-not(Test-Path -LiteralPath $ps)){$ps=Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'}; & $ps -NoProfile -ExecutionPolicy Bypass -File $f" switches
             } else {

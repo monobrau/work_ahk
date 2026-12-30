@@ -229,6 +229,7 @@ def _run_daemon(open_search: bool = False) -> int:
     from .keeperui import KeeperUI
     from .paths import CONFIG_PATH
     from .winplatform import load_user32
+    from . import updatecheck
 
     folder = data_dir()
     logging.basicConfig(
@@ -237,6 +238,11 @@ def _run_daemon(open_search: bool = False) -> int:
         filename=str(folder / "keeper.log"),
         encoding="utf-8",
     )
+    # Staged update left behind when the swap helper died: re-launch it and exit so
+    # holders can be stopped and the app folder replaced (or mirror-copied).
+    if updatecheck.maybe_relaunch_pending_swap():
+        log.info("Pending update swap relaunched; exiting so the helper can finish")
+        return 0
     server = _listen_when_free(pipe_address(), load_key(folder / "keeper.key"))
     if server is None:
         log.error("Keeper Fill is already running")

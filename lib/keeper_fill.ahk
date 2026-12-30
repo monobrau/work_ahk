@@ -75,7 +75,9 @@ class KeeperFill {
 
     static Command(name, focusTitle := "", waitForWindow := 2) {
         code := ""
-        hwnd := WinGetID("A")
+        ; The active-window lookup must not throw when nothing is focused
+        ; (focus change, desktop, taskbar). 0 means the daemon has no chord window.
+        hwnd := WinExist("A")
         try code := RunWait(this.Python " -m workshortcuts.keeper_win send " name " " hwnd, this.Folder, "Hide")
         catch as err {
             TrayTip(err.Message, "Keeper Fill", 3)
@@ -96,7 +98,7 @@ class KeeperFill {
             SetTitleMatchMode 3
             try {
                 if WinWait(focusTitle, , waitForWindow)
-                    WinActivate(focusTitle)
+                    try WinActivate(focusTitle)
             } finally {
                 SetTitleMatchMode saved
             }

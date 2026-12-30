@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -308,7 +309,8 @@ def test_the_windows_quit_helper_stops_the_daemon_autohotkey_and_the_editor():
     assert command[1] == "-c"
     assert command[3:] == ["99", r"C:\work_ahk\main.ahk"]
     script = command[2]
-    assert "'taskkill', '/PID', pid, '/T', '/F'" in script
+    assert "'taskkill', '/PID', pid, '/F'" in script
+    assert "/T" not in script
     assert "gui\\\\launch.py" in script
     assert "Stop-Process" in script
     assert "os.getpid()" in script  # the helper's own command line mentions the script, so it must spare itself
@@ -321,9 +323,11 @@ def test_the_windows_restart_helper_restarts_autohotkey_and_falls_back_to_the_da
     assert command[1] == "-c"
     assert command[3:] == ["4321", command[0], r"C:\work_ahk\linux", r"C:\AHK\AutoHotkey64.exe", r"C:\work_ahk\main.ahk"]
     script = command[2]
-    assert "'taskkill', '/PID', pid, '/T', '/F'" in script  # the window and worker; the helper is detached
+    assert "'taskkill', '/PID', pid, '/F'" in script
+    assert "/T" not in script
     assert "[ahk, '/restart', script]" in script
     assert "workshortcuts.keeper_win" in script  # when AutoHotkey itself cannot be found
+    assert "0x09000008" in script  # breakaway from job so the helper survives
 
 
 class _Prefs(dict):
@@ -432,7 +436,9 @@ def test_quit_on_windows_launches_the_helper_detached():
         keeperqt.KeeperApp._quit_windows(app)
     command = popen.call_args.args[0]
     assert command[3] == "777" and command[0] == keeperqt.sys.executable
-    assert popen.call_args.kwargs["creationflags"] & 0x08000008
+    flags = popen.call_args.kwargs["creationflags"]
+    assert flags & 0x08000008  # DETACHED_PROCESS | CREATE_NO_WINDOW
+    assert flags & 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
 
 
 def test_the_windows_restart_launches_the_helper_detached():
@@ -690,13 +696,16 @@ def test_installed_mirror_survives_rewritten_remote_history():
         assert updatecheck.check().behind == 0
         assert (cache / "source.git").exists()
 
-    # Advance the cache to a tip we will later rewrite away.
+    # Advance the cache to a tip we will later rewrite away (non-local path only).
     _commit(other, "side.txt", message="Side tip that will be rewritten away")
     _git(other, "push")
     with patches[0], patches[1], patches[2], patches[3]:
-        assert updatecheck.check().behind == 1
-        # Leave the install on the old sha; only the mirror should move.
-        assert json.loads(record.read_text(encoding="utf-8"))["sha"] == sha
+        status = updatecheck.check()
+        assert status.behind == 0  # remote-only path: no update offer
+        # Leave the install on the old sha; last_checked_sha notes the tip.
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] == sha
+        assert saved.get("last_checked_sha")
 
     # Reset off that tip and force-push a divergent commit so a plain
     # `fetch branch:refs/heads/branch` against the cached mirror rejects.
@@ -1400,3 +1409,282 @@ def test_https_fallback_still_enforces_pinned_origin(tmp_path, monkeypatch):
     with _HttpsInstall(installed, record, urlopen):
         with pytest.raises(updatecheck.UpdateError, match="origin"):
             updatecheck.check()
+
+
+def test_local_install_path_classifier_allowlist():
+    assert updatecheck.is_local_install_path("main.ahk")
+    assert updatecheck.is_local_install_path("keeper.ahk")
+    assert updatecheck.is_local_install_path("lib/config.ahk")
+    assert updatecheck.is_local_install_path("linux/workshortcuts/updatecheck.py")
+    assert updatecheck.is_local_install_path("linux/gui/launch.py")
+    assert updatecheck.is_local_install_path("ScToolLauncher/ScToolLauncher.ahk")
+    assert updatecheck.is_local_install_path("ScToolLauncher/local-defaults.ini")
+    assert updatecheck.is_local_install_path("install-windows.ps1")
+    assert updatecheck.is_local_install_path("install-windows.cmd")
+    assert updatecheck.is_local_install_path("config.ini.example")
+    assert updatecheck.is_local_install_path("VulnSoftwareUpdate/Update-VulnSoftware.ps1")
+    assert updatecheck.is_local_install_path("linux/requirements-windows.txt")
+
+
+def test_local_install_path_classifier_rejects_remote_fetched_scripts():
+    assert not updatecheck.is_local_install_path("NemesIIS/Repair-NemesIIS.ps1")
+    assert not updatecheck.is_local_install_path("NemesIIS/ScreenConnect-Commands.ps1")
+    assert not updatecheck.is_local_install_path("NemesIIS/Automate-Commands.ps1")
+    assert not updatecheck.is_local_install_path("DotNetUpdate/Update-DotNet.ps1")
+    assert not updatecheck.is_local_install_path("VulnSoftwareUpdate/Invoke-Something.ps1")
+    assert not updatecheck.is_local_install_path("README.md")
+    assert not updatecheck.is_local_install_path("docs/VULN-RESPONSE.md")
+
+
+def test_affects_local_install_any_match():
+    assert updatecheck.affects_local_install(["NemesIIS/Repair-NemesIIS.ps1", "main.ahk"])
+    assert not updatecheck.affects_local_install(
+        ["NemesIIS/Repair-NemesIIS.ps1", "DotNetUpdate/Update-DotNet.ps1"]
+    )
+    assert not updatecheck.affects_local_install([])
+
+
+def test_release_check_silently_advances_when_only_remote_scripts_changed(tmp_path):
+    local = "a" * 40
+    tip = "b" * 40
+    installed, record = _https_install(tmp_path, sha=local)
+    compare = {
+        "status": "ahead",
+        "ahead_by": 1,
+        "behind_by": 0,
+        "commits": [{"commit": {"message": "NemesIIS only\n"}}],
+        "files": [{"filename": "NemesIIS/Repair-NemesIIS.ps1"}],
+    }
+
+    def urlopen(request, timeout=30):
+        url = request.full_url
+        if f"/commits/main" in url:
+            return _url_response(json.dumps({"sha": tip}).encode())
+        if f"/compare/{local}...main" in url:
+            return _url_response(json.dumps(compare).encode())
+        raise AssertionError(url)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert (status.behind, status.ahead, status.head) == (0, 0, tip)
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] == local
+        assert saved["last_checked_sha"] == tip
+
+
+def test_release_check_offers_update_when_local_path_changed(tmp_path):
+    local = "c" * 40
+    tip = "d" * 40
+    installed, record = _https_install(tmp_path, sha=local)
+    compare = {
+        "status": "ahead",
+        "ahead_by": 2,
+        "behind_by": 0,
+        "commits": [
+            {"commit": {"message": "Fix updater\n"}},
+            {"commit": {"message": "NemesIIS\n"}},
+        ],
+        "files": [
+            {"filename": "NemesIIS/Repair-NemesIIS.ps1"},
+            {"filename": "linux/workshortcuts/updatecheck.py"},
+        ],
+    }
+
+    def urlopen(request, timeout=30):
+        url = request.full_url
+        if "/commits/main" in url:
+            return _url_response(json.dumps({"sha": tip}).encode())
+        if f"/compare/{local}...main" in url:
+            return _url_response(json.dumps(compare).encode())
+        raise AssertionError(url)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert status.behind == 2 and status.head == tip
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] == local
+        assert not saved.get("last_checked_sha")
+
+
+def test_swap_release_falls_back_to_mirror_when_rename_denied(tmp_path, monkeypatch):
+    current = tmp_path / "app"
+    staging = tmp_path / "app.next"
+    current.mkdir()
+    staging.mkdir()
+    (current / "old.txt").write_text("old", encoding="utf-8")
+    (current / "__pycache__").mkdir()
+    (current / "__pycache__" / "x.pyc").write_text("pyc", encoding="utf-8")
+    (staging / "linux" / "workshortcuts").mkdir(parents=True)
+    (staging / "linux" / "workshortcuts" / "new.py").write_text("new\n", encoding="utf-8")
+    (staging / "fresh.txt").write_text("fresh", encoding="utf-8")
+    (staging / "__pycache__").mkdir()
+    (staging / "__pycache__" / "skip.pyc").write_text("skip", encoding="utf-8")
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+
+    def deny_rename(self, target):
+        raise OSError(13, "Access is denied")
+
+    monkeypatch.setattr(Path, "rename", deny_rename)
+    changed = updatecheck.swap_release(current, staging)
+    assert (current / "fresh.txt").read_text(encoding="utf-8") == "fresh"
+    assert (current / "linux" / "workshortcuts" / "new.py").is_file()
+    assert not (current / "__pycache__" / "skip.pyc").exists()
+    previous = tmp_path / "app.prev"
+    assert previous.is_dir()
+    assert (previous / "old.txt").read_text(encoding="utf-8") == "old"
+    assert "fresh.txt" in changed or "linux/workshortcuts/new.py" in changed
+
+
+def test_finish_windows_release_kills_without_tree_flag(tmp_path, monkeypatch):
+    install, staging, record, pending = _pending_swap_trees(tmp_path)
+    (staging / "keeper.ahk").write_text("; k\n", encoding="utf-8")
+    (staging / "main.ahk").write_text("; m\n", encoding="utf-8")
+    kills: list[list[str]] = []
+    monkeypatch.setattr(updatecheck, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updatecheck.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(updatecheck, "_command_line_contains", lambda *_a, **_k: False)
+    monkeypatch.setattr(updatecheck, "_stop_install_holders", lambda *_a, **_k: None)
+    monkeypatch.setattr(updatecheck, "_wait_install_holders_gone", lambda *_a, **_k: None)
+    monkeypatch.setattr(updatecheck, "_sc_tool_launcher_enabled", lambda: False)
+
+    def capture_run(argv, **kwargs):
+        if argv and argv[0] == "taskkill":
+            kills.append(list(argv))
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(updatecheck.subprocess, "run", capture_run)
+    monkeypatch.setattr(updatecheck.subprocess, "Popen", lambda *a, **k: mock.Mock())
+    updatecheck.finish_windows_release("42", r"C:\AHK\AutoHotkey64.exe", str(install / "keeper.ahk"), str(install / "main.ahk"))
+    assert kills, "expected a taskkill of the daemon pid"
+    assert all("/T" not in argv for argv in kills)
+    assert any("/PID" in argv and "42" in argv for argv in kills)
+
+
+def test_windows_finish_command_uses_breakaway_from_job(tmp_path, monkeypatch):
+    record = tmp_path / "install.json"
+    record.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    flags = updatecheck.windows_detached_creationflags()
+    assert flags & 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
+    assert flags & 0x08000000  # CREATE_NO_WINDOW
+    assert flags & 0x00000008  # DETACHED_PROCESS
+
+
+def test_resume_pending_release_completes_when_staging_is_ready(tmp_path, monkeypatch):
+    install, staging, record, pending = _pending_swap_trees(tmp_path)
+    (staging / "keeper.ahk").write_text("; k\n", encoding="utf-8")
+    monkeypatch.setattr(updatecheck, "REPO_ROOT", install)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    assert updatecheck.resume_pending_release() is True
+    assert not pending.exists()
+    assert (install / "linux" / "workshortcuts" / "marker.py").is_file()
+    assert json.loads(record.read_text(encoding="utf-8"))["sha"] == "bbb"
+    assert json.loads(record.read_text(encoding="utf-8"))["previous"] == "aaa"
+
+
+def test_resume_pending_release_skips_incomplete_staging(tmp_path, monkeypatch):
+    install = tmp_path / "app"
+    staging = tmp_path / "app.next"
+    install.mkdir()
+    staging.mkdir()
+    (staging / "readme.txt").write_text("incomplete", encoding="utf-8")
+    record = tmp_path / "install.json"
+    record.write_text(json.dumps({"sha": "aaa", "branch": "main", "origin": "https://github.com/monobrau/work_ahk"}), encoding="utf-8")
+    pending = tmp_path / "update-pending.json"
+    pending.write_text(json.dumps({"sha": "bbb", "current": str(install), "staging": str(staging)}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    assert updatecheck.resume_pending_release() is False
+    assert pending.exists()
+    assert json.loads(record.read_text(encoding="utf-8"))["sha"] == "aaa"
+
+
+def test_finish_windows_release_leaves_old_app_when_swap_fails(tmp_path, monkeypatch):
+    install = tmp_path / "app"
+    install.mkdir()
+    (install / "keep.txt").write_text("keep", encoding="utf-8")
+    record = tmp_path / "install.json"
+    record.write_text(json.dumps({"sha": "aaa", "branch": "main", "origin": "o"}), encoding="utf-8")
+    pending = tmp_path / "update-pending.json"
+    pending.write_text(
+        json.dumps({"sha": "bbb", "current": str(install), "staging": str(tmp_path / "missing")}) + "\n",
+        encoding="utf-8",
+    )
+    logs: list[str] = []
+    monkeypatch.setattr(app_paths, "install_record_path", lambda: record)
+    monkeypatch.setattr(updatecheck, "_pending_path", lambda: pending)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(updatecheck.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(updatecheck, "_command_line_contains", lambda *_a, **_k: False)
+    monkeypatch.setattr(updatecheck, "_stop_install_holders", lambda *_a, **_k: None)
+    monkeypatch.setattr(updatecheck, "_wait_install_holders_gone", lambda *_a, **_k: None)
+    monkeypatch.setattr(updatecheck, "_update_log", lambda msg: logs.append(msg))
+    monkeypatch.setattr(updatecheck.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0))
+    monkeypatch.setattr(updatecheck.subprocess, "Popen", lambda *a, **k: mock.Mock())
+    updatecheck.finish_windows_release("1", "", str(install / "keeper.ahk"), "")
+    assert (install / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert pending.exists()
+    assert json.loads(record.read_text(encoding="utf-8"))["sha"] == "aaa"
+    assert any("fail" in line.lower() or "error" in line.lower() for line in logs)
+    assert (tmp_path / "update-error.txt").is_file()
+
+
+def test_changed_files_from_compare_treats_github_cap_as_unknown():
+    under = {"files": [{"filename": f"remote/{i}.ps1"} for i in range(299)]}
+    assert updatecheck._changed_files_from_compare(under) is not None
+    assert len(updatecheck._changed_files_from_compare(under)) == 299
+    capped = {"files": [{"filename": f"remote/{i}.ps1"} for i in range(300)]}
+    assert updatecheck._changed_files_from_compare(capped) is None
+    assert updatecheck._changed_files_from_compare({"files": []}) == []
+    assert updatecheck._changed_files_from_compare({}) is None
+
+
+def test_release_check_offers_update_when_compare_file_list_is_capped(tmp_path):
+    local = "e" * 40
+    tip = "f" * 40
+    installed, record = _https_install(tmp_path, sha=local)
+    compare = {
+        "status": "ahead",
+        "ahead_by": 1,
+        "behind_by": 0,
+        "commits": [{"commit": {"message": "Huge tree\n"}}],
+        "files": [{"filename": f"DotNetUpdate/f{i}.ps1"} for i in range(300)],
+    }
+
+    def urlopen(request, timeout=30):
+        url = request.full_url
+        if "/commits/main" in url:
+            return _url_response(json.dumps({"sha": tip}).encode())
+        if f"/compare/{local}...main" in url:
+            return _url_response(json.dumps(compare).encode())
+        raise AssertionError(url)
+
+    with _HttpsInstall(installed, record, urlopen):
+        status = updatecheck.check()
+        assert status.behind == 1 and status.head == tip
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        assert saved["sha"] == local
+        assert not saved.get("last_checked_sha")
+
+
+def test_wait_install_holders_gone_excludes_this_process(tmp_path, monkeypatch):
+    install = tmp_path / "app"
+    install.mkdir()
+    keeper = str(install / "keeper.ahk")
+    polls: list[set[int] | frozenset[int] | None] = []
+
+    def fake_lines(*, exclude_pids=None):
+        polls.append(exclude_pids)
+        # Only the helper itself would match; with exclude it looks empty.
+        if exclude_pids and os.getpid() in exclude_pids:
+            return []
+        return [f"python -c finish {keeper}"]
+
+    monkeypatch.setattr(updatecheck, "_windows_command_lines", fake_lines)
+    monkeypatch.setattr(updatecheck.time, "sleep", lambda _seconds: None)
+    updatecheck._wait_install_holders_gone(install, keeper, timeout_s=2.0, poll_s=0.1)
+    assert polls and polls[0] and os.getpid() in polls[0]

@@ -144,12 +144,12 @@ def test_autogen_paths_use_tolist_toarray():
     assert not re.search(r"return @\(\$paths\)\s*$", repair, flags=re.M)
 
 
-def test_suite_version_is_1_3_12():
+def test_suite_version_is_1_3_14():
     repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
     check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
     dotnet = DOTNET_UPDATE.read_text(encoding="ascii")
-    assert "$ScriptVersion = '1.3.12'" in repair
-    assert "suite v1.3.12" in check
+    assert "$ScriptVersion = '1.3.14'" in repair
+    assert "suite v1.3.14" in check
     assert "$ScriptVersion = '1.4.1'" in dotnet
 
 
@@ -254,3 +254,43 @@ def test_summary_and_log_wording_fixes():
     assert "(3010, reboot required)" in repair
     # iis2bleed staged / pending restart wording
     assert "staged (PendingRestart)" in repair
+
+
+def test_v1312_hardening_contracts():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "ForceRemediate" in repair
+    assert "IgnoreCompromiseGate" in repair
+    assert "0x80080005" in repair
+    assert "Get-NrHttpString" in repair
+    assert "Save-NrHttpFile" in repair
+    assert "Install-NrDismPackage" in repair
+    assert "Invoke-NrReboot" in repair
+    assert "PHASE:" in repair
+    assert "Package_for_RollupFix" in repair
+    assert "requestRouter" in check or "Application Request Routing" in check
+    assert "Test-CheckPrivateClientIp" in check
+    assert "$wc.DownloadString(" not in repair
+    assert "$wc.DownloadFile(" not in repair
+    assert "BeginDownload" in repair
+    assert "BeginInstall" in repair
+    assert "Event ID" in repair
+    assert "ProgressUrl" in repair
+    assert "SC_BATCH_PROGRESS_TOKEN" in repair
+    assert "SkipForensics" in repair
+
+
+def test_eventlog_provider_filter_and_server2016_fast_path():
+    repair = (NEMESIIS / "Repair-NemesIIS.ps1").read_text(encoding="ascii")
+    check = (NEMESIIS / "Check-NemesIIS.ps1").read_text(encoding="ascii")
+    assert "-ProviderName 'Microsoft-Windows-Eventlog'" in check
+    assert "Test-IsEventLogClearedEvent" in check
+    assert "-Id 104 -Start $Since -ProviderName 'Microsoft-Windows-Eventlog'" in check
+    assert "-Id 1102 -Start $Since -ProviderName 'Microsoft-Windows-Eventlog'" in check
+    assert "Select-NrWuOobInstallSet" in repair
+    assert "Start-NrServer2016PatchFastPath" in repair
+    assert "Stop-NrServer2016PatchFastPath" in repair
+    assert "[switch]$PauseDefenderDuringPatch" in repair
+    assert "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" in repair
+    assert "Install-NrDismPackage" in repair
+    assert "expand.exe" in repair

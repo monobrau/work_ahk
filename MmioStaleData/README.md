@@ -12,9 +12,11 @@ Sets the Windows registry mitigation for Intel **MMIO stale data** (CVE-2022-211
 
 AMD is a false positive. No write.
 
-If `FeatureSettingsOverride` is already `1`, `2`, or `3`, a disable bit is set. The script leaves it alone.
+If `FeatureSettingsOverride` already has disable bit `1`, `2`, or `3` set, the script leaves it alone.
 
-Any other existing override is also left alone. `72`, `8264`, `8388680`, and `8396872` with mask `3` count as already applied.
+Existing override `0` (Spectre v2 and Meltdown enabled) or `8` (`0x8`, SSBD only) is a strict subset of the MMIO targets. The script upgrades those values to `72`, `8264`, `8388680`, or `8396872`. Mask `3` is kept, or set if it is missing or does not cover `3`. This is the path used when Speculative Store Bypass ran first and left override `8` with mask `3`.
+
+Any other existing override is left alone. `72`, `8264`, `8388680`, and `8396872` with mask `3` count as already applied. Scan (`-CheckOnly`) reports `WOULD SET` and notes an upgrade from `0` or `8` to the target. Apply (`-Remediate`) writes the keys and logs `SET FeatureSettingsOverride 8 (0x8) -> 72` (or the matching target).
 
 The script does not reboot. The keys take effect on the next restart. The OS mitigation still needs current CPU microcode from the PC maker. On a virtual machine, the hypervisor host needs that firmware too.
 

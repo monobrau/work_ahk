@@ -1,6 +1,6 @@
 # NemesIIS on ConnectWise Automate
 
-Suite **v1.3.12**. Same download-and-run pattern as ScreenConnect: `Net.WebClient.DownloadFile` into `%ProgramData%\NemesIIS-Repair\`, then **64-bit** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`. Never use in-memory `DownloadString | iex` (Defender `Trojan:Win32/Commando.B!ml`).
+Suite **v1.3.14**. Same download-and-run pattern as ScreenConnect: `Net.WebClient.DownloadFile` into `%ProgramData%\NemesIIS-Repair\`, then **64-bit** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`. Never use in-memory `DownloadString | iex` (Defender `Trojan:Win32/Commando.B!ml`).
 
 Ready-to-paste blocks: [Automate-Commands.ps1](Automate-Commands.ps1). ScreenConnect snippets stay in [ScreenConnect-Commands.ps1](ScreenConnect-Commands.ps1).
 
@@ -27,7 +27,7 @@ Rules:
 
 - Use an **argument array** (`$argList=@(...); & $ps @argList`) so values with spaces cannot break quoting.
 - If a variable is unset, Automate may leave the literal `@ExtraSwitches@`. The bootstrap drops any token matching `^@[^@]+@$`.
-- Prefer switch names the scripts already support (`-CheckOnly`, `-Reboot`, `-SaveEvidence`, `-InterimMitigate`, `-RotateAspKeys`, ...). Valued options such as `-ConfirmHost SERVER` or `-GitHubRef <sha>` are supported: put them in `@ExtraSwitches@` as separate tokens (bootstrap appends them to `-File` args), or pass `-ExtraSwitches '-PublicFacing -ConfirmHost SERVER'` into the script (Repair/Check parse the next token as the value).
+- Prefer switch names the scripts already support (`-CheckOnly`, `-Reboot`, `-SaveEvidence`, `-InterimMitigate`, `-RotateAspKeys`, `-PauseDefenderDuringPatch`, ...). `-PauseDefenderDuringPatch` is opt-in and off by default; it only applies on Server 2016 when Defender is the active AV and Tamper Protection allows it. Valued options such as `-ConfirmHost SERVER` or `-GitHubRef <sha>` are supported: put them in `@ExtraSwitches@` as separate tokens (bootstrap appends them to `-File` args), or pass `-ExtraSwitches '-PublicFacing -ConfirmHost SERVER'` into the script (Repair/Check parse the next token as the value).
 
 ## Capturing RESULT into an Automate variable
 
