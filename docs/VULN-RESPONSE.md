@@ -321,17 +321,53 @@ For a **new tool**:
 
 ## 7. Live testing
 
-Fixes should be validated on the **Proxmox Windows Server 2016-2025 test VMs**, always starting from a **clean snapshot** before check-only and again before apply.
+Fixes should be validated on the **Proxmox Windows Server 2016-2025 test VMs**, always starting from a **clean snapshot** before check-only and again before apply. Use the script's `RESULT:` line and ProgramData log as the source of truth during a run; Automate inventory can lag (see below).
 
-**TODO (Chris):** fill in access details - Proxmox URL / cluster, which VM names map to 2016/2019/2022/2025, snapshot names to restore, credentials or jump host, and any ScreenConnect/Automate lab endpoints used for paste tests.
+### Verifying in ConnectWise Automate
+
+After updating an application, Automate will not show the new version until:
+
+1. Right-click the computer > **Software** > **Resend Software** so the Automate agent re-sends its software inventory.
+2. Wait a bit, then refresh the dataview.
+
+Until that inventory refresh lands, treat the remediation script's **`RESULT:`** line and its ProgramData log as the source of truth for whether the update succeeded.
+
+### Proxmox test VMs
+
+| VMID | Name | Role |
+| --- | --- | --- |
+| 155 | test-win2016 | Windows Server 2016 |
+| 156 | test-win2019 | Windows Server 2019 |
+| 157 | test-win2022 | Windows Server 2022 |
+| 158 | test-win2025 | Windows Server 2025 |
+
+- **Host:** Proxmox node `node-d`, storage `SSD4`.
+- **Baseline snapshots:** `fresh` -> `pre-nemesiis` (IIS installed, unpatched). **Never delete or overwrite baselines.**
+- **Access:** From Chris's Linux workstation, `ssh root@node-d` (key auth), then use `qm`. Run scripts in the guest with:
+
+  ```text
+  qm guest exec <vmid> -- powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand <UTF-16LE base64>
+  ```
+
+  Keep helper scripts under ~8 KB. Set `$ProgressPreference = 'SilentlyContinue'`.
+- **Script under test:** `Net.WebClient.DownloadFile` from `raw.githubusercontent.com` pinned to a **commit SHA** into `C:\ProgramData\<Folder>\`. Record `Get-FileHash` of the downloaded file.
+- **Long runs:** Launch detached via a wrapper that writes `Tag.log` and `Tag.exitcode`, then poll those files.
+- **Pitfall:** `SSD4` can only roll back to the **most recent** snapshot. Delete your temp snapshot (after restoring to it) before rolling back to a baseline.
+- **Patch runs:** 2016 / 2019 may reboot twice. Wait for a stable `LastBootUpTime` and for CBS `RebootPending` / WU `RebootRequired` to be false.
+- **Refusal paths:** Test from the unpatched snapshot and by planting a `RebootRequired` key; verify IIS still serves (HTTP 200) and nothing changed.
+- **Secrets / fixtures:** Generate in the guest; print only short SHA-256 fingerprints; grep outputs for planted strings; clean up and roll back after.
+- **Clock:** The 2019 guest clock was about 7 hours ahead (expect skewed timestamps in logs).
+
+### Suggested live passes
 
 Suggested live pass for a catalog product like TeamViewer:
 
-1. Restore clean snapshot.
+1. Restore a clean / baseline snapshot (never overwrite `fresh` or `pre-nemesiis`).
 2. Install an affected build (or use a snapshot that already has one).
 3. Paste **check-only** `-Product <Id>`; confirm `UPDATE_AVAILABLE` or `MANUAL` as expected; confirm `RESULT:` and ProgramData log.
 4. Restore or continue; paste **update**; confirm `UPDATED` / version >= fixed floor; confirm Host/Full identity and ClientID/config still present for corporate installs.
 5. Re-run check-only; confirm `UP_TO_DATE` and exit 0.
 6. Negative checks: absent product -> `SKIPPED_NOT_INSTALLED`; QS/portable file -> REVIEW only and file still on disk.
+7. If checking Automate's software list, Resend Software and refresh the dataview (see above).
 
-Suggested live pass for a standalone suite like NemesIIS: follow that folder's README on each Server SKU from a clean snapshot, including Check-only and Repair, and confirm RESULT / exit matrix.
+Suggested live pass for a standalone suite like NemesIIS: follow that folder's README on each Server SKU from a clean snapshot, including Check-only and Repair, and confirm RESULT / exit matrix. Use the Proxmox procedure above for access, download pinning, long-run polling, and snapshot rollback.
