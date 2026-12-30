@@ -15,9 +15,11 @@ Default allow list is the primary ID `8e1512c8736de3b9` and the ad hoc ID `fb310
 
 ## Remove
 
-`-Remediate` stops the rogue client, runs its uninstall command quietly, deletes the service, and deletes install folders whose name contains that instance ID. It also removes matching Run values, scheduled tasks, and event-provider keys.
+`-Remediate` acts only on instance IDs classified ROGUE. For each one it disables the service, clears failure-recovery restart actions, stops the service, runs a quiet MSI uninstall by product code (`msiexec /x /qn /norestart` with a log and timeout), kills leftover processes whose path belongs to that instance, deletes the service, then removes Program Files, Program Files (x86), and ProgramData folders. Locked files are retried briefly; if they stay locked they are scheduled for delete on the next reboot (`MoveFileEx`) and reported as pending reboot. The script does not reboot.
 
-Allow-listed IDs are kept. A folder an allow-listed client still uses is kept. Review hits with no instance ID are left. Event history is left. The script does not reboot.
+It also removes matching Run values, scheduled tasks, event-provider keys, leftover uninstall entries, the rogue instance LSA `Authentication Packages` entries, and the matching credential provider registration. Those registry values are backed up under `%SystemRoot%\Temp\ScreenConnectRogueHunt` before they change. Remaining artifacts are still cleaned if one step fails.
+
+Allow-listed IDs are kept. Matching uses the instance ID in the service name, ImagePath, or file path, never the product name alone. A folder an allow-listed client still uses is kept. Review hits with no instance ID are left. Event history is left.
 
 Run it from the allow-listed session. If this session is the rogue client, removal is handed to the scheduled task `RemoveRogueScClient` so it can finish after that connection drops. The log is `C:\Windows\Temp\Remove-RogueScClient.log`.
 
@@ -29,7 +31,7 @@ Run it from the allow-listed session. If this session is the rogue client, remov
 | --- | --- |
 | `0` | No IDs, or authorized IDs only (one version each). After `-Remediate`, no rogue install left. |
 | `1` | Review hits with no ID, more than one version on an ID, or event history only |
-| `2` | At least one live ROGUE install. After `-Remediate`, a rogue install is still present or the session is not elevated. |
+| `2` | At least one live ROGUE install. After `-Remediate`, a rogue install is still present (including leftovers pending reboot) or the session is not elevated. |
 
 ## What it reads
 
