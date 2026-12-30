@@ -98,7 +98,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$ScriptVersion = '1.4.0'
+$ScriptVersion = '1.4.1'
 $MinMajor = 6
 $ReleaseMetaBase = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata'
 $CatalogBase = 'https://www.catalog.update.microsoft.com'
@@ -2061,6 +2061,23 @@ function Test-DnWuOfferIsFeatureOrUpgrade {
     return $false
 }
 
+function Test-DnWuOfferSuperseded {
+    # True when this offer is an older LCU/CU already covered by a staged/installed Also= KB
+    # (Server 2016: KB5134786 is superseded by KB5143581).
+    param([string]$Title, [string[]]$KbArticleIds, $Record)
+    if (-not $Record -or -not $Record.Kbs) { return $false }
+    $ids = @($KbArticleIds | ForEach-Object { [string]$_ })
+    foreach ($row in @($FrameworkFixTable)) {
+        foreach ($also in @($row.Also)) {
+            if (-not $also) { continue }
+            if (-not $Record.Kbs.Contains([string]$also)) { continue }
+            if ($ids -contains [string]$row.Kb) { return $true }
+            if ($Title -match ("(?i)\bKB{0}\b" -f [regex]::Escape([string]$row.Kb))) { return $true }
+        }
+    }
+    return $false
+}
+
 function Find-FrameworkWuUpdates {
     param([string[]]$MissingKbs)
     $disableAccess = $null
@@ -2076,6 +2093,7 @@ function Find-FrameworkWuUpdates {
         Write-DnLog 'Windows Update: searching for .NET Framework updates...'
         $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
         $picked = New-Object System.Collections.Generic.List[object]
+        $record = Get-InstalledUpdateRecord
         for ($i = 0; $i -lt $result.Updates.Count; $i++) {
             $u = $result.Updates.Item($i)
             $title = [string]$u.Title
@@ -2084,6 +2102,10 @@ function Find-FrameworkWuUpdates {
             try { $catNames = @($u.Categories | ForEach-Object { [string]$_.Name }) } catch { }
             if (Test-DnWuOfferIsFeatureOrUpgrade -Title $title -CategoryNames $catNames) {
                 Write-DnLog ("Skipping feature update offered by Windows Update: {0}" -f $title) 'WARN'
+                continue
+            }
+            if (Test-DnWuOfferSuperseded -Title $title -KbArticleIds $ids -Record $record) {
+                Write-DnLog ("Skipping superseded LCU '{0}' because a newer staged/installed LCU already covers it." -f $title) 'WARN'
                 continue
             }
             $isMissingFix = @($ids | Where-Object { $MissingKbs -contains $_ }).Count -gt 0
@@ -2393,6 +2415,64 @@ function Get-CatalogPackageUrls {
     return $urls.ToArray()
 }
 
+function Test-DnWusaWuServiceFailure {
+    param([int64]$Code)
+    $c = [int64]$Code -band 0xFFFFFFFFL
+    return ($c -eq 0x80080005L -or $c -eq 0x8024001EL -or $c -eq 0x80070422L)
+}
+
+function Install-DnMsuViaDismCab {
+    param([Parameter(Mandatory)][string]$MsuPath, [Parameter(Mandatory)][string]$Kb)
+    $fail = [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+    $extractDir = Join-Path (Split-Path -Parent $MsuPath) ('cab-' + $Kb)
+    try {
+        if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+        $expand = Join-Path $env:SystemRoot 'System32\expand.exe'
+        Write-DnLog ("DISM fallback: extracting {0} with expand.exe..." -f (Split-Path -Leaf $MsuPath))
+        $exp = Start-Process -FilePath $expand -ArgumentList '-F:*', ('"{0}"' -f $MsuPath), ('"{0}"' -f $extractDir) -PassThru -WindowStyle Hidden
+        $null = $exp.Handle
+        if (-not $exp.WaitForExit(600000) -or $null -eq $exp.ExitCode -or $exp.ExitCode -ne 0) {
+            Write-DnLog ("DISM fallback: expand.exe failed for KB{0}." -f $Kb) 'ERROR'
+            try { if (-not $exp.HasExited) { $exp.Kill() } } catch { }
+            return $fail
+        }
+        $cabs = @(Get-ChildItem -LiteralPath $extractDir -Filter '*.cab' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '(?i)^WSUSSCAN\.cab$' } |
+            Sort-Object Length -Descending)
+        if ($cabs.Count -eq 0) {
+            Write-DnLog ("DISM fallback: no install .cab found inside the KB{0} .msu." -f $Kb) 'ERROR'
+            return $fail
+        }
+        Write-DnLog ("Installing KB{0} with DISM /Online /Add-Package /Quiet /NoRestart..." -f $Kb)
+        $dism = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\dism.exe') `
+            -ArgumentList '/Online', '/Add-Package', ('/PackagePath:"{0}"' -f $cabs[0].FullName), '/Quiet', '/NoRestart' `
+            -PassThru -WindowStyle Hidden
+        $null = $dism.Handle
+        if (-not $dism.WaitForExit(60 * 60 * 1000) -or $null -eq $dism.ExitCode) {
+            Write-DnLog ("DISM fallback timed out for KB{0}." -f $Kb) 'ERROR'
+            try { if (-not $dism.HasExited) { $dism.Kill() } } catch { }
+            return $fail
+        }
+        $code = [int64]$dism.ExitCode -band 0xFFFFFFFFL
+        Write-DnLog ("DISM fallback exit code: 0x{0:X8}" -f $code)
+        if ($code -eq 0) { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+        if ($code -eq 3010 -or $code -eq 0x80070BC2L -or $code -eq 0x00000BC2L) {
+            return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false }
+        }
+        if ($code -eq 0x00240006) { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+        Write-DnLog ("DISM fallback failed for KB{0}." -f $Kb) 'ERROR'
+        return $fail
+    }
+    catch {
+        Write-DnLog ("DISM fallback failed for KB{0}: {1}" -f $Kb, $_.Exception.Message) 'ERROR'
+        return $fail
+    }
+    finally {
+        Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-FrameworkCatalogFix {
     param([Parameter(Mandatory)][string]$Kb, [Parameter(Mandatory)][string]$Arch)
     $urls = @()
@@ -2415,9 +2495,9 @@ function Install-FrameworkCatalogFix {
         return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
     }
     $wu = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
-    if ($wu -and $wu.StartType -eq 'Disabled') {
-        Write-DnLog 'wusa needs the Windows Update service (wuauserv), and it is disabled.' 'ERROR'
-        return [pscustomobject]@{ Installed = $false; RebootRequired = $false; Failed = $true }
+    $wuDisabled = ($wu -and $wu.StartType -eq 'Disabled')
+    if ($wuDisabled) {
+        Write-DnLog 'wuauserv is disabled. Catalog install will use DISM .cab fallback instead of wusa.' 'WARN'
     }
     foreach ($url in $urls) {
         $file = Join-Path $WorkingDirectory (($url -split '/')[-1])
@@ -2426,6 +2506,11 @@ function Install-FrameworkCatalogFix {
             $wc = New-Object Net.WebClient
             $wc.Headers.Add('User-Agent', "DotNetUpdate/$ScriptVersion")
             $wc.DownloadFile($url, $file)
+            if ($wuDisabled) {
+                $dismRes = Install-DnMsuViaDismCab -MsuPath $file -Kb $Kb
+                if ($dismRes.Installed) { return $dismRes }
+                continue
+            }
             Write-DnLog ("Installing KB{0} with wusa /quiet /norestart..." -f $Kb)
             $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wusa.exe') -ArgumentList ('"{0}"' -f $file), '/quiet', '/norestart' -PassThru -WindowStyle Hidden
             # PS 5.1: touch Handle so ExitCode is populated after WaitForExit (null must not coerce to 0).
@@ -2446,6 +2531,11 @@ function Install-FrameworkCatalogFix {
             if ($code -eq 3010 -or $code -eq 0x00000BC2L) { $codeNote = ' (3010, reboot required)' }
             elseif ($code -eq 0x80070BC2L) { $codeNote = ' (0x80070BC2, reboot required)' }
             Write-DnLog ("wusa exit code: 0x{0:X8}{1}" -f $code, $codeNote)
+            if (Test-DnWusaWuServiceFailure -Code $code) {
+                Write-DnLog ("KB{0}: wusa failed with Windows Update service error 0x{1:X8}; falling back to expand.exe + DISM .cab." -f $Kb, $code) 'WARN'
+                $dismRes = Install-DnMsuViaDismCab -MsuPath $file -Kb $Kb
+                if ($dismRes.Installed) { return $dismRes }
+            }
             switch ($code) {
                 0 { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
                 3010 { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
@@ -2477,6 +2567,11 @@ function Install-FrameworkCatalogFix {
                     if ($code2 -eq 0) { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
                     if ($code2 -eq 3010 -or $code2 -eq 0x80070BC2L) { return [pscustomobject]@{ Installed = $true; RebootRequired = $true; Failed = $false } }
                     if ($code2 -eq 0x00240006) { return [pscustomobject]@{ Installed = $true; RebootRequired = $false; Failed = $false } }
+                    if (Test-DnWusaWuServiceFailure -Code $code2) {
+                        Write-DnLog ("KB{0}: wusa retry failed with Windows Update service error 0x{1:X8}; falling back to expand.exe + DISM .cab." -f $Kb, $code2) 'WARN'
+                        $dismRes = Install-DnMsuViaDismCab -MsuPath $file -Kb $Kb
+                        if ($dismRes.Installed) { return $dismRes }
+                    }
                     Write-DnLog ("wusa retry failed for KB{0}." -f $Kb) 'ERROR'
                 }
                 0x8024001EL {
@@ -2679,6 +2774,20 @@ function Invoke-DotNetFrameworkUpdate {
         # Skip catalog when a pinned floor is met (hotpatch / CU already applied). Never skip when unpinned.
         if ($filePatched -and -not $fileCheck.V4FloorUnpinned) {
             Write-DnLog ("KB{0} not listed, but System.Web.dll is already at/above floor; skipping catalog install." -f $r.Kb)
+            continue
+        }
+        $skipSuperseded = $false
+        foreach ($also in @($r.Also)) {
+            $alsoN = [string]$also
+            if (-not $alsoN) { continue }
+            if ($record.Kbs.Contains($alsoN)) { $skipSuperseded = $true }
+            foreach ($extra in @($InstalledWindowsKbs)) {
+                $n = ([string]$extra -replace '(?i)^KB', '').Trim()
+                if ($n -and ($n -eq $alsoN)) { $skipSuperseded = $true }
+            }
+        }
+        if ($skipSuperseded) {
+            Write-DnLog ("Skipping superseded catalog LCU KB{0}; a newer Also= LCU is already staged/installed." -f $r.Kb) 'WARN'
             continue
         }
         $rowFw = Get-FrameworkRowPrimaryFw -Row $r

@@ -108,6 +108,14 @@
     Optional sc-batch Bearer token for -ProgressUrl. Falls back to
     $env:SC_BATCH_PROGRESS_TOKEN. Never logged or printed.
 
+.PARAMETER PauseDefenderDuringPatch
+    Opt-in, Server 2016 (build 14393) patch installs only. Pause Microsoft Defender
+    real-time monitoring for the install, then always re-enable it in a finally block.
+    Off by default: pausing Defender on every unattended run would surprise SOC tooling,
+    trip Tamper Protection, and is a no-op on SentinelOne or other EDR hosts. When set,
+    Repair pauses Defender only if it is the active AV and Tamper Protection allows it.
+    Failures never fail the patch.
+
 .PARAMETER IgnoreSharePoint
     Allow automatic restart / key rotation even when SharePoint is detected.
 
@@ -160,6 +168,7 @@ param(
     [switch]$UpdateAndRotateOnly,
     [string]$ProgressUrl = '',
     [string]$ProgressToken = '',
+    [switch]$PauseDefenderDuringPatch,
     [switch]$NoExit,
     [switch]$Exit,
     # Automate-friendly bag of extra switch tokens (e.g. "-Reboot -SaveEvidence").
@@ -172,8 +181,9 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 
-# v1.3.13: Write-NrPhase writes only to host/log/progress; Get-NrRepoScript returns one script string.
-$ScriptVersion = '1.3.13'
+# v1.3.14: Eventlog-only System 104 / Security 1102; Server 2016 High Performance power
+# plan during patch installs; SSU then latest LCU (skip superseded LCU); opt-in Defender pause.
+$ScriptVersion = '1.3.14'
 $script:NrStrongCompromise = $false
 $script:NrCompromiseSummary = 'not run'
 $script:NrMutex = $null
@@ -181,6 +191,8 @@ $script:NrSingleInstanceName = 'Global\NemesIIS-Repair-1.3'
 $script:NrLastResultLine = $null
 $script:NrLogFile = $null
 $script:NrLogWriter = $null
+$script:NrPatchFastPath = $null
+$script:NrHighPerformanceScheme = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
 
 function Resolve-NrAutomateText {
     # ConnectWise Automate substitutes @Var@; missing vars can leave the literal token.
@@ -229,6 +241,7 @@ function Set-NrExtraSwitchFlags {
             '(?i)^-?IgnoreCompromiseGate$' { $name = 'IgnoreCompromiseGate' }
             '(?i)^-?SkipForensics$' { $name = 'SkipForensics' }
             '(?i)^-?UpdateAndRotateOnly$' { $name = 'UpdateAndRotateOnly' }
+            '(?i)^-?PauseDefenderDuringPatch$' { $name = 'PauseDefenderDuringPatch' }
             '(?i)^-?IgnoreExchange$' { $name = 'IgnoreExchange' }
             '(?i)^-?IgnoreRds$' { $name = 'IgnoreRds' }
             '(?i)^-?IgnoreCluster$' { $name = 'IgnoreCluster' }
@@ -1680,6 +1693,89 @@ function Test-NrWuOfferLooksLikeCumulativeOrKb {
     return $false
 }
 
+function Test-NrWuOfferIsSsu {
+    param([string]$Title)
+    return ([string]$Title -match '(?i)Servicing Stack')
+}
+
+function Get-NrWuOfferMonth {
+    param([string]$Title)
+    if ([string]$Title -match '^(\d{4}-\d{2})\b') { return $Matches[1] }
+    if ([string]$Title -match '(\d{4}-\d{2}) Cumulative Update') { return $Matches[1] }
+    return ''
+}
+
+function Get-NrWuOfferKb {
+    param($Update)
+    try {
+        $ids = @($Update.KBArticleIDs | ForEach-Object { [string]$_ } | Where-Object { $_ })
+        if ($ids.Count -gt 0) { return [string]$ids[0] }
+    } catch { }
+    $title = ''
+    try { $title = [string]$Update.Title } catch { $title = [string]$Update }
+    if ($title -match 'KB(\d{6,8})') { return $Matches[1] }
+    return ''
+}
+
+function Select-NrWuOobInstallSet {
+    # SSU-first: keep servicing-stack offers, then only the newest LCU/CU. Never keep an
+    # older/superseded LCU after a newer LCU is already in the set (Server 2016 example:
+    # KB5134786 must not be queued after KB5143581).
+    param(
+        [object[]]$Updates,
+        [string[]]$TargetKbs = @()
+    )
+    $ssu = New-Object System.Collections.Generic.List[object]
+    $lcu = New-Object System.Collections.Generic.List[object]
+    foreach ($u in @($Updates)) {
+        if (-not $u) { continue }
+        $title = [string]$u.Title
+        if (Test-NrWuOfferIsSsu -Title $title) { [void]$ssu.Add($u) }
+        else { [void]$lcu.Add($u) }
+    }
+    $keepLcu = @()
+    if ($lcu.Count -gt 0) {
+        $best = $null
+        $bestMonth = ''
+        $bestKb = 0
+        $bestIsTarget = $false
+        foreach ($u in $lcu) {
+            $title = [string]$u.Title
+            $month = Get-NrWuOfferMonth -Title $title
+            $kbText = Get-NrWuOfferKb -Update $u
+            $kbNum = 0
+            [void][int]::TryParse($kbText, [ref]$kbNum)
+            $isTarget = $false
+            foreach ($t in @($TargetKbs)) {
+                if ($t -and ($kbText -eq [string]$t)) { $isTarget = $true; break }
+            }
+            $take = $false
+            if (-not $best) { $take = $true }
+            elseif ($month -and $bestMonth -and ($month -gt $bestMonth)) { $take = $true }
+            elseif ($month -eq $bestMonth -or (-not $month -and -not $bestMonth)) {
+                if ($isTarget -and -not $bestIsTarget) { $take = $true }
+                elseif ($isTarget -eq $bestIsTarget -and $kbNum -gt $bestKb) { $take = $true }
+            }
+            elseif (-not $bestMonth -and $month) { $take = $true }
+            if ($take) {
+                $best = $u
+                $bestMonth = $month
+                $bestKb = $kbNum
+                $bestIsTarget = $isTarget
+            }
+        }
+        if ($best) { $keepLcu = @($best) }
+        foreach ($u in $lcu) {
+            if ($best -and ([object]::ReferenceEquals($u, $best) -or ([string]$u.Title -eq [string]$best.Title))) { continue }
+            Write-NrLog ("Skipping superseded LCU/CU '{0}' because a newer LCU is already selected." -f $u.Title) 'WARN'
+        }
+    }
+    $ordered = New-Object System.Collections.Generic.List[object]
+    foreach ($u in $ssu) { [void]$ordered.Add($u) }
+    foreach ($u in $keepLcu) { [void]$ordered.Add($u) }
+    return $ordered.ToArray()
+}
+
 function Test-NrWuOobOfferAcceptable {
     # Whether a WU Software update is an acceptable OOB/later-CU candidate (not a feature upgrade).
     param(
@@ -1830,7 +1926,8 @@ function Find-NrOobWuUpdates {
             if ($decision.SkipLog) { Write-NrLog $decision.SkipLog 'WARN' }
             if ($decision.Accept) { $picked.Add($u) | Out-Null }
         }
-        return [pscustomobject]@{ Session = $session; Updates = $picked.ToArray() }
+        $selected = @(Select-NrWuOobInstallSet -Updates $picked.ToArray() -TargetKbs $Kbs)
+        return [pscustomobject]@{ Session = $session; Updates = $selected }
     }
     catch {
         $msg = [string]$_.Exception.Message
@@ -2285,6 +2382,124 @@ function Clear-NrStagedPackageFolders {
         }
         catch {
             Write-NrLog ("Could not clean staged path {0}: {1}" -f $item.Name, $_.Exception.Message) 'WARN'
+        }
+    }
+}
+
+function Get-NrActivePowerSchemeGuid {
+    try {
+        $exe = Join-Path $env:windir 'System32\powercfg.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { return $null }
+        $out = & $exe /getactivescheme 2>&1 | Out-String
+        if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
+            return $Matches[1].ToLowerInvariant()
+        }
+    } catch { }
+    return $null
+}
+
+function Start-NrServer2016PatchFastPath {
+    # Best-effort Server 2016 patch window helpers. Never throw; never fail the patch.
+    param($Os, [switch]$PauseDefender)
+    $state = [pscustomobject]@{
+        Applied             = $false
+        OriginalScheme      = $null
+        PowerChanged        = $false
+        DefenderPaused      = $false
+        DefenderWasDisabled = $false
+    }
+    if (-not $Os -or [int]$Os.Build -ne 14393) { return $state }
+    $state.Applied = $true
+    try {
+        $orig = Get-NrActivePowerSchemeGuid
+        $state.OriginalScheme = $orig
+        $hp = [string]$script:NrHighPerformanceScheme
+        if ($orig -and ($orig -eq $hp)) {
+            Write-NrLog 'Server 2016 patch fast-path: High Performance power scheme already active.'
+        }
+        elseif ($orig) {
+            $exe = Join-Path $env:windir 'System32\powercfg.exe'
+            & $exe /setactive $hp | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $state.PowerChanged = $true
+                Write-NrLog ("Server 2016 patch fast-path: switched power scheme to High Performance (was {0})." -f $orig)
+            }
+            else {
+                Write-NrLog 'Server 2016 patch fast-path: powercfg could not switch to High Performance; continuing with the current scheme.' 'WARN'
+            }
+        }
+        else {
+            Write-NrLog 'Server 2016 patch fast-path: could not read the active power scheme; leaving powercfg unchanged.' 'WARN'
+        }
+    }
+    catch {
+        Write-NrLog ("Server 2016 patch fast-path: powercfg skipped ({0})." -f $_.Exception.Message) 'WARN'
+    }
+    if ($PauseDefender) {
+        try {
+            if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+                Write-NrLog 'PauseDefenderDuringPatch: Defender cmdlets are not available (another AV/EDR is likely active). Skipping.' 'WARN'
+            }
+            else {
+                $st = Get-MpComputerStatus -ErrorAction Stop
+                $tamper = $false
+                try { $tamper = [bool]$st.IsTamperProtected } catch { }
+                $amOn = $false
+                try { $amOn = [bool]$st.AMServiceEnabled } catch { }
+                $mode = ''
+                try { $mode = [string]$st.AMRunningMode } catch { }
+                if (-not $amOn -or ($mode -and ($mode -notmatch '(?i)^Normal$'))) {
+                    Write-NrLog ("PauseDefenderDuringPatch: Defender is not the active AV (AMServiceEnabled={0} AMRunningMode={1}). Skipping." -f $amOn, $mode) 'WARN'
+                }
+                elseif ($tamper) {
+                    Write-NrLog 'PauseDefenderDuringPatch: Tamper Protection is on; leaving Defender real-time monitoring unchanged.' 'WARN'
+                }
+                else {
+                    $pref = Get-MpPreference -ErrorAction Stop
+                    $state.DefenderWasDisabled = [bool]$pref.DisableRealtimeMonitoring
+                    if ($state.DefenderWasDisabled) {
+                        Write-NrLog 'PauseDefenderDuringPatch: Defender real-time monitoring was already disabled.'
+                    }
+                    else {
+                        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                        $state.DefenderPaused = $true
+                        Write-NrLog 'PauseDefenderDuringPatch: paused Defender real-time monitoring for the Server 2016 patch install.'
+                    }
+                }
+            }
+        }
+        catch {
+            Write-NrLog ("PauseDefenderDuringPatch: could not pause Defender ({0}). Continuing patch." -f $_.Exception.Message) 'WARN'
+        }
+    }
+    return $state
+}
+
+function Stop-NrServer2016PatchFastPath {
+    param($State)
+    if (-not $State -or -not $State.Applied) { return }
+    if ($State.DefenderPaused) {
+        try {
+            Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            Write-NrLog 'PauseDefenderDuringPatch: re-enabled Defender real-time monitoring.'
+        }
+        catch {
+            Write-NrLog ("PauseDefenderDuringPatch: failed to re-enable Defender real-time monitoring ({0})." -f $_.Exception.Message) 'WARN'
+        }
+    }
+    if ($State.PowerChanged -and $State.OriginalScheme) {
+        try {
+            $exe = Join-Path $env:windir 'System32\powercfg.exe'
+            & $exe /setactive $State.OriginalScheme | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-NrLog ("Server 2016 patch fast-path: restored power scheme {0}." -f $State.OriginalScheme)
+            }
+            else {
+                Write-NrLog ("Server 2016 patch fast-path: could not restore power scheme {0}." -f $State.OriginalScheme) 'WARN'
+            }
+        }
+        catch {
+            Write-NrLog ("Server 2016 patch fast-path: power scheme restore skipped ({0})." -f $_.Exception.Message) 'WARN'
         }
     }
 }
@@ -4726,6 +4941,9 @@ if (-not $CheckOnly) {
     else {
         Write-NrLog ("Disk-space preflight OK: ~{0} GB free (need ~{1} GB)." -f $disk.FreeGb, $disk.NeedGb)
     }
+    if (-not $AspKeysOnly -and -not $diskSkip -and [int]$os.Build -eq 14393) {
+        $script:NrPatchFastPath = Start-NrServer2016PatchFastPath -Os $os -PauseDefender:$PauseDefenderDuringPatch
+    }
     # Only log/install SSU prerequisites on the OS they apply to (no n/a spam on other builds).
     if ([int]$os.Build -eq 14393) {
         $ssu = Test-NrServer2016Ssu -Os $os -Record $record
@@ -4807,12 +5025,25 @@ else {
         if ($wu -and $wu.Updates.Count) {
             foreach ($u in $wu.Updates) { Write-NrLog ("Windows Update offers: {0}" -f $u.Title) }
             try {
-                $res = Install-NrWuUpdates -Session $wu.Session -Updates $wu.Updates
-                if ($res.Failed -and -not $res.Succeeded) { $failed = $true }
-                if ($res.Succeeded -and $res.RebootRequired) { 
-                    $restartNeeded = $true
-                    $thisRunInstalledWithReboot = $true
-                    $oobKbInstalled = $true
+                $ssuWu = @($wu.Updates | Where-Object { Test-NrWuOfferIsSsu -Title ([string]$_.Title) })
+                $lcuWu = @($wu.Updates | Where-Object { -not (Test-NrWuOfferIsSsu -Title ([string]$_.Title)) })
+                if ($ssuWu.Count -gt 0) {
+                    Write-NrLog ("Windows Update: installing {0} servicing-stack update(s) before the LCU." -f $ssuWu.Count)
+                    $res = Install-NrWuUpdates -Session $wu.Session -Updates $ssuWu
+                    if ($res.Failed -and -not $res.Succeeded) { $failed = $true }
+                    if ($res.Succeeded -and $res.RebootRequired) {
+                        $restartNeeded = $true
+                        $thisRunInstalledWithReboot = $true
+                    }
+                }
+                if ($lcuWu.Count -gt 0) {
+                    $res = Install-NrWuUpdates -Session $wu.Session -Updates $lcuWu
+                    if ($res.Failed -and -not $res.Succeeded) { $failed = $true }
+                    if ($res.Succeeded -and $res.RebootRequired) {
+                        $restartNeeded = $true
+                        $thisRunInstalledWithReboot = $true
+                        $oobKbInstalled = $true
+                    }
                 }
             }
             catch { Write-NrLog ("Windows Update install failed: {0}" -f $_.Exception.Message) 'ERROR'; $failed = $true }
@@ -5240,5 +5471,6 @@ Complete-NemesIISRepair $finalCode
 return
 
 } finally {
+    try { Stop-NrServer2016PatchFastPath -State $script:NrPatchFastPath } catch { }
     Release-NrSingleInstance
 }

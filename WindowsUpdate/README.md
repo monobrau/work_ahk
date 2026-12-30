@@ -22,6 +22,12 @@ Windows Server and domain controllers exit immediately (`5`) and do not
 change services or search. The launcher adds `-AllowServer` only when
 **Allow Windows Server** is checked and the copy confirmation is accepted.
 
+Quality installs keep the latest servicing-stack update and the latest OS
+cumulative update, install the SSU first, and skip older/superseded LCUs.
+On Server 2016 (build 14393) a quality install also switches to the High
+Performance power plan for the install and restores the original scheme
+afterward. `powercfg` failures never fail the run.
+
 ## Pre-check
 
 Scan and Apply always run a pre-check:
@@ -90,6 +96,7 @@ the install.
 | `-Reboot` | Auto-reboot when required |
 | `-Force` | Include Preview; continue after non-critical pre-check Fail |
 | `-AllowServer` | Run on Windows Server / domain controller. Omitted snippets exit `5` |
+| `-PauseDefenderDuringPatch` | Opt-in, Server 2016 quality installs only. Pause Defender real-time monitoring during the install and always re-enable it afterward. Off by default |
 | `-NoExit` | Keep the host open (Backstage). Accepted so the launcher does not fail |
 | `-Exit` | Exit with a status code (Commands) |
 

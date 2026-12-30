@@ -1,12 +1,12 @@
 # DotNetUpdate
 
-Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** components to the latest security release. Script **v1.4.0** (NemesIIS still calls `-FrameworkOnly`); live-tested with NemesIIS on Windows Server **2016, 2019, 2022, and 2025**.
+Silently patch **.NET Framework** (including ASP.NET) and installed **.NET 6+** components to the latest security release. Script **v1.4.1** (NemesIIS still calls `-FrameworkOnly`); live-tested with NemesIIS on Windows Server **2016, 2019, 2022, and 2025**.
 
 ## .NET Framework 3.5 / 4.x (ASP.NET)
 
 - Installs the .NET Framework updates Windows Update offers. Previews are skipped.
 - Then checks the December 2026 security update for **CVE-2026-142748** (ASP.NET runtime compilation, remote code execution) for this exact Windows build and .NET Framework version. Build **28000** is Windows 11 26H1 only. A later build such as 29000 / 27H2 is not given the 26H1 KBs.
-- When Windows Update did not install the update, the script looks up the current monthly .NET Framework cumulative update for that build, architecture, and Framework family in the Microsoft Update Catalog (search HTML or structured metadata). A newer month at or after 2026-12 is installed first. If that package fails, it falls back to the December 2026 floor KB and installs it with `wusa /quiet /norestart`.
+- When Windows Update did not install the update, the script looks up the current monthly .NET Framework cumulative update for that build, architecture, and Framework family in the Microsoft Update Catalog (search HTML or structured metadata). A newer month at or after 2026-12 is installed first. If that package fails, it falls back to the December 2026 floor KB and installs it with `wusa /quiet /norestart`. If `wusa` fails with a Windows Update service error such as `0x80080005`, the script extracts the `.cab` with `expand.exe` and installs it with DISM. A superseded LCU (Server 2016 `KB5134786` after `KB5143581`) is not queued.
 - A later month's .NET Framework update for the **same 4.x family** also counts as patched. A **Preview** title and a **3.5-only** title do not satisfy a 4.8 or 4.8.1 cumulative update. A 4.8 title does not satisfy a 4.8.1 row.
 - Does not reboot. The fix finishes after a restart. When the security update is installed/staged and a reboot is pending, returns exit `3` (`PendingRestart`) even if `System.Web.dll` on disk is still the pre-reboot version (so NemesIIS `-Reboot` can fire). That is not `NEEDS_REVIEW`.
 - **`-CheckOnly`:** skips the live Windows Update search when CVE-2026-142748 is already verified patched by KB/UBR (avoids multi-minute WU scans on already-patched hosts).
@@ -51,7 +51,7 @@ Also wired into [VulnSoftwareUpdate](../VulnSoftwareUpdate/) as catalog id `DotN
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','DotNetUpdate-bootstrap/1.4.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/DotNetUpdate/Update-DotNetRuntimes.ps1?ref=main'); & ([scriptblock]::Create($script)) -CheckOnly -Exit
+$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','DotNetUpdate-bootstrap/1.4.1'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/DotNetUpdate/Update-DotNetRuntimes.ps1?ref=main'); & ([scriptblock]::Create($script)) -CheckOnly -Exit
 ```
 
 Update (no `-CheckOnly`):
@@ -60,7 +60,7 @@ Update (no `-CheckOnly`):
 #!ps
 #timeout=1800000
 #maxlength=200000
-$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','DotNetUpdate-bootstrap/1.4.0'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/DotNetUpdate/Update-DotNetRuntimes.ps1?ref=main'); & ([scriptblock]::Create($script)) -Exit
+$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $wc=New-Object Net.WebClient; $wc.Headers.Add('User-Agent','DotNetUpdate-bootstrap/1.4.1'); $wc.Headers.Add('Accept','application/vnd.github.raw'); $script=$wc.DownloadString('https://api.github.com/repos/monobrau/work_ahk/contents/DotNetUpdate/Update-DotNetRuntimes.ps1?ref=main'); & ([scriptblock]::Create($script)) -Exit
 ```
 
 Exit codes (unchanged for callers that already treat `2` as "not all-clear"):
