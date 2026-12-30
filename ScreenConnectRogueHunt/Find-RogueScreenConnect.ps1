@@ -80,6 +80,7 @@ $ScPattern = 'ScreenConnect|ConnectWise ?Control|[?&]e=(Access|Support|Meeting)&
 $ById = @{}
 $NoIdSet = New-Object 'System.Collections.Generic.HashSet[string]'
 $LiveIds = New-Object 'System.Collections.Generic.HashSet[string]'
+$script:ScPendingReboot = New-Object System.Collections.Generic.List[string]
 
 function Test-ScShouldExitProcess {
     if ($NoExit) { return $false }
@@ -265,7 +266,10 @@ function Get-ScMatchingServices {
             [Microsoft.Win32.RegistryHive]::LocalMachine,
             [Microsoft.Win32.RegistryView]::Registry64)
         $svcRoot = $hklm64.OpenSubKey('SYSTEM\CurrentControlSet\Services')
-        if (-not $svcRoot) { return @() }
+        if (-not $svcRoot) {
+            Write-Host "Service lookup for $Id found no Services key."
+            return $list.ToArray()
+        }
         foreach ($name in $svcRoot.GetSubKeyNames()) {
             $k = $svcRoot.OpenSubKey($name)
             if (-not $k) { continue }
@@ -280,8 +284,14 @@ function Get-ScMatchingServices {
         }
         $svcRoot.Close()
     }
-    catch { }
-    return @($list)
+    catch {
+        Write-Host "Service lookup for $Id failed: $($_.Exception.Message)"
+    }
+    try { return $list.ToArray() }
+    catch {
+        Write-Host "Service lookup for $Id could not return results: $($_.Exception.Message)"
+        return @()
+    }
 }
 
 function Get-ScMatchingArp {
@@ -326,7 +336,9 @@ function Get-ScMatchingArp {
             }
             $base.Close()
         }
-        catch { }
+        catch {
+            Write-Host "Uninstall lookup for $Id failed in view ${view}: $($_.Exception.Message)"
+        }
     }
     try {
         $hkUsers = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
@@ -363,8 +375,14 @@ function Get-ScMatchingArp {
         }
         $hkUsers.Close()
     }
-    catch { }
-    return @($list)
+    catch {
+        Write-Host "Uninstall lookup for $Id failed in user hives: $($_.Exception.Message)"
+    }
+    try { return $list.ToArray() }
+    catch {
+        Write-Host "Uninstall lookup for $Id could not return results: $($_.Exception.Message)"
+        return @()
+    }
 }
 
 function Test-ScDirUsedByAllowed {
@@ -468,11 +486,7 @@ function Invoke-ScUninstallCommand {
         return 1
     }
     if ($CommandLine -match '(?i)msiexec(?:\.exe)?"?\s+/(?:x|i)\s*(\{[0-9a-fA-F-]+\})') {
-        $guid = $Matches[1]
-        $msiexec = Get-ScNativePath 'msiexec.exe'
-        Write-Host "msiexec /X$guid /qn /norestart"
-        $proc = Start-Process -FilePath $msiexec -ArgumentList @("/X$guid", '/qn', '/norestart') -PassThru -WindowStyle Hidden
-        return (Wait-ScProcess -Process $proc -Seconds 180)
+        return (Invoke-ScMsiUninstall -ProductCode $Matches[1] -Id 'unknown')
     }
     $exe = $null
     $rest = ''
@@ -700,6 +714,412 @@ function Add-ScDirTarget {
     [void]$Set.Add($full)
 }
 
+function Get-ScMsiProductCode {
+    param($Hit)
+    if (-not $Hit) { return $null }
+    $leaf = [string]$Hit.SubKey
+    if ($leaf -match '(\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})\s*$') {
+        return $Matches[1]
+    }
+    foreach ($cmd in @($Hit.QuietUninstallString, $Hit.UninstallString)) {
+        if ([string]$cmd -match '(?i)msiexec(?:\.exe)?"?\s+/(?:x|i)\s*(\{[0-9a-fA-F-]+\})') {
+            return $Matches[1]
+        }
+        if ([string]$cmd -match '(\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})') {
+            return $Matches[1]
+        }
+    }
+    return $null
+}
+
+function Invoke-ScMsiUninstall {
+    param([string]$ProductCode, [string]$Id)
+    if ([string]::IsNullOrWhiteSpace($ProductCode)) { return 1 }
+    if ($ProductCode -notmatch '^\{[0-9a-fA-F-]+\}$') {
+        if ($ProductCode -match '(\{[0-9a-fA-F-]+\})') { $ProductCode = $Matches[1] }
+        else {
+            Write-Host "Unrecognized MSI product code: $ProductCode"
+            return 1
+        }
+    }
+    if (Test-ScAllowedText $ProductCode) {
+        Write-Host 'Skipped an MSI product code that names an allow-listed instance.'
+        return 1
+    }
+    $msiexec = Get-ScNativePath 'msiexec.exe'
+    $safeId = ($Id -replace '[^0-9a-fA-F]', '')
+    if ([string]::IsNullOrWhiteSpace($safeId)) { $safeId = 'unknown' }
+    $log = Join-Path $env:SystemRoot ("Temp\ScreenConnectRogueHunt-$safeId-uninstall.log")
+    Write-Host "msiexec /x $ProductCode /qn /norestart /l*v $log"
+    $proc = Start-Process -FilePath $msiexec -ArgumentList @('/x', $ProductCode, '/qn', '/norestart', '/l*v', $log) -PassThru -WindowStyle Hidden
+    return (Wait-ScProcess -Process $proc -Seconds 180)
+}
+
+function Clear-ScServiceFailureActions {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return }
+    if (Test-ScAllowedText $Name) {
+        Write-Host "Refusing to change failure actions for allow-listed service $Name"
+        return
+    }
+    $sc = Get-ScNativePath 'sc.exe'
+    $cmd = Get-ScNativePath 'cmd.exe'
+    $quoted = '"' + $Name.Replace('"', '') + '"'
+    Write-Host "Clearing failure recovery restart actions for $Name"
+    try {
+        & $cmd /c "`"$sc`" failure $quoted reset= 0 actions= `"`"" | Out-Null
+    }
+    catch {
+        Write-Host "Could not clear failure actions for ${Name}: $($_.Exception.Message)"
+    }
+}
+
+function Initialize-ScNativeMethods {
+    if ('ScRogueHuntNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ScRogueHuntNative {
+    public const int MOVEFILE_DELAY_UNTIL_REBOOT = 0x4;
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, int dwFlags);
+}
+'@
+}
+
+function Register-ScDeleteOnReboot {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return $true }
+    try { Initialize-ScNativeMethods }
+    catch {
+        Write-Host "Could not load MoveFileEx: $($_.Exception.Message)"
+        return $false
+    }
+    $ok = $false
+    try {
+        $ok = [ScRogueHuntNative]::MoveFileEx($Path, $null, [ScRogueHuntNative]::MOVEFILE_DELAY_UNTIL_REBOOT)
+    }
+    catch {
+        Write-Host "MoveFileEx failed for ${Path}: $($_.Exception.Message)"
+        return $false
+    }
+    if ($ok) {
+        if (-not $script:ScPendingReboot.Contains($Path)) { [void]$script:ScPendingReboot.Add($Path) }
+        Write-Host "Pending reboot: scheduled delete of $Path"
+        return $true
+    }
+    $err = 0
+    try { $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error() } catch { }
+    Write-Host "Could not schedule pending reboot delete for $Path (Win32 $err)"
+    return $false
+}
+
+function Remove-ScPathWithRetry {
+    param([string]$Path, [string]$Id, [switch]$Directory)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return }
+    if ($Directory) {
+        if (-not (Test-ScSafeDeleteDir -Dir $Path -Id $Id -ServiceImage)) { return }
+        if (Test-ScDirUsedByAllowed $Path) {
+            Write-Host "Keeping folder $Path because an allow-listed client uses it."
+            return
+        }
+    }
+    else {
+        if (-not (Test-ScSafeDeleteFile $Path) -and -not (Test-ScIdToken $Path $Id)) { return }
+        if (Test-ScAllowedText $Path) { return }
+    }
+    Write-Host "Removing $(if ($Directory) { 'folder' } else { 'file' }) $Path"
+    $attempt = 0
+    while ($attempt -lt 5 -and (Test-Path -LiteralPath $Path)) {
+        $attempt++
+        try {
+            if ($Directory) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Continue }
+            else { Remove-Item -LiteralPath $Path -Force -ErrorAction Continue }
+        }
+        catch { Write-Host $_.Exception.Message }
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+        if ($Directory) {
+            $attrib = Get-ScNativePath 'attrib.exe'
+            try { & $attrib -R -S -H "$Path\*" /S /D | Out-Null } catch { }
+        }
+        Start-Sleep -Seconds 2
+    }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Write-Host "Still locked after retries: $Path"
+    if ($Directory) {
+        Get-ChildItem -LiteralPath $Path -Force -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object { $_.FullName.Length } -Descending |
+            ForEach-Object {
+                if (Test-ScAllowedText $_.FullName) { return }
+                [void](Register-ScDeleteOnReboot -Path $_.FullName)
+            }
+    }
+    [void](Register-ScDeleteOnReboot -Path $Path)
+}
+
+function Backup-ScRegistryPath {
+    param([string]$RegPath, [string]$OutFile)
+    $reg = Get-ScNativePath 'reg.exe'
+    try {
+        $parent = Split-Path -Path $OutFile -Parent
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        & $reg export $RegPath $OutFile /y | Out-Null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile)) {
+            Write-Host "Backed up $RegPath to $OutFile"
+            return $true
+        }
+        Write-Host "Backup of $RegPath exited $LASTEXITCODE"
+        return $false
+    }
+    catch {
+        Write-Host "Backup of $RegPath failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Test-ScLsaEntryForId {
+    param([string]$Entry, [string]$Id)
+    if ([string]::IsNullOrWhiteSpace($Entry) -or [string]::IsNullOrWhiteSpace($Id)) { return $false }
+    if (Test-ScAllowedText $Entry) { return $false }
+    if (Test-ScIdToken $Entry $Id) { return $true }
+    $leaf = $Entry
+    try { $leaf = Split-Path -Path $Entry.Trim().Trim('"') -Leaf } catch { }
+    if ($leaf -notmatch $ScPattern -and $Entry -notmatch $ScPattern) { return $false }
+    $foundRogue = $false
+    $foundAllowed = $false
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $rogueDll = Join-Path (Join-Path $root "ScreenConnect Client ($Id)") $leaf
+        if (Test-Path -LiteralPath $rogueDll) { $foundRogue = $true }
+        foreach ($allowed in $AllowedInstanceIds) {
+            $allowedDll = Join-Path (Join-Path $root "ScreenConnect Client ($allowed)") $leaf
+            if (Test-Path -LiteralPath $allowedDll) { $foundAllowed = $true }
+        }
+    }
+    if ($foundRogue -and -not $foundAllowed) { return $true }
+    return $false
+}
+
+function Get-ScLsaPackageHits {
+    param([string]$Id)
+    $hits = New-Object System.Collections.Generic.List[object]
+    $paths = @(
+        'SYSTEM\CurrentControlSet\Control\Lsa',
+        'SYSTEM\ControlSet001\Control\Lsa',
+        'SYSTEM\ControlSet002\Control\Lsa'
+    )
+    try {
+        $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+            [Microsoft.Win32.RegistryHive]::LocalMachine,
+            [Microsoft.Win32.RegistryView]::Registry64)
+        foreach ($rel in $paths) {
+            $k = $hklm.OpenSubKey($rel)
+            if (-not $k) { continue }
+            $vals = @($k.GetValue('Authentication Packages'))
+            $k.Close()
+            foreach ($entry in $vals) {
+                $blob = [string]$entry
+                if ([string]::IsNullOrWhiteSpace($blob)) { continue }
+                if (-not (Test-ScLsaEntryForId -Entry $blob -Id $Id)) { continue }
+                [void]$hits.Add([pscustomobject]@{ Path = $rel; Value = $blob })
+            }
+        }
+        $hklm.Close()
+    }
+    catch {
+        Write-Host "LSA Authentication Packages lookup for $Id failed: $($_.Exception.Message)"
+    }
+    return $hits.ToArray()
+}
+
+function Remove-ScLsaPackages {
+    param([string]$Id)
+    $id = $Id.ToLower()
+    if ($AllowedInstanceIds -contains $id) {
+        Write-Host "Refusing to change LSA packages for allow-listed $id"
+        return
+    }
+    $hits = @(Get-ScLsaPackageHits -Id $id)
+    if ($hits.Count -eq 0) { return }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $backupRoot = Join-Path $env:SystemRoot "Temp\ScreenConnectRogueHunt"
+    $backed = @{}
+    foreach ($hit in $hits) {
+        if ($backed.ContainsKey($hit.Path)) { continue }
+        $out = Join-Path $backupRoot ("Lsa-$id-$stamp-" + ($hit.Path -replace '[\\:]', '_') + '.reg')
+        $regPath = "HKLM\$($hit.Path)"
+        if (-not (Backup-ScRegistryPath -RegPath $regPath -OutFile $out)) {
+            Write-Host "Skipping LSA change for $($hit.Path) because backup failed."
+            $backed[$hit.Path] = $false
+        }
+        else { $backed[$hit.Path] = $true }
+    }
+    try {
+        $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+            [Microsoft.Win32.RegistryHive]::LocalMachine,
+            [Microsoft.Win32.RegistryView]::Registry64)
+        foreach ($rel in @($backed.Keys)) {
+            if (-not $backed[$rel]) { continue }
+            $k = $hklm.OpenSubKey($rel, $true)
+            if (-not $k) { continue }
+            $vals = @($k.GetValue('Authentication Packages'))
+            $keep = New-Object System.Collections.Generic.List[string]
+            $changed = $false
+            foreach ($entry in $vals) {
+                $blob = [string]$entry
+                if ([string]::IsNullOrWhiteSpace($blob)) { continue }
+                if (Test-ScLsaEntryForId -Entry $blob -Id $id) {
+                    Write-Host "Removing LSA Authentication Package $blob"
+                    $changed = $true
+                    continue
+                }
+                [void]$keep.Add($blob)
+            }
+            if ($changed) {
+                if ($keep.Count -eq 0) { [void]$keep.Add('msv1_0') }
+                $k.SetValue('Authentication Packages', $keep.ToArray(), [Microsoft.Win32.RegistryValueKind]::MultiString)
+            }
+            $k.Close()
+        }
+        $hklm.Close()
+    }
+    catch {
+        Write-Host "LSA Authentication Packages cleanup for $id failed: $($_.Exception.Message)"
+    }
+}
+
+function Get-ScCredentialProviderHits {
+    param([string]$Id)
+    $hits = New-Object System.Collections.Generic.List[object]
+    $roots = @(
+        'SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers',
+        'SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Provider Filters'
+    )
+    foreach ($view in @(
+            [Microsoft.Win32.RegistryView]::Registry64,
+            [Microsoft.Win32.RegistryView]::Registry32
+        )) {
+        try {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+            foreach ($rootPath in $roots) {
+                $root = $base.OpenSubKey($rootPath)
+                if (-not $root) { continue }
+                foreach ($guid in @($root.GetSubKeyNames())) {
+                    $k = $root.OpenSubKey($guid)
+                    if (-not $k) { continue }
+                    $display = [string]$k.GetValue('')
+                    $k.Close()
+                    $dll = ''
+                    foreach ($clsidRel in @(
+                            "SOFTWARE\Classes\CLSID\$guid\InprocServer32",
+                            "SOFTWARE\WOW6432Node\Classes\CLSID\$guid\InprocServer32"
+                        )) {
+                        $ck = $base.OpenSubKey($clsidRel)
+                        if (-not $ck) { continue }
+                        $dll = "$dll $([string]$ck.GetValue('')) $([string]$ck.GetValue('CodeBase'))"
+                        $ck.Close()
+                    }
+                    $blob = "$guid $display $dll $rootPath"
+                    if (Test-ScAllowedText $blob) { continue }
+                    if (-not (Test-ScIdToken $blob $Id)) { continue }
+                    [void]$hits.Add([pscustomobject]@{
+                            Guid     = $guid
+                            Display  = $display
+                            Dll      = $dll.Trim()
+                            Root     = $rootPath
+                            View     = $view
+                            Blob     = $blob
+                        })
+                }
+                $root.Close()
+            }
+            $base.Close()
+        }
+        catch {
+            Write-Host "Credential provider lookup for $Id failed: $($_.Exception.Message)"
+        }
+    }
+    return $hits.ToArray()
+}
+
+function Remove-ScCredentialProviders {
+    param([string]$Id)
+    $id = $Id.ToLower()
+    if ($AllowedInstanceIds -contains $id) {
+        Write-Host "Refusing to change credential providers for allow-listed $id"
+        return
+    }
+    $hits = @(Get-ScCredentialProviderHits -Id $id)
+    if ($hits.Count -eq 0) { return }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $backupRoot = Join-Path $env:SystemRoot "Temp\ScreenConnectRogueHunt"
+    foreach ($hit in $hits) {
+        $blob = "$($hit.Guid) $($hit.Display) $($hit.Dll) $($hit.Blob)"
+        if (Test-ScAllowedText $blob) {
+            Write-Host "Refusing to remove a credential provider that names an allow-listed instance."
+            continue
+        }
+        if (-not (Test-ScIdToken $blob $id)) { continue }
+        $safeGuid = ($hit.Guid -replace '[^0-9a-fA-F-{}]', '')
+        $out = Join-Path $backupRoot ("CredProv-$id-$stamp-$safeGuid.reg")
+        $exportPath = "HKLM\$($hit.Root)\$($hit.Guid)"
+        if (-not (Backup-ScRegistryPath -RegPath $exportPath -OutFile $out)) {
+            Write-Host "Skipping credential provider $($hit.Guid) because backup failed."
+            continue
+        }
+        foreach ($clsidExport in @(
+                "HKLM\SOFTWARE\Classes\CLSID\$($hit.Guid)",
+                "HKLM\SOFTWARE\WOW6432Node\Classes\CLSID\$($hit.Guid)"
+            )) {
+            $clsidOut = Join-Path $backupRoot ("Clsid-$id-$stamp-$safeGuid-" + ($clsidExport -replace '[\\:]', '_') + '.reg')
+            [void](Backup-ScRegistryPath -RegPath $clsidExport -OutFile $clsidOut)
+        }
+        try {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $hit.View)
+            Write-Host "Removing credential provider $($hit.Guid) $($hit.Display)"
+            $base.DeleteSubKeyTree("$($hit.Root)\$($hit.Guid)", $false)
+            $base.Close()
+        }
+        catch {
+            Write-Host "Could not remove credential provider $($hit.Guid): $($_.Exception.Message)"
+        }
+        foreach ($view in @(
+                [Microsoft.Win32.RegistryView]::Registry64,
+                [Microsoft.Win32.RegistryView]::Registry32
+            )) {
+            try {
+                $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+                foreach ($clsidRel in @(
+                        "SOFTWARE\Classes\CLSID\$($hit.Guid)",
+                        "SOFTWARE\WOW6432Node\Classes\CLSID\$($hit.Guid)"
+                    )) {
+                    $ck = $base.OpenSubKey($clsidRel)
+                    if (-not $ck) { continue }
+                    $dll = ''
+                    $inproc = $base.OpenSubKey("$clsidRel\InprocServer32")
+                    if ($inproc) {
+                        $dll = "$([string]$inproc.GetValue('')) $([string]$inproc.GetValue('CodeBase'))"
+                        $inproc.Close()
+                    }
+                    $name = [string]$ck.GetValue('')
+                    $ck.Close()
+                    $clsidBlob = "$($hit.Guid) $name $dll"
+                    if (Test-ScAllowedText $clsidBlob) { continue }
+                    if (-not (Test-ScIdToken $clsidBlob $id) -and -not (Test-ScIdToken $blob $id)) { continue }
+                    Write-Host "Removing CLSID $($hit.Guid)"
+                    try { $base.DeleteSubKeyTree($clsidRel, $false) } catch { Write-Host $_.Exception.Message }
+                }
+                $base.Close()
+            }
+            catch {
+                Write-Host "CLSID cleanup for $($hit.Guid) failed: $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
 function Remove-ScRogueInstall {
     param([string]$Id)
     $id = $Id.ToLower()
@@ -718,8 +1138,22 @@ function Remove-ScRogueInstall {
         }
         Add-ScDirTarget -Set $dirs -Dir $dir -Id $id
     }
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $named = Join-Path $root "ScreenConnect Client ($id)"
+        if (Test-ScDirUsedByAllowed $named) {
+            Write-Host "Keeping folder $named because an allow-listed client uses it."
+            continue
+        }
+        Add-ScDirTarget -Set $dirs -Dir $named -Id $id
+    }
     $services = @(Get-ScMatchingServices -Id $id)
     foreach ($svc in $services) {
+        $svcBlob = "$($svc.Name) $($svc.Display) $($svc.Image)"
+        if (Test-ScAllowedText $svcBlob) {
+            Write-Host "Keeping allow-listed service $($svc.Name)"
+            continue
+        }
         $exe = Get-ScExeFromImage $svc.Image
         if (-not $exe) { continue }
         $parent = Split-Path -Path $exe -Parent
@@ -750,80 +1184,133 @@ function Remove-ScRogueInstall {
     foreach ($file in $files) { [void]$fileList.Add($file) }
     $sc = Get-ScNativePath 'sc.exe'
     foreach ($svc in $services) {
-        Write-Host "Disabling service $($svc.Name)"
-        & $sc @('config', $svc.Name, 'start=', 'disabled') | Out-Null
+        $svcBlob = "$($svc.Name) $($svc.Display) $($svc.Image)"
+        if (Test-ScAllowedText $svcBlob) { continue }
+        if (-not (Test-ScIdToken $svcBlob $id)) { continue }
+        try {
+            Write-Host "Disabling service $($svc.Name)"
+            & $sc @('config', $svc.Name, 'start=', 'disabled') | Out-Null
+            Write-Host "Clearing failure recovery restart actions for $($svc.Name)"
+            Clear-ScServiceFailureActions -Name $svc.Name
+        }
+        catch { Write-Host "Disable/failure-action step failed for $($svc.Name): $($_.Exception.Message)" }
     }
-    Stop-ScRogueProcesses -Id $id -Dirs $dirList -Files $fileList
     foreach ($svc in $services) {
-        Write-Host "Stopping service $($svc.Name)"
-        & $sc @('stop', $svc.Name) | Out-Null
+        $svcBlob = "$($svc.Name) $($svc.Display) $($svc.Image)"
+        if (Test-ScAllowedText $svcBlob) { continue }
+        if (-not (Test-ScIdToken $svcBlob $id)) { continue }
+        try {
+            Write-Host "Stopping service $($svc.Name)"
+            & $sc @('stop', $svc.Name) | Out-Null
+        }
+        catch { Write-Host "Stop failed for $($svc.Name): $($_.Exception.Message)" }
     }
     Start-Sleep -Seconds 2
     $ran = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($hit in $arp) {
-        $cmd = $hit.QuietUninstallString
-        if ([string]::IsNullOrWhiteSpace($cmd)) { $cmd = $hit.UninstallString }
-        if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
-        if (-not $ran.Add($cmd.Trim().ToLower())) { continue }
-        $code = Invoke-ScUninstallCommand -CommandLine $cmd
-        Write-Host "Uninstall exit $code ($($hit.DisplayName))"
+        $hitBlob = "$($hit.DisplayName) $($hit.UninstallString) $($hit.QuietUninstallString) $($hit.InstallLocation) $($hit.SubKey)"
+        if (Test-ScAllowedText $hitBlob) {
+            Write-Host "Skipping uninstall entry that names an allow-listed instance."
+            continue
+        }
+        try {
+            $product = Get-ScMsiProductCode -Hit $hit
+            if ($product -and $ran.Add($product.ToLower())) {
+                $code = Invoke-ScMsiUninstall -ProductCode $product -Id $id
+                Write-Host "Uninstall exit $code ($($hit.DisplayName))"
+                continue
+            }
+            $cmd = $hit.QuietUninstallString
+            if ([string]::IsNullOrWhiteSpace($cmd)) { $cmd = $hit.UninstallString }
+            if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
+            if (-not $ran.Add($cmd.Trim().ToLower())) { continue }
+            $code = Invoke-ScUninstallCommand -CommandLine $cmd
+            Write-Host "Uninstall exit $code ($($hit.DisplayName))"
+        }
+        catch { Write-Host "Uninstall failed for $($hit.DisplayName): $($_.Exception.Message)" }
     }
-    Stop-ScRogueProcesses -Id $id -Dirs $dirList -Files $fileList
+    try { Stop-ScRogueProcesses -Id $id -Dirs $dirList -Files $fileList }
+    catch { Write-Host "Process stop failed for ${id}: $($_.Exception.Message)" }
     foreach ($svc in $services) {
-        Write-Host "Deleting service $($svc.Name)"
-        & $sc @('delete', $svc.Name) | Out-Null
-        if ($LASTEXITCODE -eq 1072) {
-            Write-Host "Service $($svc.Name) is marked for deletion and goes away at the next restart."
+        $svcBlob = "$($svc.Name) $($svc.Display) $($svc.Image)"
+        if (Test-ScAllowedText $svcBlob) { continue }
+        if (-not (Test-ScIdToken $svcBlob $id)) { continue }
+        try {
+            Write-Host "Deleting service $($svc.Name)"
+            & $sc @('delete', $svc.Name) | Out-Null
+            if ($LASTEXITCODE -eq 1072) {
+                Write-Host "Service $($svc.Name) is marked for deletion and goes away at the next restart."
+            }
+            elseif ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1060) {
+                Write-Host "sc delete $($svc.Name) exited $LASTEXITCODE"
+            }
         }
-        elseif ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1060) {
-            Write-Host "sc delete $($svc.Name) exited $LASTEXITCODE"
-        }
+        catch { Write-Host "Service delete failed for $($svc.Name): $($_.Exception.Message)" }
     }
+    try { Remove-ScLsaPackages -Id $id }
+    catch { Write-Host "LSA cleanup failed for ${id}: $($_.Exception.Message)" }
+    try { Remove-ScCredentialProviders -Id $id }
+    catch { Write-Host "Credential provider cleanup failed for ${id}: $($_.Exception.Message)" }
+    foreach ($dir in @(Get-ScNamedInstallDirs -Id $id)) {
+        if (Test-ScDirUsedByAllowed $dir) { continue }
+        Add-ScDirTarget -Set $dirs -Dir $dir -Id $id
+    }
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        Add-ScDirTarget -Set $dirs -Dir (Join-Path $root "ScreenConnect Client ($id)") -Id $id
+    }
+    $dirList = New-Object System.Collections.Generic.List[string]
+    foreach ($dir in $dirs) { [void]$dirList.Add($dir) }
     foreach ($dir in ($dirList | Sort-Object Length -Descending)) {
-        if (-not (Test-Path -LiteralPath $dir)) { continue }
-        if (-not (Test-ScSafeDeleteDir -Dir $dir -Id $id -ServiceImage)) { continue }
-        Write-Host "Removing folder $dir"
-        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue } catch { Write-Host $_.Exception.Message }
-        if (Test-Path -LiteralPath $dir) {
-            $attrib = Get-ScNativePath 'attrib.exe'
-            & $attrib -R -S -H "$dir\*" /S /D | Out-Null
-            try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Continue } catch { Write-Host $_.Exception.Message }
-        }
+        try { Remove-ScPathWithRetry -Path $dir -Id $id -Directory }
+        catch { Write-Host "Folder removal failed for ${dir}: $($_.Exception.Message)" }
     }
     foreach ($file in $fileList) {
-        if (-not (Test-Path -LiteralPath $file)) { continue }
-        if (-not (Test-ScSafeDeleteFile $file)) { continue }
-        Write-Host "Removing file $file"
-        try { Remove-Item -LiteralPath $file -Force -ErrorAction Continue } catch { Write-Host $_.Exception.Message }
+        try { Remove-ScPathWithRetry -Path $file -Id $id }
+        catch { Write-Host "File removal failed for ${file}: $($_.Exception.Message)" }
     }
-    Remove-ScRunValues -Id $id
-    Remove-ScTasks -Id $id
-    Remove-ScEventProviders -Id $id
-    $stillDirs = @($dirList | Where-Object { Test-Path -LiteralPath $_ })
-    if ($stillDirs.Count -eq 0 -and @(Get-ScMatchingServices -Id $id).Count -eq 0) {
+    try { Remove-ScRunValues -Id $id } catch { Write-Host "Run key cleanup failed for ${id}: $($_.Exception.Message)" }
+    try { Remove-ScTasks -Id $id } catch { Write-Host "Task cleanup failed for ${id}: $($_.Exception.Message)" }
+    try { Remove-ScEventProviders -Id $id } catch { Write-Host "Event source cleanup failed for ${id}: $($_.Exception.Message)" }
+    try {
         foreach ($hit in @(Get-ScMatchingArp -Id $id)) { Remove-ScArpKey -Hit $hit }
     }
-    return @($dirList)
+    catch { Write-Host "Uninstall entry cleanup failed for ${id}: $($_.Exception.Message)" }
+    return $dirList.ToArray()
 }
 
 function Get-ScLiveEvidence {
     param([string]$Id, [string[]]$PlannedDirs)
     $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($svc in @(Get-ScMatchingServices -Id $Id)) { [void]$lines.Add("service $($svc.Name)") }
-    foreach ($hit in @(Get-ScMatchingArp -Id $Id)) { [void]$lines.Add("uninstall $($hit.DisplayName)") }
+    try {
+        foreach ($svc in @(Get-ScMatchingServices -Id $Id)) { [void]$lines.Add("service $($svc.Name)") }
+    }
+    catch { Write-Host "Verification service lookup for $Id failed: $($_.Exception.Message)" }
+    try {
+        foreach ($hit in @(Get-ScMatchingArp -Id $Id)) { [void]$lines.Add("uninstall $($hit.DisplayName)") }
+    }
+    catch { Write-Host "Verification uninstall lookup for $Id failed: $($_.Exception.Message)" }
     foreach ($dir in @(Get-ScNamedInstallDirs -Id $Id)) { [void]$lines.Add("folder $dir") }
     foreach ($dir in $PlannedDirs) {
         if ($dir -and (Test-Path -LiteralPath $dir)) { [void]$lines.Add("folder $dir") }
     }
-    Get-CimInstance Win32_Process | ForEach-Object {
-        if ($_.ProcessId -eq $PID) { return }
-        $blob = "$($_.Name) $($_.ExecutablePath) $($_.CommandLine)"
-        if ($blob -match 'Find-RogueScreenConnect|ScreenConnectRogueHunt|Remove-RogueScClient') { return }
-        if (Test-ScAllowedText $blob) { return }
-        if ((Test-ScIdToken $blob $Id) -and ($blob -match $ScPattern)) {
-            [void]$lines.Add("process $($_.ProcessId) $($_.Name)")
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $named = Join-Path $root "ScreenConnect Client ($Id)"
+        if (Test-Path -LiteralPath $named) { [void]$lines.Add("folder $named") }
+    }
+    try {
+        Get-CimInstance Win32_Process | ForEach-Object {
+            if ($_.ProcessId -eq $PID) { return }
+            $blob = "$($_.Name) $($_.ExecutablePath) $($_.CommandLine)"
+            if ($blob -match 'Find-RogueScreenConnect|ScreenConnectRogueHunt|Remove-RogueScClient') { return }
+            if (Test-ScAllowedText $blob) { return }
+            if ((Test-ScIdToken $blob $Id) -and ($blob -match $ScPattern)) {
+                [void]$lines.Add("process $($_.ProcessId) $($_.Name)")
+            }
         }
     }
+    catch { Write-Host "Verification process lookup for $Id failed: $($_.Exception.Message)" }
     try {
         Get-ScheduledTask | ForEach-Object {
             if ($_.TaskName -eq 'RemoveRogueScClient') { return }
@@ -837,7 +1324,31 @@ function Get-ScLiveEvidence {
     }
     catch { }
     foreach ($name in @(Get-ScProviderHits -Id $Id)) { [void]$lines.Add("event provider $name") }
-    return @($lines | Select-Object -Unique)
+    try {
+        foreach ($hit in @(Get-ScLsaPackageHits -Id $Id)) { [void]$lines.Add("lsa package $($hit.Value)") }
+    }
+    catch { Write-Host "Verification LSA lookup for $Id failed: $($_.Exception.Message)" }
+    try {
+        foreach ($hit in @(Get-ScCredentialProviderHits -Id $Id)) {
+            [void]$lines.Add("credential provider $($hit.Guid) $($hit.Display)")
+        }
+    }
+    catch { Write-Host "Verification credential provider lookup for $Id failed: $($_.Exception.Message)" }
+    foreach ($pending in @($script:ScPendingReboot.ToArray())) {
+        if ([string]::IsNullOrWhiteSpace($pending)) { continue }
+        if (Test-ScAllowedText $pending) { continue }
+        $under = $false
+        foreach ($dir in @($PlannedDirs)) {
+            if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+            $prefix = $dir.TrimEnd('\') + '\'
+            if ($pending.Equals($dir, [StringComparison]::OrdinalIgnoreCase) -or
+                $pending.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $under = $true }
+        }
+        if (-not (Test-ScIdToken $pending $Id) -and -not $under) { continue }
+        [void]$lines.Add("pending-reboot $pending")
+        if (Test-Path -LiteralPath $pending) { [void]$lines.Add("folder $pending") }
+    }
+    return @($lines.ToArray() | Select-Object -Unique)
 }
 
 function Test-ScHostedByInstance {
