@@ -400,7 +400,20 @@ class EvdevListener:
 
         if _remote_client_focused():
             # The remote machine runs its own AHK with the same hotstrings and
-            # hotkeys; expanding here too would double-fire.
+            # hotkeys; expanding here too would double-fire. Keeper Fill is
+            # different: Hyprland swallows its chord, so the guest never sees
+            # it, and the local vault is what has to type into the session.
+            if down and any(self._mods.values()):
+                combo = self._current_combo(code)
+                rule_id = self._hotkey_map.get(combo)
+                if rule_id and is_keeper_action(self._hotkey_actions.get(combo)):
+                    self._buffer = ""
+                    self._pending = None
+                    if grabbed:
+                        self._consumed.add(code)
+                    log.info("Hotkey consume %s -> %s", combo, rule_id)
+                    self._dispatch(lambda: self.handler.handle_hotkey(rule_id))
+                    return
             self._buffer = ""
             self._pending = None
             self._replay_if_grabbed(code, event.value, grabbed)
