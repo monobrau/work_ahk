@@ -216,3 +216,28 @@ def test_hotstring_and_hotkey_ignored_in_remmina():
         lst._on_key(_key(ecodes.KEY_I, 1))
     assert fired == []
     assert lst._buffer == "" and lst._pending is None
+
+
+def test_keeper_hotkey_fires_in_remmina():
+    from workshortcuts.keeper_hotkeys import KEEPER_HOTKEYS
+
+    with _focused("org.remmina.Remmina"):
+        lst = EvdevListener(_Store(), _FakeHandler(), hotkeys=KEEPER_HOTKEYS)
+        fired: list = []
+        lst._dispatch = lambda fn: fired.append(fn)
+        lst._on_key(_key(ecodes.KEY_LEFTCTRL, 1))
+        lst._on_key(_key(ecodes.KEY_LEFTALT, 1))
+        lst._on_key(_key(ecodes.KEY_LEFTSHIFT, 1))
+        lst._on_key(_key(ecodes.KEY_M, 1))
+    assert len(fired) == 1
+
+
+def test_work_shortcuts_hotkey_still_ignored_in_remmina():
+    with _focused("org.remmina.Remmina"):
+        lst = EvdevListener(_Store(), _FakeHandler())
+        fired: list = []
+        lst._dispatch = lambda fn: fired.append(fn)
+        lst._on_key(_key(ecodes.KEY_LEFTCTRL, 1))
+        lst._on_key(_key(ecodes.KEY_LEFTSHIFT, 1))
+        lst._on_key(_key(ecodes.KEY_I, 1))
+    assert fired == []
