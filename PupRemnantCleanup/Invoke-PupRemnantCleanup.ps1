@@ -6,7 +6,7 @@
 .DESCRIPTION
     Definition-driven remnant sweep for toolbars / search hijackers. Default is a dry-run report.
     Pass -Remove (or -Remediate) to delete matched folders, tasks, services, ARP keys, and
-    registry roots. Chromium / Firefox preference files are reported only — never rewritten.
+    registry roots. Chromium / Firefox preference files are reported only -- never rewritten.
 
     Default scans every catalog family and reports whatever is actually on the host.
     -Name limits the job to one or more families. -Remove deletes every finding for the
@@ -73,7 +73,7 @@ $script:Seen = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:LogPath = Join-Path $env:TEMP ("PupRemnantCleanup_{0}_{1}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $env:COMPUTERNAME)
 
 # ---------------------------------------------------------------------------
-# Catalog — copy an entry and change Id / paths / match strings to add a PUP.
+# Catalog -- copy an entry and change Id / paths / match strings to add a PUP.
 # Keep regexes specific. Do not use a bare "Ask" / "Update" / vendor-generic word.
 # Domain matches need a lookbehind, e.g. (?<![A-Za-z0-9])ask\.com, so hydroflask.com does not hit.
 # Install-PupInstallBlock.ps1 blocks BlockImages plus the literal .exe names in LooseFileMatch and ProcessMatch.

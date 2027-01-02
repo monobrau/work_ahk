@@ -122,7 +122,7 @@ function Wait-WindowsInstaller {
         Write-Line 'WindowsInstaller: ready'
         return $true
     }
-    Write-Line 'WindowsInstaller: busy — waiting (do not start another uninstall)'
+    Write-Line 'WindowsInstaller: busy -- waiting (do not start another uninstall)'
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 15
@@ -170,7 +170,7 @@ function Uninstall-AcrobatXiProduct {
 
     $maxAttempts = 3
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-        Write-Line ("msiexec /x attempt {0}/{1} — this can take 10+ minutes; do not rerun or Force" -f $attempt, $maxAttempts)
+        Write-Line ("msiexec /x attempt {0}/{1} -- this can take 10+ minutes; do not rerun or Force" -f $attempt, $maxAttempts)
         $argList = @(
             '/x', $guid, '/qn', '/norestart',
             'REBOOT=ReallySuppress',
@@ -182,7 +182,7 @@ function Uninstall-AcrobatXiProduct {
         Write-Line ("msiexec /x {0} exit {1}" -f $guid, $code)
         if (Test-MsiexecSuccess $code) { return $true }
         if ($code -eq 1618 -and $attempt -lt $maxAttempts) {
-            Write-Line 'msiexec 1618 (another install in progress) — waiting to retry'
+            Write-Line 'msiexec 1618 (another install in progress) -- waiting to retry'
             [void](Wait-WindowsInstaller -TimeoutSeconds 180)
             continue
         }

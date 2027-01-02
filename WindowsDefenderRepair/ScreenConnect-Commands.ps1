@@ -1,4 +1,4 @@
-# Windows Defender RTP check / repair — Backstage only.
+# Windows Defender RTP check / repair -- Backstage only.
 # ScreenConnect Commands does not reliably run Set-MpPreference / Get-MpComputerStatus.
 # Use ScToolLauncher with Paste format forced to Backstage, or paste a one-liner below
 # into an elevated Backstage PowerShell prompt.

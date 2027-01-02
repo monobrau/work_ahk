@@ -90,7 +90,7 @@ function Get-VendorConnector {
         ))
     }
 
-    # Connection filter policy — report only, never automate IPAllowList changes
+    # Connection filter policy -- report only, never automate IPAllowList changes
     $cfFindings = Get-VendorConnectionFilterFinding -VendorPatterns $VendorPatterns `
         -RelatedIpRanges (@($ruleIpRanges + $connectorIpRanges) | Select-Object -Unique)
     foreach ($f in $cfFindings) {

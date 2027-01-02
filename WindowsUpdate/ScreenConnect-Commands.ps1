@@ -1,4 +1,4 @@
-# Windows Update — quality (non-feature), feature, and BIOS/firmware. Prefer elevated.
+# Windows Update -- quality (non-feature), feature, and BIOS/firmware. Prefer elevated.
 # Default install does not reboot. -Reboot restarts when required.
 # These snippets do not pass -AllowServer. A Windows Server exits 5 and is not changed.
 # Add -AllowServer only from the launcher after the confirmation prompt.

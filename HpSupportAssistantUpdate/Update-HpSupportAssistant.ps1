@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Updates (Win11) or uninstalls (Win10) HP Support Assistant for ScreenConnect / vuln-scan remediation.

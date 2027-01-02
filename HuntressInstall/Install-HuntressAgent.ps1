@@ -6,7 +6,7 @@
 .DESCRIPTION
     Downloads HuntressInstaller.exe from update.huntress.io using the account key,
     then runs a silent install. Uses the official flag name /ACCT_KEY (not
-    /ACCOUNT_KEY — the latter is ignored and commonly yields a non-zero exit such
+    /ACCOUNT_KEY -- the latter is ignored and commonly yields a non-zero exit such
     as 53).
 
     Skips when HuntressAgent service exists unless -Force (rip and replace).

@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Intended for an already-connected Exchange Online PowerShell session
-    (Connect-ExchangeOnline). Not an endpoint ScreenConnect tool — paste into
+    (Connect-ExchangeOnline). Not an endpoint ScreenConnect tool -- paste into
     an elevated EXO session on an admin workstation.
 
     Default is dry-run (list only). Pass -Delete to remove without interactive prompt.

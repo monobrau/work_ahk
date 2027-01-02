@@ -93,7 +93,7 @@ param(
 
 #Requires -RunAsAdministrator
 
-# TLS 1.2 as numeric 3072 — [Net.SecurityProtocolType]::Tls12 is $null on PS 2.0
+# TLS 1.2 as numeric 3072 -- [Net.SecurityProtocolType]::Tls12 is $null on PS 2.0
 # and SecurityProtocolManager is not a real type.
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
 

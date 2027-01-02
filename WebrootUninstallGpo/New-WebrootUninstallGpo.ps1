@@ -9,7 +9,7 @@
     Native GPO Software Installation cannot uninstall Webroot unless that same
     MSI was originally assigned by GPO. This publishes a Group Policy
     Preferences Immediate Task (Windows 7+) that runs as SYSTEM at the next
-    gpupdate — no reboot required to start. Silent path is
+    gpupdate -- no reboot required to start. Silent path is
     WRSA.exe /autouninstall=<keycode> /silent (keycode from the endpoint
     registry, or -KeyCode). WRSA.exe -uninstall is not silent.
 
@@ -43,7 +43,7 @@
 
 .PARAMETER KeyCode
     Optional Webroot keycode. When set, used for /autouninstall= if the
-    endpoint registry has none. SYSVOL is readable by domain computers —
+    endpoint registry has none. SYSVOL is readable by domain computers --
     leave blank unless the local keycode lookup fails.
 
 .PARAMETER DryRun
@@ -441,7 +441,7 @@ else {
 Write-Step "  Domain:  $dnsRoot"
 Write-Step "  GPO:     $GpoName"
 if ($KeyCode) {
-    Write-Step '  Keycode: set (will be written to SYSVOL — readable by domain computers)'
+    Write-Step '  Keycode: set (will be written to SYSVOL -- readable by domain computers)'
 }
 else {
     Write-Step '  Keycode: not set (each PC reads its own WR* registry keycode)'

@@ -1,5 +1,5 @@
 # Client-specific: Adobe Acrobat XI (EOL) scan / uninstall. Confirm Foxit Reader or Editor.
-# Uninstall timeout is 20 minutes — msiexec is often silent for 10+ minutes. Do not rerun or Force while it runs.
+# Uninstall timeout is 20 minutes -- msiexec is often silent for 10+ minutes. Do not rerun or Force while it runs.
 
 # Scan only
 #!ps
